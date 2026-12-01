@@ -28,6 +28,7 @@ on:
       - 'supabase/migrations/**'
       - 'supabase/staged/**'
       - 'scripts/*adventure*'
+      - 'scripts/check-winter-marathon.mjs'
       - 'scripts/*cave-client-pve*'
       - 'scripts/*rune*'
       - 'scripts/*arena*'
@@ -81,6 +82,12 @@ jobs:
           npm run build
       - name: Ensure PostgreSQL client is available
         run: command -v psql || (sudo apt-get update && sudo apt-get install -y postgresql-client)
+      - name: Validate winter marathon settlement with independent PostgreSQL connections
+        run: |
+          PGPASSWORD=postgres createdb -h 127.0.0.1 -U postgres territory_winter_ci
+          node scripts/check-winter-marathon.mjs
+        env:
+          WINTER_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/territory_winter_ci
       - name: Test one Cave client PvE run and Dark Stones in disposable PGlite
         run: |
           node scripts/check-cave-client-pve-sql.mjs

@@ -72,6 +72,7 @@ jobs:
       - run: npm run test:visual-viking
       - run: node scripts/check-territory-oak-unified.mjs
       - run: npm run test:events
+      - run: node scripts/check-winter-marathon.mjs
       - run: npm run test:arena-prizes
       - run: node scripts/check-combat-visuals.mjs
       - run: node scripts/check-arena-postfight.mjs

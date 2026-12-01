@@ -1,0 +1,94 @@
+.winter-entry {
+  position: absolute; z-index: 14; top: calc(var(--home-chapter-top) + 24px);
+  left: 50%; transform: translateX(-50%);
+  display: flex; align-items: center; gap: .38rem; text-align: left;
+  width: min(256px, calc(100% - 112px)); min-height: 54px;
+  padding: 0 .55rem 0 0; color: #f1f9ff; overflow: hidden;
+  border: 1px solid #70c3df; border-radius: .65rem;
+  background: linear-gradient(100deg, #20445d, #0b1728 80%);
+  box-shadow: 0 2px 8px #020b14, inset 0 0 10px #4286ab46;
+}
+.winter-entry img { flex: 0 0 28%; width: 28%; height: 54px; object-fit: cover; object-position: 50% 37%; }
+.winter-entry span { display: grid; flex: 1; gap: .2rem; min-width: 0; }
+.winter-entry strong { font: 700 clamp(.87rem, 3.5vw, 1rem)/1.15 Georgia, serif; }
+.winter-entry small { color: #c4e8f6; font-size: .67rem; line-height: 1.2; }
+.winter-entry svg { flex: none; color: #c2ecff; }
+
+.winter-screen {
+  display: grid; gap: .55rem; width: 100%; max-width: 660px; min-width: 0;
+  margin-inline: auto; padding: .4rem .4rem .8rem;
+  color: #eef8ff; font-size: .875rem; font-variant-numeric: tabular-nums;
+}
+.winter-hero {
+  position: relative; display: grid; align-items: end; min-height: 290px;
+  overflow: hidden; isolation: isolate; border-radius: .9rem; border: 1px solid #6da1ba;
+  background: #12314a; box-shadow: 0 5px 12px #030c14a6;
+}
+.winter-hero > img {
+  position: absolute; z-index: -2; inset: 0; width: 100%; height: 100%;
+  object-fit: cover; object-position: 49% 36%;
+}
+.winter-hero::before {
+  position: absolute; z-index: -1; inset: 0; content: '';
+  background: linear-gradient(0deg, #081520 2%, #081520df 24%, #08152019 60%, transparent);
+}
+.winter-hero__copy { display: grid; gap: .3rem; padding: .65rem .75rem .8rem; }
+.winter-hero__copy .winter-plaque { justify-self: start; min-height: 1.85rem; min-width: 0; }
+.winter-plaque .territory-wooden-plaque__label { font-size: clamp(.58rem, 2.45vw, .75rem); white-space: normal; line-height: 1.15; }
+.winter-hero h1 {
+  margin: 0; color: #f7faff; text-wrap: balance;
+  font: 800 clamp(1.36rem, 5.7vw, 2.3rem)/1.04 Georgia, serif;
+  text-shadow: 0 2px 7px #020a14;
+}
+.winter-health-label { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .2rem .5rem; font-size: .75rem; }
+.winter-health-label span { color: #c4efff; }
+.winter-health { height: .64rem; border: 1px solid #80cce5; border-radius: 10px; overflow: hidden; background: #030b16; }
+.winter-health > span { display: block; height: 100%; background: linear-gradient(#d2f8ff, #51b6df 43%, #1a5783); transition: width .25s ease; }
+.winter-panel {
+  display: block; min-width: 0; padding: .65rem .75rem;
+  border: 1px solid #45677c; border-radius: .75rem;
+  background: linear-gradient(135deg, #152535, #0b141f 75%);
+  box-shadow: inset 0 1px #bedff51f, 0 3px 9px #0004;
+}
+.winter-combat { display: grid; gap: .65rem; }
+.winter-timers, .winter-personal { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .45rem; }
+.winter-timers > div, .winter-personal > div { border-radius: .4rem; padding: .42rem; background: #060f1b; }
+.winter-timers > div { display: flex; align-items: center; gap: .35rem; color: #c2e6f9; font-size: .68rem; line-height: 1.15; }
+.winter-timers svg { flex: none; color: #9bd9f4; }
+.winter-timers strong { display: block; margin-top: .18rem; color: white; font-size: .88rem; }
+.winter-action, .winter-secondary, .winter-switch button {
+  display: inline-flex; gap: .4rem; align-items: center; justify-content: center;
+  min-height: 44px; color: #f5fcff; border: 1px solid #7cacc4;
+  border-radius: .5rem; padding: .45rem .6rem; font-weight: 750;
+  background: linear-gradient(#263c52, #101c29); text-align: center;
+}
+.winter-action { background: linear-gradient(#ffe6ae, #d5a457 65%, #af7835); border-color: #ffe0a0; color: #1b1007; font-size: 1rem; box-shadow: inset 0 1px #fff9, 0 2px 7px #0008; }
+.winter-action:disabled, .winter-secondary:disabled { opacity: .66; }
+.winter-claim { color: #ffdf9e; border-color: #ae8a52; }
+.winter-hit-info { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .25rem; font-size: .73rem; color: #c2e6f9; }
+.winter-hit-info strong { color: white; }
+.winter-personal dt, .winter-personal small { color: #bfdfef; font-size: .7rem; }
+.winter-personal dd { font-size: 1rem; font-weight: 800; line-height: 1.2; color: #f2fbff; }
+.winter-panel h2, .winter-panel summary { display: flex; gap: .4rem; align-items: center; font-weight: 770; color: #e9f6ff; }
+.winter-panel summary { display: list-item; cursor: pointer; padding-block: .24rem; }
+.winter-switch { display: grid; grid-template-columns: 1fr 1fr; gap: .3rem; margin-block: .55rem; }
+.winter-switch button { min-height: 40px; border-color: #45677c; font-size: .8rem; }
+.winter-switch button[aria-pressed=true] { color: #072036; background: #b0e5fa; border-color: #caf3ff; }
+.winter-note, .winter-status { color: #c4e0ef; font-size: .76rem; line-height: 1.38; margin-block: .4rem 0; }
+.winter-ranks li, .winter-milestones li {
+  display: grid; grid-template-columns: 1.7rem minmax(0, 1fr) auto; gap: .4rem;
+  align-items: center; padding: .4rem .15rem; border-bottom: 1px solid #314859;
+}
+.winter-ranks li b, .winter-milestones li span { min-width: 0; overflow-wrap: anywhere; }
+.winter-ranks li:nth-child(-n+3) > span { color: #ffda98; font-weight: 800; }
+.winter-milestones li { grid-template-columns: 3.05rem minmax(0, 1fr) auto; font-size: .8rem; }
+.winter-milestones li[data-earned=true] strong, .winter-milestones small { color: #a9f1d8; }
+.winter-milestones small { font-size: .65rem; }
+.winter-table-wrap { max-width: 100%; overflow-x: auto; }
+.winter-table { width: 100%; min-width: 500px; border-collapse: collapse; font-size: .73rem; }
+.winter-table th, .winter-table td { padding: .38rem .35rem; border-bottom: 1px solid #385363; text-align: right; }
+.winter-table th { color: #c4eaff; }
+.winter-screen button:focus-visible, .winter-entry:focus-visible, .winter-screen summary:focus-visible,
+.winter-table-wrap:focus-visible { outline: 2px solid #dcf7ff; outline-offset: 2px; }
+@media (min-width: 390px) { .winter-hero { min-height: 320px; } }
+@media (prefers-reduced-motion: reduce) { .winter-health > span { transition: none; } }

@@ -221,6 +221,7 @@ export interface GameState {
   /** One-time server-confirmed Mortarion raid 2026 rewards. */
   mortarionReward?: MortarionRewardReceipt | null;
   /** Permanent cosmetic title/frame/medal awarded from the final TOP-10. */
+  winterMarathonHonor?: { eventId: 'winter_marathon_2026'; place: number | null; title: string; frame: string; medal: string } | null;
   mortarionHonor?: { eventId: string; place: number; title: string; frame: string; medal: string } | null;
   /** Non-transferable visual QA kit, separate from the real raid receipt/honors. */
   mortarionOwnerTestChest?: { testOnly: true; eventId: string; mailId: string; receivedAt: string; uniqueItems: number } | null;

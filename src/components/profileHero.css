@@ -1143,3 +1143,14 @@
   .mortarion-crown__ruby {opacity:.25;}
   .mortarion-crown__awakening,.mortarion-crown__reflection,.mortarion-crown__spark {display:none;}
 }
+
+.hero-showcase__winter-honor { color: #c0ecff; }
+.hero-showcase__winter-frame {
+  position: absolute;
+  inset: 4px;
+  z-index: 5;
+  pointer-events: none;
+  border: 3px double #c6f1ff;
+  border-radius: 12px;
+  box-shadow: inset 0 0 14px #6ee0fc80, 0 0 7px #92edff80;
+}
