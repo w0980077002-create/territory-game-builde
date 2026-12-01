@@ -190,6 +190,9 @@
   width: 100%; display: grid; justify-items: center; gap: .13rem; padding: .46rem .18rem .32rem;
   background: linear-gradient(145deg,var(--shadow),#090f1b 73%); box-shadow: inset 0 0 0 2px #070d1680,0 2px 2px #000;
 }
+.winter-podium__plinth { grid-template-rows: auto auto .8rem; align-content: center; min-height: 3.7rem; }
+.winter-podium__slot[data-rank="1"] .winter-podium__plinth { min-height: 4.5rem; }
+.winter-podium__slot[data-rank="2"] .winter-podium__plinth { min-height: 4.1rem; }
 .winter-podium__rank {
   position: absolute; display: grid; place-items: center; width: 1.02rem; height: 1.02rem;
   top: -.61rem; color: #1c1510; border-radius: 50%; background: var(--metal); font: 800 .7rem/1 Georgia,serif;
