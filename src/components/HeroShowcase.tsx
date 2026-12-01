@@ -57,6 +57,7 @@ export function HeroShowcase({ state, stats, onEquipment, onAdventure, onForge, 
   const previewHonor = canPreviewMortarion && mortarionPreviewRank !== 'none'
     ? MORTARION_TEST_HONORS[mortarionPreviewRank] : null;
   const displayedHonor = previewHonor ?? state.mortarionHonor;
+  const winterHonor = state.winterMarathonHonor;
   const frameArt = displayedHonor?.frame ? MORTARION_FRAME_ART[displayedHonor.frame] : undefined;
 
   const { status: harborStatus, retry: retryHarbor } = useSceneArt(HERO_HARBOR_ART);
@@ -112,6 +113,8 @@ export function HeroShowcase({ state, stats, onEquipment, onAdventure, onForge, 
           <h2>{player.name}</h2>
           {displayedHonor?.title && <span data-testid="mortarion-profile-title" className="hero-showcase__mortarion-title">{previewHonor ? 'ТЕСТ · ' : '♛ '}{displayedHonor.title}</span>}
           {displayedHonor?.medal && <span data-testid="mortarion-profile-medal" className="hero-showcase__mortarion-medal" title={displayedHonor.medal}>🏅 {displayedHonor.medal}</span>}
+          {winterHonor?.title && <span className="hero-showcase__mortarion-title hero-showcase__winter-honor">{text(winterHonor.title, 'Lord of the Winter Marathon')}</span>}
+          {winterHonor?.medal && <span className="hero-showcase__mortarion-medal hero-showcase__winter-honor">{text(winterHonor.medal, 'Winter Marathon Medal')}</span>}
           <span className="hero-showcase__level">{t('levelWord')} {player.level}</span>
         </div>
         <div className="hero-showcase__resources" aria-label={text('Ресурсы героя', 'Hero resources')}>
@@ -155,6 +158,7 @@ export function HeroShowcase({ state, stats, onEquipment, onAdventure, onForge, 
         {displayedHonor?.frame === 'mortarion_lord' ? <MortarionLordFrame /> : frameArt && <img key={frameArt} className="hero-showcase__mortarion-frame" src={import.meta.env.BASE_URL + frameArt}
           data-testid="mortarion-forged-frame" alt="" aria-hidden="true" draggable={false}
           />}
+        {!previewHonor && winterHonor?.frame === 'winter_marathon_2026' && <span className="hero-showcase__winter-frame" aria-hidden="true" />}
         {!harborReady && <div className="hero-showcase__art-gate" role="status" aria-live="polite">
           <span className="hero-showcase__art-gate-sigil" aria-hidden="true">ᛟ</span>
           <strong>{harborStatus==='error'

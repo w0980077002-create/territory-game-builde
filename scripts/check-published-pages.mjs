@@ -1,6 +1,7 @@
 // Public HTTP smoke check only: does not log in or mutate real player accounts.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 const base = 'https://w0980077002-create.github.io/territory-game-builde/';
 let lastError;
 for (let attempt = 0; attempt < 12; attempt++) {
@@ -35,6 +36,24 @@ for (let attempt = 0; attempt < 12; attempt++) {
       assert.equal(createHash('sha256').update(bytes).digest('hex'),
         '7830e264d961ba609d62f87fbee9b80258e34600f52ca1a15955a38f1b936624',
         'Published Mortarion frame must be the owner-approved pixels, not previous art');
+    }
+    const winterArtPath = 'assets/territory/events/frost-titan.webp';
+    const winterArtSource = new URL('../public/' + winterArtPath, import.meta.url);
+    if (expectedSha && existsSync(winterArtSource)) {
+      assert.ok(source.includes('territory_winter_marathon_state_v1'), 'Published City entry must use the winter state RPC');
+      const winterChunk = source.match(/WinterMarathonScreen-[\w-]+\.js/)?.[0];
+      assert.ok(winterChunk, 'Published client is missing the winter raid route');
+      const [chunkResponse, artResponse] = await Promise.all([
+        fetch(new URL('assets/' + winterChunk, base), { signal: AbortSignal.timeout(20_000) }),
+        fetch(new URL(winterArtPath, base), { signal: AbortSignal.timeout(20_000), cache: 'no-store' }),
+      ]);
+      assert.equal(chunkResponse.status, 200, 'Published winter raid route is unavailable');
+      assert.ok((await chunkResponse.text()).includes('Коллективные подарки'), 'Published route is missing the Frost Titan display');
+      assert.equal(artResponse.status, 200, 'Published Frost Titan artwork is unavailable');
+      const artDigest = value => createHash('sha256').update(value).digest('hex');
+      assert.equal(artDigest(Buffer.from(await artResponse.arrayBuffer())), artDigest(readFileSync(winterArtSource)),
+        'Published Frost Titan artwork must match the release');
+      console.log('Published winter marathon route, City state RPC wiring and boss art verified');
     }
     console.log(`Published Pages HTTP smoke PASS: ${base}, entry ${url.pathname}, revision ${expectedSha || 'not enforced'}`);
     process.exit(0);

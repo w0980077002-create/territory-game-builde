@@ -1,0 +1,253 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { PGlite } from '@electric-sql/pglite';
+
+const run = promisify(execFile);
+const native = process.env.WINTER_TEST_DATABASE_URL;
+if (native && !['127.0.0.1', 'localhost'].includes(new URL(native).hostname)) {
+  throw new Error('Use a disposable local PostgreSQL database for this test');
+}
+const db = native ? null : new PGlite();
+const base = new URL('../', import.meta.url);
+const read = path => readFileSync(new URL(path, base), 'utf8');
+const sql = (query, quiet = false) => native
+  ? run(process.env.WINTER_TEST_PSQL || 'psql', ['-XqAt', '-v', 'ON_ERROR_STOP=1', native, '-c', query])
+    .then(({ stdout }) => quiet ? undefined : stdout.trim().split('\n').at(-1))
+    : db.exec(query).then(results => {
+    if (quiet) return undefined;
+    const result = results.find(x => x.rows[0]?.value !== undefined)?.rows[0]?.value;
+    return typeof result === 'object' ? JSON.stringify(result) : result;
+  }, async error => {
+    await db.exec('rollback; reset role;');
+    throw error;
+  });
+const value = query => sql(`select (${query})::text as value`);
+const privateTable = name => `territory_private.winter_marathon_${name}2026`;
+const event = privateTable('');
+const players = privateTable('players_');
+const days = privateTable('days_');
+const results = privateTable('results_');
+const rewards = privateTable('rewards_');
+const milestones = privateTable('milestones_');
+const uid = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const role = (id, statement) =>
+  `begin; set local role authenticated; set local request.jwt.claim.sub='${uid(id)}'; ${statement}; commit;`;
+const hit = id => sql(role(id, 'select public.territory_winter_marathon_hit_v1() as value'));
+const state = async id => JSON.parse(await sql(role(id, 'select public.territory_winter_marathon_state_v1() as value')));
+const claim = (id, token) => sql(role(id, `select public.territory_winter_marathon_claim_v1('${token}') as value`));
+const token = id => value(`select updated_at from public.players where id='${uid(id)}'`);
+const tick = () => sql('select territory_private.winter_marathon_tick_2026()', true);
+const age = (id, seconds = 61) => sql(`update ${players} set recent_hits=array[
+  clock_timestamp()-interval '${seconds} seconds'] where player_id='${uid(id)}'`, true);
+const total = (column, table = rewards) => value(`select ${column} from ${table}`);
+const nowDay = "(clock_timestamp() at time zone 'Europe/Kyiv')::date";
+const tiers = [100, 90, 80, 70, 70, 60, 60, 60, 60, 60, 40, 40, 40, 40, 40, 30, 30, 30, 30, 30, 10];
+
+try {
+  await sql(`
+    DO $$ BEGIN
+      IF to_regclass('public.players') IS NOT NULL THEN RAISE EXCEPTION 'expected_disposable_db'; END IF;
+    END $$;
+    DO $$ BEGIN
+      IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon; END IF;
+      IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated; END IF;
+      IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role BYPASSRLS; END IF;
+    END $$;
+    create schema auth; create schema territory_private; create schema cron;
+    create function auth.uid() returns uuid language sql stable
+      as $$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;
+    create table cron.job (name text primary key, schedule text, command text);
+    create function cron.schedule(text,text,text) returns int language sql
+      as $$insert into cron.job values ($1,$2,$3); select 1$$;
+    create table public.players (
+      id uuid primary key, display_name text, banned boolean not null default false,
+      level int not null default 50, attack int not null default 500,
+      game_state jsonb, gold int not null default 100, gems int not null default 10,
+      updated_at timestamptz default clock_timestamp()
+    );
+    create function keep_consistent_wallet() returns trigger language plpgsql as $$
+    begin
+      if (new.game_state#>>'{player,gold}')::int <> new.gold
+        or (new.game_state#>>'{player,gems}')::int <> new.gems
+      then raise exception 'wallet_mismatch'; end if;
+      return new;
+    end $$;
+    create trigger wallet before update on public.players for each row execute function keep_consistent_wallet();
+    create table territory_private.owner_test_bots_v1 (slot smallint primary key, player_id uuid unique, auto_mortarion boolean);
+    create table public.territory_mortarion_2026 (id text, hp bigint);
+    insert into public.territory_mortarion_2026 values ('mortarion_2026',123);
+    insert into public.players(id,display_name,game_state)
+      select ('00000000-0000-4000-8000-'||lpad(i::text,12,'0'))::uuid,'Hero '||i,
+        '{"player":{"gold":100,"gems":10,"level":50,"equipped":{"weapon":{"id":"old-sword","level":50}}},
+          "battleStones":5,"forgeMaterials":7,"inventory":[{"id":"legacy-item","qty":7},{"id":"gather-ore","qty":4}],"unrelated":{"x":2}}'
+      from generate_series(1,40) i;
+    insert into territory_private.owner_test_bots_v1 values (1,'${uid(30)}',false),(2,'${uid(31)}',true);
+  `, true);
+  await sql(read('supabase/staged/territory_winter_marathon_2026.sql'), true);
+  assert.equal(await total('count(*)', 'cron.job'), '1');
+  assert.deepEqual(await state(1), { visible: false });
+  await assert.rejects(hit(1), /winter_marathon_closed/);
+  await assert.rejects(sql('begin; set local role anon; select public.territory_winter_marathon_state_v1(); commit;'), /permission denied/);
+  await assert.rejects(sql(role(1, `select * from ${rewards}`)), /permission denied/);
+
+  await sql(`update ${event} set starts_at='2026-12-01 18:00 Europe/Kyiv'`, true);
+  await sql("select territory_private.winter_marathon_settle_2026('2026-12-01 21:59:59.999999+00')", true);
+  assert.equal(await total('count(*)', results), '0');
+  await sql("select territory_private.winter_marathon_settle_2026('2026-12-01 22:00:00+00')", true);
+  assert.equal(await total('period', results), '2026-12-01');
+  await sql("select territory_private.winter_marathon_settle_2026('2026-12-01 22:00:00+00')", true);
+  assert.equal(await total('count(*)', results), '1');
+  await sql(`delete from ${results}; update ${event} set settled_on=null`, true);
+
+  // Dates relative to the real clock permit CI on any day of the year.
+  await sql(`update ${event} set starts_at=((${nowDay}-13)::timestamp at time zone 'Europe/Kyiv'),
+    ends_at=clock_timestamp()+interval '1 day'`, true);
+  assert.equal((await state(1)).maxHp, 150_000_000);
+  const firstHits = native ? await Promise.allSettled([hit(1), hit(1)]) : [await hit(1)];
+  if (native) {
+    assert.equal(firstHits.filter(x => x.status === 'fulfilled').length, 1);
+    assert.match(String(firstHits.find(x => x.status === 'rejected').reason), /winter_marathon_cooldown/);
+  }
+  await assert.rejects(hit(1), /winter_marathon_cooldown/);
+  await sql(`update ${players} set recent_hits=array(
+    select clock_timestamp()-make_interval(secs=>i) from generate_series(400,100,-75) i
+  ) where player_id='${uid(1)}'`, true);
+  await assert.rejects(hit(1), /winter_marathon_hourly_limit/);
+  assert.equal((await state(1)).hitResets.length, 5);
+  await age(1);
+  assert.ok(JSON.parse(await hit(1)).hitDamage > 0);
+  if (native) {
+    await Promise.all([hit(2), hit(3), tick()]);
+  } else {
+    await hit(2); await hit(3); await tick();
+  }
+  assert.equal(await value(`select (max_hp-hp)=(select sum(damage) from ${players}) from ${event}`), 'true');
+  assert.equal(await value(`select count(*) from ${players} where automated`), '1');
+  assert.equal(await value(`select count(*) from ${players} where player_id='${uid(30)}'`), '0');
+  assert.equal(await value(`select count(*) from ${results}`), '13');
+
+  // Seed the first 13 days with historical hits, then replay their close. The
+  // four-hit participant and the high-scoring automated player earn nothing.
+  await sql(`
+    delete from ${results};
+    update ${event} set settled_on=null;
+    insert into ${players}
+      select id, id='${uid(31)}', 999, 70, array[clock_timestamp()-interval '61 seconds']
+      from public.players where id::text like '%0000000000%' and id not in ('${uid(30)}','${uid(40)}')
+      on conflict (player_id) do update set hits=70;
+    update ${players} set hits=4 where player_id='${uid(29)}';
+    insert into ${days}
+      select ${nowDay}-g.i, w.player_id,
+        case when w.automated or w.player_id='${uid(29)}' then 9999999 else
+          9999-right(w.player_id::text,2)::int end,
+        case when w.player_id='${uid(29)}' then 4 else 5 end,
+        (${nowDay}-g.i)::timestamp at time zone 'Europe/Kyiv'
+      from ${players} w cross join generate_series(1,13) AS g(i);
+  `, true);
+  if (native) await Promise.all([tick(), tick()]); else { await tick(); await tick(); }
+  assert.equal(await total('count(*)', results), '13');
+  const dailyCounts = await value(`select count(*) from ${rewards} where source ~ '^20' and player_id='${uid(1)}'`);
+  assert.equal(dailyCounts, '13');
+  assert.equal(await value(`select count(*) from ${rewards} where player_id in ('${uid(29)}','${uid(31)}')`), '0');
+  assert.deepEqual(JSON.parse(await value(`select jsonb_agg(source order by source) from ${rewards} where player_id='${uid(1)}' and source like 'attendance:%'`)),
+    ['attendance:10', 'attendance:3', 'attendance:5', 'attendance:7']);
+  for (const [index, amount] of tiers.entries()) {
+    const fragment = index === 0 ? 3 : index < 3 ? 2 : index < 20 ? 1 : 0;
+    const tier = JSON.parse(await value(`territory_private.winter_marathon_rank_bundle_2026(${index + 1},1)`));
+    assert.deepEqual(tier, { gold: amount * 1000, gems: amount * 5, stones: amount, elixirs: amount,
+      resources: amount, fragments: fragment, awakening: 0, ingredients: 0 });
+  }
+
+  // Trigger all milestones at once. A four-hit player must be excluded from
+  // earlier milestones and a ten-hit player must be excluded from the treasury.
+  await sql(`
+    update ${players} set hits=10 where player_id='${uid(28)}';
+    update ${days} set hits=5 where day=${nowDay} and player_id='${uid(1)}';
+    update ${event} set max_hp=1,hp=1;
+  `, true);
+  await age(1);
+  await age(2);
+  const kill = native ? await Promise.allSettled([hit(1), hit(2)]) : [await hit(1)];
+  if (native) assert.equal(kill.filter(x => x.status === 'fulfilled').length, 1);
+  assert.equal(await total('hp', event), '0');
+  assert.equal(await total('count(*)', milestones), '10');
+  await tick();
+  await assert.rejects(hit(3), /winter_marathon_closed/);
+  assert.equal(await value(`select count(*) from ${rewards} where source='last-hit'`), '1');
+  assert.equal(await value(`select count(*) from ${rewards} where source='collective:90' and player_id='${uid(28)}'`), '1');
+  assert.equal(await value(`select count(*) from ${rewards} where source='collective:100' and player_id='${uid(28)}'`), '0');
+  assert.equal(await value(`select count(*) from ${rewards} where source='attendance:14' and player_id='${uid(1)}'`), '1');
+  assert.equal(await value(`select count(*) from ${results} where period='final'`), '1');
+  const detached = await state(1);
+  assert.equal(detached.active, false);
+  assert.equal(detached.overallTop.length, 20);
+  assert.ok(detached.pending.includes('collective:100'));
+  assert.ok(detached.pending.includes('final'));
+  assert.ok(!detached.overallTop.some(row => row.name === 'Hero 31'));
+  assert.equal((await state(31)).pending.length, 0);
+  await assert.rejects(claim(31, await token(31)), /player_unavailable/);
+
+  // Test concurrency and preserve the entire old equipment/unrelated data path.
+  const first = detached.overallTop[0].name === 'Hero 1' ? 1 : 2;
+  const previousToken = await token(first);
+  await assert.rejects(claim(first, '2000-01-01'), /reload_required/);
+  const claimResults = native ? await Promise.all([claim(first, previousToken), claim(first, previousToken)])
+    : [await claim(first, previousToken), await claim(first, previousToken)];
+  const receipts = claimResults.map(str => JSON.parse(str));
+  assert.equal(receipts.filter(r => r.claimed > 0).length, 1);
+  const receipt = receipts.find(r => r.claimed > 0);
+  assert.deepEqual(receipt.game_state.inventory.find(x => x.id === 'legacy-item'), { id: 'legacy-item', qty: 7 });
+  assert.deepEqual(receipt.game_state.player.equipped, { weapon: { id: 'old-sword', level: 50 } });
+  assert.deepEqual(receipt.game_state.unrelated, { x: 2 });
+  assert.equal(receipt.game_state.forgeMaterials, 7);
+  assert.equal(receipt.game_state.winterMarathonHonor.place, 1);
+  assert.equal(receipt.game_state.winterMarathonHonor.frame, 'winter_marathon_2026');
+  const expected = JSON.parse(await value(`select jsonb_object_agg(key,qty) from (
+    select key,sum(value::int)::int qty from ${rewards}
+    cross join lateral jsonb_each_text(bundle) where player_id='${uid(first)}' group by key
+  ) t`));
+  assert.equal(receipt.wallet_gold, 100 + expected.gold);
+  assert.equal(receipt.wallet_gems, 10 + expected.gems);
+  assert.equal(receipt.game_state.battleStones, 5 + expected.stones);
+  const resources = [...read('src/game/professions.ts').split('export type ResourceId')[0].matchAll(/id: '(gather-[^']+)'/g)].map(x => x[1]);
+  for (const id of resources) {
+    assert.equal(receipt.game_state.inventory.find(x => x.id === id).qty, expected.resources + (id === 'gather-ore' ? 4 : 0));
+  }
+  for (const id of ['guardian_shard','trial_essence','ancient_mechanism']) {
+    assert.equal(receipt.game_state.inventory.find(x => x.id === 'trial_component_' + id).qty, 2);
+  }
+  assert.equal(receipt.game_state.inventory.find(x => x.id === 'cow_awakening_stone').qty, 2);
+  assert.ok(!receipt.game_state.inventory.some(x => x.id === 'mortarion_heart'));
+  for (const [prefix, count] of [['shop_elixir_', expected.elixirs], ['trial_fragment_', expected.fragments]]) {
+    const items = receipt.game_state.inventory.filter(x => x.id.startsWith(prefix));
+    assert.equal(items.reduce((sum,x) => sum + x.qty, 0), count);
+    assert.ok(items.every(x => !x.expiresAt));
+  }
+  const tryStale = await sql(`with stale as (update public.players
+    set game_state='{}' where id='${uid(first)}' and updated_at='${previousToken}' returning id)
+    select count(*)::text as value from stale`);
+  assert.equal(tryStale, '0');
+  assert.deepEqual((await state(first)).pending, []);
+  assert.equal(await total('hp', 'public.territory_mortarion_2026'), '123');
+  assert.equal(await total('count(*)', 'territory_private.owner_test_bots_v1 where auto_mortarion'), '1');
+
+  // Timeout with HP left. Settlement emits rankings and earned milestones
+  // only. Closing the event again or reconnecting preserves the same grants.
+  await sql(`truncate ${milestones},${rewards},${results};
+    update ${event} set max_hp=150000000,hp=300,finished_at=null,settled_on=null,
+      ends_at=((${nowDay})::timestamp at time zone 'Europe/Kyiv');
+    insert into ${milestones} values (90,clock_timestamp());`, true);
+  await tick();
+  const grants = await total('count(*)');
+  await tick();
+  assert.equal(await total('count(*)'), grants);
+  assert.equal(await total('hp', event), '300');
+  assert.equal(await value(`select count(*) from ${rewards} where source in ('collective:100','last-hit')`), '0');
+  assert.equal(await value(`select count(*) from ${results} where period='final'`), '1');
+  assert.equal((await state(1)).active, false);
+  console.log(`Winter marathon PASS (${native ? 'PostgreSQL, independent connections' : 'PGlite'})`);
+} finally {
+  await db?.close();
+}

@@ -76,8 +76,10 @@ const MessagesScreen = lazy(() => import('@/components/MessagesScreen').then(m =
 const EventsScreen = lazy(() => import('@/components/EventsScreen').then(m => ({ default: m.EventsScreen })));
 const MortarionBossScreen = lazy(() => import('@/components/MortarionBossScreen').then(m => ({ default: m.MortarionBossScreen })));
 
+const WinterMarathonScreen = lazy(() => import('@/components/WinterMarathonScreen').then(m => ({ default: m.WinterMarathonScreen })));
+
 type NavId = 'city' | 'inventory' | 'hero' | 'battle' | 'map' | 'games' | 'clan';
-type SubScreen = 'vip' | 'runes' | 'shop' | 'forge' | 'arena' | 'leaderboard' | 'quests' | 'hall-play' | 'professions' | 'auction' | 'friends' | 'messages' | 'events' | 'mortarion';
+type SubScreen = 'vip' | 'runes' | 'shop' | 'forge' | 'arena' | 'leaderboard' | 'quests' | 'hall-play' | 'professions' | 'auction' | 'friends' | 'messages' | 'events' | 'mortarion' | 'winter-marathon';
 type Screen = NavId | SubScreen;
 
 /** Visual-only scope for the approved old-oak finish.
@@ -141,6 +143,7 @@ const SUB_SCREENS: Partial<Record<SubScreen, { title: string; icon: string }>> =
   messages: { title: 'Сообщения', icon: '/ic-mail.webp' },
   events: { title: 'События', icon: '/ic-events.webp' },
   mortarion: { title: 'Мортарион', icon: '/ic-events.webp' },
+  'winter-marathon': { title: 'Зимний марафон', icon: '/ic-events.webp' },
 };
 
 function Splash({ text, onRetry, retryLabel, onContinue, continueLabel, onContinueConfirmed, confirmLabel, warning, busy }: {
@@ -554,7 +557,7 @@ function GameShell({ user, isAdmin }: { user: AuthUser; isAdmin: boolean }) {
           <h1 className="viking-title min-w-0 flex-1 text-sm leading-tight">
             {screen === 'forge' ? (
               <WoodenPlaque>{translate('forge')}</WoodenPlaque>
-            ) : translate(({ shop: 'shop', forge: 'forge', arena: 'arena', leaderboard: 'leaderboard', quests: 'quests', professions: 'professions', auction: 'auction', friends: 'friends', messages: 'messages', events: 'events' } as Record<string, string>)[screen] ?? sub.title)}
+            ) : screen === 'winter-marathon' && language === 'en' ? 'Winter Marathon' : translate(({ shop: 'shop', forge: 'forge', arena: 'arena', leaderboard: 'leaderboard', quests: 'quests', professions: 'professions', auction: 'auction', friends: 'friends', messages: 'messages', events: 'events' } as Record<string, string>)[screen] ?? sub.title)}
           </h1>
         </header>
       )}
@@ -683,6 +686,7 @@ function GameShell({ user, isAdmin }: { user: AuthUser; isAdmin: boolean }) {
         {screen === 'messages' && <MessagesScreen notify={notify} onQuests={() => setScreen('quests')} onDaily={() => setEventDailyOpen(true)} onCompanions={() => { setInventoryTab('followers'); setScreen('inventory'); }} />}
         {screen === 'events' && <EventsScreen onNavigate={setScreen} onDaily={() => setEventDailyOpen(true)} onSeason={() => { setLeaderboardInitialTab('season'); setScreen('leaderboard'); }} gatherReady={gatherReady} />}
         {screen === 'mortarion' && <MortarionBossScreen playerId={user.id} />}
+        {screen === 'winter-marathon' && <WinterMarathonScreen playerId={user.id} />}
         {screen === 'clan' && <ClanScreen userId={user.id} notify={notify} onNavigate={setScreen} />}
         </Suspense>
         </SectionErrorBoundary>
