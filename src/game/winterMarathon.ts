@@ -8,6 +8,24 @@ export const WINTER_EVENT_NAME = 'Великий зимний марафон TER
 export const WINTER_BOSS_NAME = 'Морозный титан — Владыка зимы';
 export const WINTER_ART = import.meta.env.BASE_URL + 'assets/territory/events/frost-titan.webp';
 
+export interface WinterStanding extends MortarionRank {
+  mine?: boolean;
+  eligible?: boolean;
+  photo?: string | null;
+  appearance?: string;
+}
+
+interface WinterStandingBoard {
+  top: WinterStanding[];
+  mine: WinterStanding | null;
+}
+
+export interface WinterLoot {
+  id: string;
+  quantity: number;
+  name?: string;
+}
+
 export interface WinterRaid {
   visible: true;
   active: boolean;
@@ -27,6 +45,9 @@ export interface WinterRaid {
   overallTop: MortarionRank[];
   milestones: number[];
   pending: string[];
+  visualDaily?: WinterStandingBoard;
+  visualOverall?: WinterStandingBoard;
+  claimedSources?: string[];
 }
 
 export const WINTER_DAILY = [
@@ -40,21 +61,10 @@ export const WINTER_DAILY = [
   { place: '21+', amount: 10, fragments: 0 },
 ];
 export const WINTER_ATTENDANCE = [3, 5, 7, 10, 14];
-export const WINTER_COLLECTIVE = [
-  ['100 000 золота', '100,000 gold'],
-  ['По 50 каждого ресурса профессий', '50 of each crafting resource'],
-  ['100 эликсиров', '100 elixirs'],
-  ['100 боевых камней', '100 battle stones'],
-  ['500 самоцветов', '500 gems'],
-  ['3 фрагмента чертежей Стража', '3 Guardian blueprint fragments'],
-  ['По одному из трёх редких ингредиентов', 'One of each of three rare ingredients'],
-  ['Большой сундук · награда за первое место', 'Grand chest · first-place rewards'],
-  ['1 камень пробуждения', '1 Awakening Stone'],
-  ['Великая зимняя сокровищница', 'Great Winter Treasury'],
-] as const;
-
-export async function getWinterRaid(): Promise<WinterRaid | null> {
-  const { data, error } = await supabase.rpc('territory_winter_marathon_state_v1');
+export async function getWinterRaid(detailed = false): Promise<WinterRaid | null> {
+  const rpc = detailed ? 'territory_winter_marathon_presentation_v1' : 'territory_winter_marathon_state_v1';
+  const { data, error } = await supabase.rpc(rpc);
+  if (detailed && error?.code === 'PGRST202') return getWinterRaid();
   if (error) throw new Error(error.message);
   if (data?.visible === false) return null;
   if (data?.visible !== true || !Number.isSafeInteger(data.hp) || !Number.isSafeInteger(data.maxHp)
@@ -73,7 +83,7 @@ export async function hitWinterRaid(playerId: string): Promise<number> {
   return data.hitDamage;
 }
 
-export async function claimWinterRaid(playerId: string): Promise<number> {
+export async function claimWinterRaid(playerId: string): Promise<{ count: number; loot: WinterLoot[] }> {
   if (!await ensurePlayerSession(playerId)) throw new Error('winter_marathon_auth_required');
   const snapshot = useGame.get();
   if (!await saveCloudSave(playerId, snapshot) || useGame.get() !== snapshot) {
@@ -89,5 +99,26 @@ export async function claimWinterRaid(playerId: string): Promise<number> {
   }
   const state = acceptMonopolyClaimReceipt(playerId, data);
   useGame.set(state);
-  return data.claimed;
+  const loot: WinterLoot[] = [];
+  const wallet = [
+    ['gold', state.player.gold - snapshot.player.gold],
+    ['gems', state.player.gems - snapshot.player.gems],
+    ['stones', state.battleStones - snapshot.battleStones],
+  ] as const;
+  for (const [id, quantity] of wallet) {
+    if (quantity > 0) loot.push({ id, quantity });
+  }
+  const previousItems = new Map<string, number>();
+  const receivedItems = new Map<string, WinterLoot>();
+  for (const item of snapshot.inventory) previousItems.set(item.id, (previousItems.get(item.id) ?? 0) + item.qty);
+  for (const item of state.inventory) {
+    const existing = receivedItems.get(item.id);
+    receivedItems.set(item.id, { id: item.id, quantity: (existing?.quantity ?? 0) + item.qty, name: item.name });
+  }
+  for (const item of receivedItems.values()) {
+    const quantity = item.quantity - (previousItems.get(item.id) ?? 0);
+    if (quantity > 0) loot.push({ ...item, quantity });
+  }
+  const count = Number(data.claimed);
+  return { count, loot: count > 0 ? loot : [] };
 }

@@ -36,6 +36,7 @@ const role = (id, statement) =>
   `begin; set local role authenticated; set local request.jwt.claim.sub='${uid(id)}'; ${statement}; commit;`;
 const hit = id => sql(role(id, 'select public.territory_winter_marathon_hit_v1() as value'));
 const state = async id => JSON.parse(await sql(role(id, 'select public.territory_winter_marathon_state_v1() as value')));
+const presentation = async id => JSON.parse(await sql(role(id, 'select public.territory_winter_marathon_presentation_v1() as value')));
 const claim = (id, token) => sql(role(id, `select public.territory_winter_marathon_claim_v1('${token}') as value`));
 const token = id => value(`select updated_at from public.players where id='${uid(id)}'`);
 const tick = () => sql('select territory_private.winter_marathon_tick_2026()', true);
@@ -62,7 +63,7 @@ try {
     create function cron.schedule(text,text,text) returns int language sql
       as $$insert into cron.job values ($1,$2,$3); select 1$$;
     create table public.players (
-      id uuid primary key, display_name text, banned boolean not null default false,
+      id uuid primary key, display_name text, photo_url text, banned boolean not null default false,
       level int not null default 50, attack int not null default 500,
       game_state jsonb, gold int not null default 100, gems int not null default 10,
       updated_at timestamptz default clock_timestamp()
@@ -86,8 +87,14 @@ try {
     insert into territory_private.owner_test_bots_v1 values (1,'${uid(30)}',false),(2,'${uid(31)}',true);
   `, true);
   await sql(read('supabase/staged/territory_winter_marathon_2026.sql'), true);
+  await sql(read('supabase/staged/territory_winter_marathon_presentation_20261201.sql'), true);
   assert.equal(await total('count(*)', 'cron.job'), '1');
   assert.deepEqual(await state(1), { visible: false });
+  assert.deepEqual(await presentation(1), { visible: false });
+  await assert.rejects(sql('begin; set local role anon; select public.territory_winter_marathon_presentation_v1(); commit;'), /permission denied/);
+  await assert.rejects(sql(role(1, 'select territory_private.winter_marathon_display_rank_2026(null,auth.uid())')), /permission denied/);
+  await sql(`update public.players set photo_url='https://avatar.example/1.webp',
+    game_state=jsonb_set(game_state,'{appearance}','"f2"') where id='${uid(1)}'`, true);
   await assert.rejects(hit(1), /winter_marathon_closed/);
   await assert.rejects(sql('begin; set local role anon; select public.territory_winter_marathon_state_v1(); commit;'), /permission denied/);
   await assert.rejects(sql(role(1, `select * from ${rewards}`)), /permission denied/);
@@ -110,6 +117,15 @@ try {
     assert.equal(firstHits.filter(x => x.status === 'fulfilled').length, 1);
     assert.match(String(firstHits.find(x => x.status === 'rejected').reason), /winter_marathon_cooldown/);
   }
+  assert.equal((await state(1)).dailyTop.length, 0);
+  const firstDisplay = await presentation(1);
+  assert.deepEqual(firstDisplay.visualDaily.top, [firstDisplay.visualDaily.mine]);
+  assert.equal(firstDisplay.visualDaily.mine.eligible, false);
+  assert.equal(firstDisplay.visualDaily.mine.mine, true);
+  assert.equal(firstDisplay.visualDaily.mine.photo, 'https://avatar.example/1.webp');
+  assert.equal(firstDisplay.visualDaily.mine.appearance, 'f2');
+  assert.equal(firstDisplay.visualDaily.mine.player_id, undefined);
+  assert.equal((await presentation(2)).visualDaily.top[0].mine, false);
   await assert.rejects(hit(1), /winter_marathon_cooldown/);
   await sql(`update ${players} set recent_hits=array(
     select clock_timestamp()-make_interval(secs=>i) from generate_series(400,100,-75) i
@@ -230,6 +246,10 @@ try {
     select count(*)::text as value from stale`);
   assert.equal(tryStale, '0');
   assert.deepEqual((await state(first)).pending, []);
+  const collected = await presentation(first);
+  assert.ok(collected.claimedSources.includes('collective:100'));
+  assert.ok(!((await presentation(28)).claimedSources.includes('collective:100')));
+  assert.equal((await presentation(31)).visualOverall.mine, null);
   assert.equal(await total('hp', 'public.territory_mortarion_2026'), '123');
   assert.equal(await total('count(*)', 'territory_private.owner_test_bots_v1 where auto_mortarion'), '1');
 
