@@ -89,6 +89,7 @@ try {
   await sql(read('supabase/staged/territory_winter_marathon_2026.sql'), true);
   await sql(read('supabase/staged/territory_winter_marathon_presentation_20261201.sql'), true);
   await sql(read('supabase/staged/territory_winter_marathon_tester_controls_20261201.sql'), true);
+  await sql(read('supabase/staged/territory_winter_marathon_testers_ranked_20261201.sql'), true);
   assert.equal(await total('count(*)', 'cron.job'), '1');
   assert.deepEqual(await state(1), { visible: false });
   assert.deepEqual(await presentation(1), { visible: false });
@@ -154,9 +155,11 @@ try {
   assert.equal(await value(`select count(*) from ${players} where player_id='${uid(30)}'`), '0');
   assert.equal(await value(`select count(*) from ${results}`), '13');
   const boardWithTester = await presentation(1);
-  assert.equal(boardWithTester.automatedDaily[0].slot, 2);
-  assert.ok(boardWithTester.automatedOverall[0].damage>0);
-  assert.equal(boardWithTester.visualDaily.top.some(row=>row.name==='Hero 31'),false);
+  // As with Mortarion, an owner-enabled tester stands in the public rankings; no separate list.
+  assert.deepEqual(boardWithTester.automatedDaily, []);
+  assert.deepEqual(boardWithTester.automatedOverall, []);
+  assert.equal(boardWithTester.visualDaily.top.some(row=>row.name==='Hero 31'),true);
+  assert.equal(boardWithTester.visualOverall.top.some(row=>row.name==='Hero 31'),true);
   await tick();
   assert.equal(await value(`select hits from ${players} where player_id='${uid(31)}'`), '1', 'cooldown must stop a consecutive tick');
   await sql(`update ${players} set recent_hits=array(
@@ -194,6 +197,10 @@ try {
   const dailyCounts = await value(`select count(*) from ${rewards} where source ~ '^20' and player_id='${uid(1)}'`);
   assert.equal(dailyCounts, '13');
   assert.equal(await value(`select count(*) from ${rewards} where player_id in ('${uid(29)}','${uid(31)}')`), '0');
+  // The high-scoring tester keeps first place in the published results and players below move down,
+  // while the tester itself receives no reward.
+  assert.equal(await value(`select leaders->0->>'name' from ${results} where period=to_char(${nowDay}-1,'YYYY-MM-DD')`), 'Hero 31');
+  assert.equal(await value(`select place from ${rewards} where player_id='${uid(1)}' and source=to_char(${nowDay}-1,'YYYY-MM-DD')`), '2');
   assert.deepEqual(JSON.parse(await value(`select jsonb_agg(source order by source) from ${rewards} where player_id='${uid(1)}' and source like 'attendance:%'`)),
     ['attendance:10', 'attendance:3', 'attendance:5', 'attendance:7']);
   for (const [index, amount] of tiers.entries()) {
@@ -228,7 +235,7 @@ try {
   assert.equal(detached.overallTop.length, 20);
   assert.ok(detached.pending.includes('collective:100'));
   assert.ok(detached.pending.includes('final'));
-  assert.ok(!detached.overallTop.some(row => row.name === 'Hero 31'));
+  assert.ok(detached.overallTop.some(row => row.name === 'Hero 31'), 'the tester stands in the final ranking');
   assert.equal((await state(31)).pending.length, 0);
   await assert.rejects(claim(31, await token(31)), /player_unavailable/);
 
@@ -276,7 +283,7 @@ try {
   const collected = await presentation(first);
   assert.ok(collected.claimedSources.includes('collective:100'));
   assert.ok(!((await presentation(28)).claimedSources.includes('collective:100')));
-  assert.equal((await presentation(31)).visualOverall.mine, null);
+  assert.equal((await presentation(31)).visualOverall.mine?.name, 'Hero 31', 'a ranked tester sees its own place');
   assert.equal(await total('hp', 'public.territory_mortarion_2026'), '123');
   assert.equal(await total('count(*)', 'territory_private.owner_test_bots_v1 where auto_mortarion'), '1');
 

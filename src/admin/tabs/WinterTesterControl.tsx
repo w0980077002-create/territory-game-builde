@@ -37,7 +37,7 @@ export function WinterTesterControl({ slot }: { slot: number }) {
 
   return <div className="rounded-xl border border-sky-700/50 bg-sky-950/20 p-2 space-y-2" data-testid="winter-auto-participation">
     <h3 className="px-1 text-sm font-semibold text-sky-100" id="winter-tester-auto">Морозный титан — автоучастие</h3>
-    <p className="px-1 text-xs text-slate-400">До 5 ударов за час с паузой от 60 секунд. Урон виден вне призового зачёта.</p>
+    <p className="px-1 text-xs text-slate-400">До 5 ударов за час с паузой от 60 секунд. Как с Мортарионом: тестер стоит в общем рейтинге, наград не получает.</p>
     {enabled !== null ? <button type="button" role="switch" aria-labelledby="winter-tester-auto"
       aria-checked={enabled} disabled={busy} onClick={() => void toggle()}
       className="flex min-h-11 w-full items-center justify-between rounded-lg border border-slate-700 px-3 text-sm text-slate-100 disabled:opacity-50">
