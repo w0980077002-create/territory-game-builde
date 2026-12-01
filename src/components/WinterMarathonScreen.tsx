@@ -193,8 +193,8 @@ export function WinterMarathonScreen({ playerId }: { playerId: string }) {
       </div>
       <button className="winter-help" onClick={() => setShowRules(value => !value)} aria-expanded={showRules}
         aria-label={en ? 'Raid rules' : 'Правила рейда'}><CircleHelp aria-hidden /></button>
-      {showRules && <p className="winter-rules">{en ? 'Five strikes per hour, at least 60 seconds apart. Each Kyiv day ends at midnight.' :
-        'Пять ударов в час с интервалом от 60 секунд. Зачёт суток завершается в полночь по Киеву.'}</p>}
+      {showRules && <p className="winter-rules">{en ? 'Five strikes per hour, at least 60 seconds apart. A new game day begins when the countdown ends.' :
+        'Пять ударов в час с интервалом от 60 секунд. Новый игровой день начинается после завершения обратного отсчёта.'}</p>}
       <div className="winter-hero__title">
         <h1>{en ? 'Frost Titan — Lord of Winter' : WINTER_BOSS_NAME}</h1>
         <div className="winter-countdown"><Hourglass aria-hidden /><span>{raid.hp===0 ? (en ? 'Titan defeated' : 'Титан повержен') :
