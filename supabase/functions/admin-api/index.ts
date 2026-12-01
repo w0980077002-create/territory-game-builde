@@ -231,6 +231,23 @@ async function handle(action: string, body: Row) {
         ...bot, autoMortarion: enabledSlots.has(Number(bot.slot)),
       })) };
     }
+    case "bots_winter_marathon_auto": {
+      const slot = intIn(body.slot, 1, 10);
+      if (body.enabled !== undefined && typeof body.enabled !== "boolean") {
+        throw new HttpError(400, "invalid_request");
+      }
+      const { data, error } = await db.rpc("territory_admin_winter_tester_auto_v1", {
+        p_slot: slot,
+        p_enabled: body.enabled ?? null,
+      });
+      if (error || data?.slot !== slot || typeof data?.enabled !== "boolean") {
+        throw new HttpError(503, "bots_winter_marathon_unavailable");
+      }
+      if (typeof body.enabled === "boolean") {
+        await audit("bots_winter_marathon_auto", { slot, enabled: data.enabled });
+      }
+      return data;
+    }
     case "bots_mortarion_auto": {
       const slot = intIn(body.slot, 1, 10);
       if (typeof body.enabled !== "boolean") throw new HttpError(400, "invalid_request");

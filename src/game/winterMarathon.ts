@@ -26,6 +26,8 @@ export interface WinterLoot {
   name?: string;
 }
 
+export interface WinterTesterDamage { slot: number; name: string; damage: number }
+
 export interface WinterRaid {
   visible: true;
   active: boolean;
@@ -48,6 +50,8 @@ export interface WinterRaid {
   visualDaily?: WinterStandingBoard;
   visualOverall?: WinterStandingBoard;
   claimedSources?: string[];
+  automatedDaily?: WinterTesterDamage[];
+  automatedOverall?: WinterTesterDamage[];
 }
 
 export const WINTER_DAILY = [

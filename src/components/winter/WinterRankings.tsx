@@ -24,6 +24,7 @@ export const WinterRankings = memo(function WinterRankings({ raid, en }: { raid:
   const [tab, setTab] = useState<0 | 1>(0);
   const board = tab===0 ? raid.visualDaily : raid.visualOverall;
   const rows: WinterStanding[] = board?.top ?? (tab===0 ? raid.dailyTop : raid.overallTop);
+  const testers = tab===0 ? raid.automatedDaily : raid.automatedOverall;
   const format = new Intl.NumberFormat(en ? 'en' : 'ru');
   const rowView = (row: WinterStanding) => <li key={row.rank} data-mine={!!row.mine}>
     <strong className="winter-ladder__place">{row.rank}</strong>
@@ -60,6 +61,14 @@ export const WinterRankings = memo(function WinterRankings({ raid, en }: { raid:
         {board?.mine && board.mine.rank>20 && rowView(board.mine)}
       </ol>}
     </> : <p className="winter-hint">{en ? 'The first strike opens the leaderboard.' : 'Первый удар откроет рейтинг.'}</p>}
+    {!!testers?.length && <div className="winter-testers">
+      <h3>{en ? 'Automated testers · outside the standings' : 'Автоматизированные тестеры · вне зачёта'}</h3>
+      <ul className="winter-ladder">{testers.map(tester => <li key={tester.slot}>
+        <span aria-hidden="true">◇</span>
+        <span className="winter-ladder__name">{tester.name}</span>
+        <strong className="winter-ladder__damage">{format.format(tester.damage)}</strong>
+      </li>)}</ul>
+    </div>}
     {board?.mine && board.mine.eligible===false && <p className="winter-hint">{tab===0
       ? (en ? 'Daily rewards unlock after 5 strikes today.' : 'Для суточной награды нужно 5 ударов за день.')
       : (en ? 'Final rewards unlock after 5 strikes in the marathon.' : 'Для финальной награды нужно 5 ударов за марафон.')}</p>}
