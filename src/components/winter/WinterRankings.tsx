@@ -4,11 +4,9 @@ import { getAppearanceIcon } from '@/game/appearance';
 import type { WinterRaid, WinterStanding } from '@/game/winterMarathon';
 
 function RankPortrait({ row }: { row: WinterStanding }) {
-  const [failed, setFailed] = useState(false);
-  const photo = row.photo && !failed && /^https:\/\//i.test(row.photo);
-  return <img className={photo ? 'winter-portrait' : 'winter-portrait winter-portrait--hero'}
-    src={photo ? row.photo! : getAppearanceIcon(row.appearance)} onError={() => setFailed(true)}
-    alt="" width="64" height="64" loading="lazy" referrerPolicy="no-referrer" />;
+  return <img className="winter-portrait winter-portrait--hero"
+    src={getAppearanceIcon(row.appearance)}
+    alt="" width="64" height="64" loading="lazy" />;
 }
 
 export function WinterSwitch({ labels, value, onSelect }: {
