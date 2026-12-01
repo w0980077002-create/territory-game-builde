@@ -53,6 +53,18 @@ for (let attempt = 0; attempt < 12; attempt++) {
       const artDigest = value => createHash('sha256').update(value).digest('hex');
       assert.equal(artDigest(Buffer.from(await artResponse.arrayBuffer())), artDigest(readFileSync(winterArtSource)),
         'Published Frost Titan artwork must match the release');
+      const layers = ['winter-citadel','winter-titan-body','winter-titan-head','winter-titan-axe','winter-gild','winter-banner','winter-chest-open','winter-chest-sealed'];
+      if (existsSync(new URL('../public/assets/territory/events/winter-citadel.webp', import.meta.url))) {
+        assert.ok(source.includes('territory_winter_marathon_presentation_v1'), 'Published raid is missing the presentation RPC');
+        await Promise.all(layers.map(async layer => {
+          const path = `assets/territory/events/${layer}.webp`;
+          const delivered = await fetch(new URL(path, base), { signal: AbortSignal.timeout(20_000), cache: 'no-store' });
+          assert.equal(delivered.status, 200, `Published winter layer is unavailable: ${layer}`);
+          assert.equal(artDigest(Buffer.from(await delivered.arrayBuffer())),
+            artDigest(readFileSync(new URL('../public/' + path, import.meta.url))), `Published winter layer differs: ${layer}`);
+        }));
+        console.log('Published layered scene and open treasury artwork verified');
+      }
       console.log('Published winter marathon route, City state RPC wiring and boss art verified');
     }
     console.log(`Published Pages HTTP smoke PASS: ${base}, entry ${url.pathname}, revision ${expectedSha || 'not enforced'}`);
