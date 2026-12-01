@@ -88,6 +88,7 @@ try {
   `, true);
   await sql(read('supabase/staged/territory_winter_marathon_2026.sql'), true);
   await sql(read('supabase/staged/territory_winter_marathon_presentation_20261201.sql'), true);
+  await sql(read('supabase/staged/territory_winter_marathon_tester_controls_20261201.sql'), true);
   assert.equal(await total('count(*)', 'cron.job'), '1');
   assert.deepEqual(await state(1), { visible: false });
   assert.deepEqual(await presentation(1), { visible: false });
@@ -134,6 +135,15 @@ try {
   assert.equal((await state(1)).hitResets.length, 5);
   await age(1);
   assert.ok(JSON.parse(await hit(1)).hitDamage > 0);
+  const winterSetting = (slot, enabled) => sql(`begin; set local role service_role;
+    select public.territory_admin_winter_tester_auto_v1(${slot}::smallint,${enabled}) as value; commit;`);
+  await assert.rejects(sql(role(1, 'select public.territory_admin_winter_tester_auto_v1(2::smallint,true)')), /permission denied/);
+  await assert.rejects(winterSetting(11, 'true'), /invalid_winter_tester_slot/);
+  assert.deepEqual(JSON.parse(await winterSetting(2, 'null')), { slot: 2, enabled: false });
+  await tick();
+  assert.equal(await value(`select count(*) from ${players} where automated`), '0', 'Mortarion toggle must not start the Titan');
+  await winterSetting(2, 'true');
+  assert.equal(JSON.parse(await winterSetting(2, 'null')).enabled, true);
   if (native) {
     await Promise.all([hit(2), hit(3), tick()]);
   } else {
@@ -143,6 +153,23 @@ try {
   assert.equal(await value(`select count(*) from ${players} where automated`), '1');
   assert.equal(await value(`select count(*) from ${players} where player_id='${uid(30)}'`), '0');
   assert.equal(await value(`select count(*) from ${results}`), '13');
+  const boardWithTester = await presentation(1);
+  assert.equal(boardWithTester.automatedDaily[0].slot, 2);
+  assert.ok(boardWithTester.automatedOverall[0].damage>0);
+  assert.equal(boardWithTester.visualDaily.top.some(row=>row.name==='Hero 31'),false);
+  await tick();
+  assert.equal(await value(`select hits from ${players} where player_id='${uid(31)}'`), '1', 'cooldown must stop a consecutive tick');
+  await sql(`update ${players} set recent_hits=array(
+    select clock_timestamp()-make_interval(secs=>i) from generate_series(400,100,-75) i
+  ) where player_id='${uid(31)}'`, true);
+  await tick();
+  assert.equal(await value(`select hits from ${players} where player_id='${uid(31)}'`), '1', 'maximum five hits in a rolling hour');
+  await age(31);
+  await winterSetting(2, 'false');
+  await tick();
+  assert.equal(JSON.parse(await winterSetting(2, 'null')).enabled, false);
+  assert.equal(await value(`select hits from ${players} where player_id='${uid(31)}'`), '1', 'OFF stops later strikes even once cooldown is clear');
+
 
   // Seed the first 13 days with historical hits, then replay their close. The
   // four-hit participant and the high-scoring automated player earn nothing.

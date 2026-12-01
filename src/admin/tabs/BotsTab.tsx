@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ArrowLeft, Bot, RefreshCw, ShieldCheck, Swords, Trophy, Users, Hammer } from 'lucide-react';
+import { WinterTesterControl } from './WinterTesterControl';
 import { adminCall } from '@/admin/api';
 import { ErrorLine, Loading, Panel, Switch, inputCls, type Confirm } from '@/admin/ui';
 
@@ -451,6 +452,7 @@ export function BotsTab({confirm}:{confirm:Confirm}) {
                 : 'Выключено · автоудары по Мортариону не выполняются.'}
             </p>
           </div>
+          <WinterTesterControl key={current.slot} slot={current.slot} />
           <label className="block text-xs text-slate-300">Интервал между запусками, минуты
             <input type="number" min={2} max={1440} className={inputCls+' mt-1'} value={draft.intervalMinutes} disabled={busy}
               onChange={e=>changeDraft('intervalMinutes',Number(e.target.value))}

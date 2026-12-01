@@ -305,3 +305,7 @@
 @media (prefers-reduced-motion: reduce) {
   .winter-screen *, .winter-screen *::before, .winter-gift-dialog * { animation-duration: .001s !important; animation-iteration-count: 1 !important; transition-duration: .001s !important; }
 }
+
+.winter-testers { margin-top: .55rem; padding-top: .4rem; border-top: 1px solid #536e83; }
+.winter-testers h3 { margin: 0 0 .22rem; color: #c7dceb; font-size: .7rem; font-weight: 750; }
+.winter-testers .winter-ladder li { grid-template-columns: 1.22rem minmax(0,1fr) auto; }
