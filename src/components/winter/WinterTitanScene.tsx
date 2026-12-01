@@ -63,6 +63,7 @@ export const WinterTitanScene = memo(function WinterTitanScene({ hp, maxHp, impa
       <div className="winter-scene__actor">
         <div className="winter-scene__breath">
           <img className="winter-scene__body" src={asset(scenePath+'winter-titan-body.webp')} alt="" decoding="async" />
+          {phase === 'shattered' && <img className="winter-scene__armor-chip" src={asset(scenePath+'winter-titan-body.webp')} alt="" />}
           <img className="winter-scene__crown" src={asset(scenePath+'winter-titan-head.webp')} alt="" decoding="async" />
           <img className="winter-scene__axe" src={asset(scenePath+'winter-titan-axe.webp')} alt="" decoding="async" />
           <div className="winter-scene__eyes" />

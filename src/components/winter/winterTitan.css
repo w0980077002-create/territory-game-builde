@@ -13,7 +13,7 @@
 }
 .winter-scene__actor { position: absolute; width: 113%; aspect-ratio: 1; left: -7%; bottom: -10%; }
 .winter-scene__breath { position: absolute; inset: 0; transform-origin: 54% 70%; animation: winter-breath 5.4s ease-in-out infinite; }
-.winter-scene__body,.winter-scene__crown,.winter-scene__axe { position: absolute; inset: 0; width: 100%; height: 100%; }
+.winter-scene__body,.winter-scene__crown,.winter-scene__axe,.winter-scene__armor-chip { position: absolute; inset: 0; width: 100%; height: 100%; }
 .winter-scene__crown { transform-origin: 49% 48%; animation: winter-head 6.8s ease-in-out infinite; }
 .winter-scene__axe { transform-origin: 77% 59%; animation: winter-weapon 7s ease-in-out infinite; }
 .winter-scene__eyes,.winter-scene__spark,.winter-scene__axe-glow { position: absolute; pointer-events: none; }
@@ -67,7 +67,19 @@
 .winter-scene[data-phase=shattered] .winter-scene__cracks { opacity: 1; animation: winter-instability 2.3s ease-in-out infinite; }
 .winter-scene[data-phase=shattered] .winter-scene__aurora { animation-duration: 1.48s; background-color: #27a5ea20; }
 .winter-scene[data-phase=shattered] .winter-scene__axe-glow { animation-duration: 1.07s; }
-.winter-scene[data-phase=shattered] .winter-scene__body { filter: saturate(.71) contrast(1.15); }
+.winter-scene[data-phase=shattered] .winter-scene__body {
+  filter: saturate(.71) contrast(1.15);
+  clip-path: polygon(0 0,100% 0,100% 100%,0 100%,0 62%,9% 60%,6% 56%,15% 50%,12% 47%,19% 42%,24% 40%,20% 36%,28% 33%,0 34%);
+}
+.winter-scene__armor-chip {
+  clip-path: polygon(7% 35%,22% 34%,25% 40%,17% 45%,10% 46%);
+  animation: winter-armor-chip 2.8s ease-out infinite;
+}
+@keyframes winter-armor-chip {
+  0% { opacity: 0; transform: translate(-1%,0); }
+  19% { opacity: .87; }
+  63%,100% { opacity: 0; transform: translate(-7%,11%) rotate(-7deg); }
+}
 .winter-scene[data-phase=shattered] .winter-scene__breath { animation-duration: 3.15s; }
 .winter-scene[data-phase=fallen] .winter-scene__actor { animation: winter-collapse 1.2s ease-in both; }
 .winter-scene[data-phase=fallen] .winter-scene__fallback { animation: winter-collapse 1.2s ease-in both; }
