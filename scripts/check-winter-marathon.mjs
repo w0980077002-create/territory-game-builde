@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
 import { PGlite } from '@electric-sql/pglite';
 
 const run = promisify(execFile);
@@ -47,6 +49,48 @@ const total = (column, table = rewards) => value(`select ${column} from ${table}
 const nowDay = "(clock_timestamp() at time zone 'Europe/Kyiv')::date";
 const tiers = [100, 90, 80, 70, 70, 60, 60, 60, 60, 60, 40, 40, 40, 40, 40, 30, 30, 30, 30, 30, 10];
 
+// A lost hit acknowledgement must keep the same account-scoped request after
+// a full client reload. Never replay an idempotent request on the old endpoint.
+const clientCode = ts.transpileModule(
+  read('src/game/winterMarathon.ts').replace('import.meta.env.BASE_URL', "'/'"),
+  { compilerOptions:{ module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020 } },
+).outputText;
+const strikeStorage = new Map();
+const mockCalls = [];
+let mockResponse = { error:{code:'',message:'network disconnected'}, status:0 };
+function loadStrikeClient() {
+  const localStorage = {
+    getItem:key=>strikeStorage.get(key)??null,
+    setItem:(key,item)=>strikeStorage.set(key,item),
+    removeItem:key=>strikeStorage.delete(key),
+  };
+  const module = {exports:{}};
+  runInNewContext(clientCode,{module,exports:module.exports,AbortController,setTimeout,clearTimeout,localStorage,
+    require(id) {
+      if (id==='./auth') return {ensurePlayerSession:async()=>true};
+      if (id==='./supabase') return {supabase:{rpc(name,args) {
+        mockCalls.push([name,args.p_request_id]);
+        return {abortSignal:async()=>mockResponse};
+      }}};
+      return {};
+    },
+  });
+  return module.exports;
+}
+const player = uid(1);
+const requestedStrike = '12345678-abcd-4fed-9876-123456789abc';
+const firstClient = loadStrikeClient();
+firstClient.keepWinterStrike(player,requestedStrike,true);
+await assert.rejects(firstClient.hitWinterRaid(player,requestedStrike),/hit_unconfirmed/);
+const reloadedClient = loadStrikeClient();
+assert.equal(reloadedClient.readWinterStrike(player),requestedStrike);
+assert.equal(reloadedClient.readWinterStrike(uid(2)),null);
+mockResponse = {data:{hitDamage:1234},error:null,status:200};
+assert.equal(await reloadedClient.hitWinterRaid(player,reloadedClient.readWinterStrike(player)),1234);
+assert.deepEqual(mockCalls,Array(2).fill(['territory_winter_marathon_hit_v2',requestedStrike]));
+reloadedClient.keepWinterStrike(player,requestedStrike,false);
+assert.equal(loadStrikeClient().readWinterStrike(player),null);
+
 try {
   await sql(`
     DO $$ BEGIN
@@ -77,6 +121,10 @@ try {
       return new;
     end $$;
     create trigger wallet before update on public.players for each row execute function keep_consistent_wallet();
+    create table public.territory_resource_wallet (
+      player_id uuid not null references public.players(id), resource_id text not null,
+      quantity bigint not null check(quantity between 0 and 10000), primary key(player_id,resource_id)
+    );
     create table territory_private.owner_test_bots_v1 (slot smallint primary key, player_id uuid unique, auto_mortarion boolean);
     create table public.territory_mortarion_2026 (id text, hp bigint);
     insert into public.territory_mortarion_2026 values ('mortarion_2026',123);
@@ -107,20 +155,35 @@ try {
     update public.players set game_state=jsonb_set(game_state,'{inventory}',
       (game_state->'inventory')||'[{"id":"fixture-registered-gear","qty":1}]'::jsonb) where id='${uid(40)}';
     insert into ${rewards}(player_id,source,bundle) values ('${uid(40)}','test:gift',
-      territory_private.winter_marathon_bundle_2026(gold=>100,elixirs=>3,stones=>7));
+      territory_private.winter_marathon_bundle_2026(gold=>100,elixirs=>3,stones=>7,resources=>7)),
+      ('${uid(39)}','test:legacy',territory_private.winter_marathon_bundle_2026(resources=>2));
   `, true);
   const oldClaimToken = await token(40);
   await assert.rejects(claim(40,oldClaimToken), /winter_marathon_save_rejected/);
   assert.equal(await value(`select claimed_at is null from ${rewards} where player_id='${uid(40)}'`),'true');
   await sql(read('supabase/staged/territory_winter_marathon_reliability_20261202.sql'), true);
+  const oldResources = JSON.parse(await claim(39,await token(39)));
+  assert.equal(oldResources.game_state.inventory.find(x=>x.id==='gather-wood').qty,2);
+  assert.equal(await value(`select count(*) from public.territory_resource_wallet where player_id='${uid(39)}'`),'0',
+    'reproduces resources awarded solely to the display inventory');
+  await sql(read('supabase/staged/territory_winter_marathon_resource_wallet_20261202.sql'), true);
+  await sql(`insert into public.territory_resource_wallet values ('${uid(40)}','gather-ore',9999)`,true);
+  await assert.rejects(claim(40,oldClaimToken),/check constraint/);
+  assert.equal(await token(40),oldClaimToken,'a wallet failure must roll back the entire player save');
+  assert.equal(await value(`select claimed_at is null from ${rewards} where player_id='${uid(40)}'`),'true');
+  await sql(`update public.territory_resource_wallet set quantity=4 where player_id='${uid(40)}'`,true);
   await assert.rejects(sql(role(40, `set local winter_test.drop_gift='on';
     select public.territory_winter_marathon_claim_v1('${oldClaimToken}') as value`)), /winter_marathon_save_rejected/);
   assert.equal(await value(`select gold from public.players where id='${uid(40)}'`),'100');
   assert.deepEqual((await state(40)),{visible:false});
   assert.equal(JSON.parse(await claim(40,oldClaimToken)).claimed,1);
   assert.equal(JSON.parse(await claim(40,oldClaimToken)).claimed,0);
+  assert.equal(await value(`select quantity from public.territory_resource_wallet where player_id='${uid(40)}' and resource_id='gather-ore'`),'11');
+  assert.equal(await value(`select count(*) from public.territory_resource_wallet where player_id='${uid(40)}' and quantity=7`),'4');
+  assert.equal(await value(`select count(*) from public.territory_resource_wallet where player_id='${uid(39)}'`),'0',
+    'switching the claim function must not backfill past gifts');
   assert.equal(await value(`select game_state#>>'{inventory,-1,id}' from public.players where id='${uid(40)}'`),'fixture-registered-gear');
-  await sql(`delete from ${rewards} where player_id='${uid(40)}'`,true);
+  await sql(`delete from ${rewards} where source in ('test:gift','test:legacy')`,true);
   assert.equal(await total('count(*)', 'cron.job'), '1');
   assert.deepEqual(await state(1), { visible: false });
   assert.deepEqual(await presentation(1), { visible: false });
@@ -308,6 +371,8 @@ try {
   const resources = [...read('src/game/professions.ts').split('export type ResourceId')[0].matchAll(/id: '(gather-[^']+)'/g)].map(x => x[1]);
   for (const id of resources) {
     assert.equal(receipt.game_state.inventory.find(x => x.id === id).qty, expected.resources + (id === 'gather-ore' ? 4 : 0));
+    assert.equal(Number(await value(`select quantity from public.territory_resource_wallet where player_id='${uid(first)}' and resource_id='${id}'`)),expected.resources,
+      'two claim attempts must credit each resource exactly once');
   }
   for (const id of ['guardian_shard','trial_essence','ancient_mechanism']) {
     assert.equal(receipt.game_state.inventory.find(x => x.id === 'trial_component_' + id).qty, 2);

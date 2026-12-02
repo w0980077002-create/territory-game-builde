@@ -89,6 +89,19 @@ export function receiptDisplayItem(receipt: CraftReceipt): InventoryItem {
   return display;
 }
 
+/** The authenticated wallet is the same balance checked by crafting. */
+export async function fetchCraftResources(playerId: string, signal: AbortSignal): Promise<Record<string,number>> {
+  const { data, error } = await supabase.from('territory_resource_wallet')
+    .select('resource_id,quantity').eq('player_id',playerId).abortSignal(signal);
+  if (error || !Array.isArray(data)) throw new Error('craft_resources_unavailable');
+  const resources: Record<string,number> = Object.fromEntries(RESOURCE_DEFINITIONS.map(({id}) => [id,0]));
+  for (const row of data) {
+    if (!Object.prototype.hasOwnProperty.call(resources,row.resource_id) || !safeNum(row.quantity)) throw new Error('invalid_resource_balance');
+    resources[row.resource_id] = row.quantity;
+  }
+  return resources;
+}
+
 /** Mirror exact server resource counts while preserving every unrelated item. */
 export function mirrorCraftResources(items: InventoryItem[], resources: Record<string,number>): InventoryItem[] {
   const ids = new Set<string>(RESOURCE_DEFINITIONS.map((r) => r.id));

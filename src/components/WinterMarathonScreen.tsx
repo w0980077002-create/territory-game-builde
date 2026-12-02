@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CalendarClock, CircleHelp, Gift, Hourglass, Swords } from 'lucide-react';
 import { useLanguage } from '@/game/i18n';
-import { claimWinterRaid, getWinterRaid, hitWinterRaid, WINTER_BOSS_NAME, type WinterRaid } from '@/game/winterMarathon';
+import { claimWinterRaid, getWinterRaid, hitWinterRaid, keepWinterStrike, readWinterStrike, WINTER_BOSS_NAME, type WinterRaid } from '@/game/winterMarathon';
 import { asset, WINTER_CHESTS } from '@/game/winterMarathonLoot';
 import { WinterTitanScene, type WinterImpact } from './winter/WinterTitanScene';
 import { WinterRankings } from './winter/WinterRankings';
@@ -36,8 +36,8 @@ function strikeUnit(value: number, en: boolean) {
   return tens>=11 && tens<=14 ? 'ударов' : last===1 ? 'удар' : last>=2 && last<=4 ? 'удара' : 'ударов';
 }
 
-function WinterBattleControls({ raid, en, busy, clock, strike, collect }: {
-  raid: WinterRaid; en: boolean; busy: boolean; clock: number; strike: () => void; collect: () => void;
+function WinterBattleControls({ raid, en, busy, strikePending, clock, strike, collect }: {
+  raid: WinterRaid; en: boolean; busy: boolean; strikePending: boolean; clock: number; strike: () => void; collect: () => void;
 }) {
   const active = raid.active && timeLeft(raid.endsAt,clock)>0;
   const next = timeLeft(raid.nextHitAt,clock);
@@ -60,7 +60,7 @@ function WinterBattleControls({ raid, en, busy, clock, strike, collect }: {
       </dl>
     </div>
     {active && <>
-      <button className="winter-gold-button winter-action" disabled={busy || next>0 || available===0} onClick={strike}>
+      <button className="winter-gold-button winter-action" disabled={busy || strikePending || next>0 || available===0} onClick={strike}>
         <Swords aria-hidden />{en ? 'Strike the Titan' : 'Ударить титана'}
       </button>
       <div className="winter-combat-clocks">
@@ -93,7 +93,7 @@ export function WinterMarathonScreen({ playerId }: { playerId: string }) {
   const working = useRef(false);
   const request = useRef(0);
   const serverClock = useRef<{ receivedAt: number; serverAt: number }>();
-  const [unconfirmedHit,setUnconfirmedHit] = useState<string | null>(null);
+  const [unconfirmedHit,setUnconfirmedHit] = useState(() => readWinterStrike(playerId));
 
   const refresh = useCallback(async () => {
     const sequence = ++request.current;
@@ -134,6 +134,7 @@ export function WinterMarathonScreen({ playerId }: { playerId: string }) {
       setSuspended(hidden);
       if (!hidden && !working.current) {
         setClock(performance.now());
+        setUnconfirmedHit(previous => readWinterStrike(playerId) ?? previous);
         void refresh();
       }
     };
@@ -150,7 +151,7 @@ export function WinterMarathonScreen({ playerId }: { playerId: string }) {
       window.removeEventListener('online',resume);
       window.removeEventListener('pageshow',resume);
     };
-  }, [invalidate,refresh]);
+  }, [invalidate,playerId,refresh]);
 
   const run = async (action: 'hit' | 'claim') => {
     if (working.current) return;
@@ -158,10 +159,13 @@ export function WinterMarathonScreen({ playerId }: { playerId: string }) {
     setBusy(true);
     setError('');
     invalidate();
-    const strikeId = action==='hit' ? unconfirmedHit ?? crypto.randomUUID() : null;
+    let strikeId: string | null = null;
     try {
-      if (strikeId) {
+      if (action==='hit') {
+        strikeId = unconfirmedHit ?? readWinterStrike(playerId) ?? crypto.randomUUID();
+        keepWinterStrike(playerId,strikeId,true);
         const damage = await hitWinterRaid(playerId,strikeId);
+        keepWinterStrike(playerId,strikeId,false);
         setUnconfirmedHit(null);
         setImpact(previous => ({ id: (previous?.id ?? 0)+1, damage }));
         await refresh();
@@ -182,11 +186,14 @@ export function WinterMarathonScreen({ playerId }: { playerId: string }) {
       }
     } catch (error) {
       const reason = error instanceof Error ? error.message : '';
-      const unknownStrike = strikeId && /hit_unconfirmed|bad_response/.test(reason);
-      if (strikeId) setUnconfirmedHit(unknownStrike ? strikeId : null);
+      const unknownStrike = strikeId && /hit_unconfirmed|auth_required/.test(reason);
+      if (strikeId) {
+        if (!unknownStrike) keepWinterStrike(playerId,strikeId,false);
+        setUnconfirmedHit(unknownStrike ? strikeId : null);
+      }
       setError(unknownStrike ? (en ? 'Strike response lost. Confirm the same strike when online.' :
         'Ответ на удар потерян. Подтвердите тот же удар после восстановления связи.') :
-        /reload_required/.test(reason) ? (en ? 'Reopen the game to sync your inventory, then collect gifts.' :
+        /reload_required|claim_unconfirmed/.test(reason) ? (en ? 'Reopen the game to sync your inventory, then collect gifts.' :
           'Откройте игру заново, чтобы синхронизировать инвентарь, затем заберите подарки.') :
         /hourly_limit|cooldown/.test(reason) ? (en ? 'Wait until the next strike.' : 'Дождитесь следующего удара.') :
         /closed/.test(reason) ? (en ? 'The marathon has ended.' : 'Марафон завершён.') :
@@ -236,7 +243,7 @@ export function WinterMarathonScreen({ playerId }: { playerId: string }) {
         <span style={{ width:health+'%' }} />
       </div>
     </div>
-    <WinterBattleControls raid={raid} en={en} busy={busy || readError || !!unconfirmedHit} clock={now} strike={() => void run('hit')} collect={() => void run('claim')} />
+    <WinterBattleControls raid={raid} en={en} busy={busy || readError} strikePending={!!unconfirmedHit} clock={now} strike={() => void run('hit')} collect={() => void run('claim')} />
     <span className="sr-only" role="status">{impact ? (en ? 'Damage ' : 'Урон ')+format.format(impact.damage) : ''}</span>
     {error && <p className="winter-hint winter-action-error" role="status">{error}</p>}
     {unconfirmedHit && <button className="winter-claim" disabled={busy} onClick={() => void run('hit')}>

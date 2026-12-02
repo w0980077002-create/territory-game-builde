@@ -56,7 +56,7 @@
 .winter-help svg { width: 20px; }
 .winter-rules {
   position: absolute; z-index: 4; top: 3.7rem; inset-inline: .55rem; padding: .55rem .65rem;
-  border: 1px solid #a6dfff; border-radius: .5rem; background: #06121ff0; font-size: .76rem;
+  border: 1px solid #a6dfff; border-radius: .5rem; background: #06121ff0; font-size: .875rem; line-height: 1.35;
 }
 .winter-hero__title {
   position: absolute; z-index: 2; inset-inline: .55rem; bottom: .68rem; display: grid; gap: .36rem; justify-items: center;
@@ -100,7 +100,7 @@
 .winter-combat-readout dl { display: grid; grid-template-columns: 1fr 1.1fr .88fr; text-align: center; }
 .winter-combat-readout dl > div { min-width: 0; padding-inline: .11rem; }
 .winter-combat-readout dl > div+div { border-left: 1px solid #6aa0ba5e; }
-.winter-combat-readout dt, .winter-combat-readout small { color: #c5ddeb; font-size: clamp(.56rem,2.42vw,.68rem); line-height: 1.08; }
+.winter-combat-readout dt, .winter-combat-readout small { color: #c5ddeb; font-size: .75rem; line-height: 1.2; }
 .winter-combat-readout dd { color: #fff5dd; margin: .18rem 0 .1rem; white-space: nowrap; font: 800 clamp(.79rem,3.55vw,1.12rem)/1 Georgia,serif; }
 .winter-combat-readout em { font: normal .73em system-ui; color: #e1b879; }
 .winter-gold-button {
@@ -121,7 +121,7 @@
 .winter-gold-button:disabled { filter: saturate(.47); opacity: .85; }
 .winter-combat-clocks {
   display: flex; flex-wrap: wrap; justify-content: space-between; gap: .2rem .3rem;
-  padding: .08rem .14rem; font-size: clamp(.57rem,2.45vw,.69rem); line-height: 1.1;
+  padding: .08rem .14rem; font-size: .75rem; line-height: 1.2;
   color: #cadfed;
 }
 .winter-combat-clocks > span { display: inline-flex; align-items: center; gap: .2rem; }
