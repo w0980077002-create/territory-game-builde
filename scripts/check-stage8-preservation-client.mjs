@@ -13,6 +13,7 @@ const compile=async entry=>{
 };
 const cloud=await compile('src/game/cloud.ts');
 const actions=await compile('src/game/actions.ts');
+const engine=await compile('src/game/engine.ts');
 const gear={id:'stage8_70000000-0000-4000-8000-000000000061',slot:'weapon',name:'Героический меч',
   rarity:'epic',level:61,baseLevel:5,upgradeCount:56,baseStats:{attack:99},attack:999};
 const item={id:gear.id,qty:1,type:'equipment',name:gear.name,rarity:gear.rarity,equipment:gear};
@@ -37,5 +38,24 @@ assert.deepEqual(unequipped.inventory[0].equipment,gear);
 const other={...item,id:'ordinary',equipment:{...gear,id:'ordinary',level:1}};
 const replaced=actions.equipItem({...equipped,inventory:[other]},other);
 assert.equal(replaced.inventory[0].id,gear.id,'Replacing equipped gear also preserves UUID');
+const amulet={id:'stage8_70000000-0000-4000-8000-000000000063',slot:'amulet',
+  name:'Амулет ворона мастера · мастерская',rarity:'rare',level:3,baseLevel:3,upgradeCount:0,
+  baseStats:{attack:9,critChance:5},attack:9,critChance:5,qualityVersion:'mastery-v2',masteryQualityPct:50};
+const amuletItem={id:amulet.id,qty:1,type:'equipment',name:amulet.name,rarity:amulet.rarity,equipment:amulet};
+const hero={...strong,inventory:[amuletItem]};
+const before=engine.getComputedStats(hero);
+const checkBonus=(state)=>{
+  const stats=engine.getComputedStats(state);
+  assert.equal(stats.attack-before.attack,9);
+  assert.equal(stats.critChance-before.critChance,5);
+};
+const withAmulet=actions.equipItem(hero,amuletItem);
+checkBonus(withAmulet);
+globalThis.__stage8Row.game_state=JSON.parse(JSON.stringify(withAmulet));
+const afterReload=(await cloud.loadCloudSave('10000000-0000-4000-8000-000000000001','Fixture')).state;
+checkBonus(afterReload);
+const withoutAmulet=actions.unequipItem(afterReload,'amulet');
+assert.deepEqual(engine.getComputedStats(withoutAmulet),before);
+checkBonus(actions.equipItem(withoutAmulet,withoutAmulet.inventory.find(x=>x.id===amulet.id)));
 delete globalThis.__stage8Row;
 console.log('PASS #366 client: real cloud load, old migration, equip denial, unequip/swap UUID');

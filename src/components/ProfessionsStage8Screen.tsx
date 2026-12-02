@@ -4,7 +4,6 @@ import { useGame } from '@/game/actions';
 import { useLanguage, localizeText } from '@/game/i18n';
 import { craftOutputArt, PROFESSION_ART, resourceArt } from '@/game/art';
 import { PROFESSION_DEFINITIONS, RESOURCE_DEFINITIONS } from '@/game/professions';
-import { mirrorCraftResources } from '@/game/craftApi';
 import {
   fetchStage8Status, fetchStage8Items, fetchStage8QualityPreviews, mirrorStage8Items,
   executeStage8, purchaseStage8, readStage8Pending, setStage8Pending,
@@ -56,7 +55,7 @@ export function ProfessionsStage8Screen({onNavigate}:{onNavigate?:(screen:'map'|
         const latest=useGame.get();
         const equippedIds=new Set(Object.values(latest.player.equipped).flatMap((item)=>item?[item.id]:[]));
         useGame.set({...latest,inventory:mirrorStage8Items(
-          mirrorCraftResources(latest.inventory,next.resources),owned,equippedIds,Object.values(latest.player.equipped).flatMap(eq=>eq?[eq]:[])),
+          latest.inventory,owned,equippedIds,Object.values(latest.player.equipped).flatMap(eq=>eq?[eq]:[])),
           professions:{...(latest.professions??{active:null,masteryLevel:1,masteryXp:0,lastGatherAt:0}),
             active:next.profession,masteryLevel:next.masteryLevel,masteryXp:next.masteryXp}});
       }
@@ -99,7 +98,7 @@ export function ProfessionsStage8Screen({onNavigate}:{onNavigate?:(screen:'map'|
       const latest=useGame.get();
       const equippedIds=new Set(Object.values(latest.player.equipped).flatMap((item)=>item?[item.id]:[]));
       useGame.set({...latest,
-        inventory:mirrorStage8Items(mirrorCraftResources(latest.inventory,verified.resources),owned,equippedIds,Object.values(latest.player.equipped).flatMap(eq=>eq?[eq]:[])),
+        inventory:mirrorStage8Items(latest.inventory,owned,equippedIds,Object.values(latest.player.equipped).flatMap(eq=>eq?[eq]:[])),
         professions:{...(latest.professions??{active:null,masteryLevel:1,masteryXp:0,lastGatherAt:0}),
           active:verified.profession,masteryLevel:verified.masteryLevel,masteryXp:verified.masteryXp},
       });
@@ -247,7 +246,7 @@ export function ProfessionsStage8Screen({onNavigate}:{onNavigate?:(screen:'map'|
         <div className="mt-2 grid grid-cols-5 gap-1">
           {RESOURCE_DEFINITIONS.map(resource=><div key={resource.id} className="min-w-0 rounded-md border border-white/10 bg-black/25 px-0.5 py-1.5 text-center" title={resource.name}>
             <img src={resourceArt(resource.id)} alt="" loading="lazy" className="mx-auto h-7 w-7 object-contain"/>
-            <span className="block truncate text-[10px] font-black text-white tabular-nums">{status.resources[resource.id]??0}</span>
+            <span className="block break-words text-xs font-black text-white tabular-nums">{status.resources[resource.id]??0}</span>
           </div>)}
         </div>
         {onNavigate&&<div className="mt-2 grid grid-cols-3 gap-1.5 text-[10px] font-bold">
@@ -282,7 +281,7 @@ export function ProfessionsStage8Screen({onNavigate}:{onNavigate?:(screen:'map'|
           ? qualityMode==='legacy'
             ? recipe.output?.description
             : preview?.status==='ready'
-            ? actualOutput?.description
+            ? (language==='en' ? `Mastery bonus for a new item: +${preview.quality_pct}%.` : `Бонус мастерства для новой вещи: +${preview.quality_pct}%.`)
             : preview?.status==='locked'
               ? (language==='en'?'Reach the required mastery tier or buy the Master License.':'Требуется мастерство или лицензия мастера.')
               : preview?.status==='blocked'
@@ -308,7 +307,7 @@ export function ProfessionsStage8Screen({onNavigate}:{onNavigate?:(screen:'map'|
             const insufficient=(status.resources[ingredient.id]??0)<ingredient.qty;
             return <span key={ingredient.id} className={`rounded-md px-2 py-1 text-[11px] ${insufficient?'bg-rose-500/15 text-rose-200':'bg-emerald-500/10 text-emerald-100'}`}>{material&&<img src={resourceArt(material.id)} alt="" className="mr-1 inline-block h-4 w-4 object-contain"/>}{material?.name} {status.resources[ingredient.id]??0}/{ingredient.qty}</span>;
           })}</div>
-          {!hasResources&&<p className="mt-1 text-[10px] text-rose-300">{language==='en'?'Missing materials':'Не хватает ресурсов'}: {readiness.missing.map(ingredient=>`${RESOURCE_DEFINITIONS.find(resource=>resource.id===ingredient.id)?.name??ingredient.id} ×${ingredient.need}`).join(' · ')}</p>}
+          {!hasResources&&<p className="mt-1 text-xs leading-snug text-rose-300">{language==='en'?'Missing materials':'Не хватает ресурсов'}: {readiness.missing.map(ingredient=>`${RESOURCE_DEFINITIONS.find(resource=>resource.id===ingredient.id)?.name??ingredient.id} ×${ingredient.need}`).join(' · ')}</p>}
           <button disabled={!canRun} className="mt-2 w-full rounded-lg bg-amber-600 p-2 text-xs font-bold disabled:opacity-40" onClick={()=>{void start(recipe.id);}}><Hammer className="mr-1 inline h-3.5 w-3.5"/>{!hasLevel?`${language==='en'?'Need mastery level':'Нужно мастерство'} ${recipe.requiredLevel}`:!hasLicense?(language==='en'?'Master license required':'Нужна лицензия мастера'):!hasResources?(language==='en'?'Not enough resources':'Не хватает ресурсов'):!hasXpRoom?(language==='en'?'Daily XP limit reached':'Дневной лимит опыта'):recipe.kind==='practice'?(language==='en'?'Train profession':'Обучаться'):(language==='en'?'Craft item':'Создать предмет')}</button>
         </article>;
       })}

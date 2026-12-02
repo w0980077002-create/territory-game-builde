@@ -1,6 +1,7 @@
-import { lazy, Suspense, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '@/game/store';
 import { useLanguage, localizeText, localizeRarity } from '@/game/i18n';
+import { fetchCraftResources, mirrorCraftResources } from '@/game/craftApi';
 import { useGame, useArena } from '@/game/actions';
 import { BELT_RULES, BELT_STACK, beltContext, canBelt, isSlotOpen, putInBelt, sameBeltKind, takeFromBelt, groupConsumablesForDisplay } from '@/game/belt';
 import { ItemArt } from './ui/ItemArt';
@@ -41,6 +42,33 @@ export function InventoryScreen({ initialTab = 'items', userId, onForge, onProfe
   const state = useStore(useGame);
   const arena = useStore(useArena);
   const [tab, setTab] = useState<'items' | 'equipment' | 'followers' | 'chests'>(initialTab);
+  const [resourceWallet, setResourceWallet] = useState<{ playerId: string; balances: Record<string,number> }>();
+  const [resourceError, setResourceError] = useState(false);
+  useEffect(() => {
+    if (tab !== 'items') return;
+    let read: AbortController | undefined;
+    const refresh = () => {
+      read?.abort();
+      const request = new AbortController();
+      read = request;
+      void fetchCraftResources(userId,request.signal).then(balances => {
+        if (request.signal.aborted) return;
+        setResourceWallet({ playerId:userId, balances });
+        setResourceError(false);
+      }).catch(() => {
+        if (!request.signal.aborted) setResourceError(true);
+      });
+    };
+    const resume = () => { if (document.visibilityState === 'visible') refresh(); };
+    refresh();
+    window.addEventListener('online',resume);
+    document.addEventListener('visibilitychange',resume);
+    return () => {
+      read?.abort();
+      window.removeEventListener('online',resume);
+      document.removeEventListener('visibilitychange',resume);
+    };
+  }, [tab,userId]);
   const [selected, setSelected] = useState<InventoryItem | null>(null);
   const [beltNote, setBeltNote] = useState<string | null>(null);
   const [preparedNotice, setPreparedNotice] = useState('');
@@ -66,10 +94,11 @@ export function InventoryScreen({ initialTab = 'items', userId, onForge, onProfe
   // Permanent consumables: one display tile for every matching type.
   const consumables = useMemo(() => groupConsumablesForDisplay(state.inventory), [state.inventory]);
   const cowStones = cowStonesOwned(state);
+  const balances = resourceWallet?.playerId === userId ? resourceWallet.balances : undefined;
   const materials = useMemo(() => [
-    ...state.inventory.filter(item => item.type === 'material' && item.id !== AWAKENING_STONE_ITEM.id),
+    ...(balances ? mirrorCraftResources(state.inventory,balances) : state.inventory).filter(item => item.type === 'material' && item.id !== AWAKENING_STONE_ITEM.id),
     { ...AWAKENING_STONE_ITEM, qty: cowStones },
-  ], [state.inventory, cowStones]);
+  ], [state.inventory, cowStones, balances]);
   // Read-only preparation; existing belt inventory and Arena win gates are authoritative.
   const beltCtx = beltContext(state, arena.wins);
   const openBeltSlots = BELT_RULES.filter((_, i) => isSlotOpen(i, beltCtx)).length;
@@ -149,6 +178,9 @@ export function InventoryScreen({ initialTab = 'items', userId, onForge, onProfe
         </div>
       ) : tab === 'items' ? (
         <div className="inventory-preparation-content">
+          {resourceError && <p role="status" className="text-xs text-amber-200">
+            {language === 'en' ? 'Crafting materials may be out of date.' : 'Остатки ресурсов профессий могут быть устаревшими.'}
+          </p>}
           <section className="inventory-preparation" data-testid="inventory-battle-preparation" aria-label={language === 'en' ? 'Prepare for battle' : 'Подготовка к бою'}>
             <img className="inventory-preparation__art" src={import.meta.env.BASE_URL + 'assets/territory/ui/items/belt.webp'} alt="" loading="lazy" draggable={false}/>
             <div className="inventory-preparation__summary">

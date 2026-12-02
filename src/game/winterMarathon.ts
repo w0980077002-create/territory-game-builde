@@ -65,9 +65,36 @@ export const WINTER_DAILY = [
   { place: '21+', amount: 10, fragments: 0 },
 ];
 export const WINTER_ATTENDANCE = [3, 5, 7, 10, 14];
+const pendingStrikeKey = (playerId: string) => `territory.winter.pending-strike.${playerId}`;
+
+export function readWinterStrike(playerId: string): string | null {
+  try {
+    const stored = localStorage.getItem(pendingStrikeKey(playerId));
+    return stored && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(stored) ? stored : null;
+  } catch { return null; }
+}
+
+export function keepWinterStrike(playerId: string, requestId: string, pending: boolean): void {
+  try {
+    const key = pendingStrikeKey(playerId);
+    if (pending) localStorage.setItem(key,requestId);
+    else if (localStorage.getItem(key) === requestId) localStorage.removeItem(key);
+  } catch { /* The mounted screen can still retry the same request. */ }
+}
+
+async function winterRpc(name: string, args?: Record<string,unknown>) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(),15000);
+  try {
+    return await supabase.rpc(name,args).abortSignal(controller.signal);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export async function getWinterRaid(detailed = false): Promise<WinterRaid | null> {
   const rpc = detailed ? 'territory_winter_marathon_presentation_v1' : 'territory_winter_marathon_state_v1';
-  const { data, error } = await supabase.rpc(rpc);
+  const { data, error } = await winterRpc(rpc);
   if (detailed && error?.code === 'PGRST202') return getWinterRaid();
   if (error) throw new Error(error.message);
   if (data?.visible === false) return null;
@@ -85,19 +112,14 @@ export async function getWinterRaid(detailed = false): Promise<WinterRaid | null
 
 export async function hitWinterRaid(playerId: string, requestId: string): Promise<number> {
   if (!await ensurePlayerSession(playerId)) throw new Error('winter_marathon_auth_required');
-  let result = await supabase.rpc('territory_winter_marathon_hit_v2', { p_request_id: requestId });
-  const legacy = result.error?.code === 'PGRST202';
-  if (legacy) {
-    result = await supabase.rpc('territory_winter_marathon_hit_v1');
-    // The legacy endpoint cannot safely replay an unconfirmed request.
-    if (result.error) throw new Error(result.error.message || 'winter_marathon_legacy_unconfirmed');
-  }
+  const result = await winterRpc('territory_winter_marathon_hit_v2', { p_request_id: requestId })
+    .catch(() => { throw new Error('winter_marathon_hit_unconfirmed'); });
   if (result.error) {
     if (!result.error.code || result.status >= 500) throw new Error('winter_marathon_hit_unconfirmed');
     throw new Error(result.error.message);
   }
   if (!Number.isSafeInteger(result.data?.hitDamage) || result.data.hitDamage <= 0) {
-    throw new Error(legacy ? 'winter_marathon_legacy_unconfirmed' : 'winter_marathon_hit_unconfirmed');
+    throw new Error('winter_marathon_hit_unconfirmed');
   }
   return result.data.hitDamage;
 }
@@ -111,10 +133,11 @@ export async function claimWinterRaid(playerId: string): Promise<{ count: number
   const expected = saveTokens.get(playerId);
   if (!expected) throw new Error('winter_marathon_reload_required');
   protectFortuneSave(playerId);
-  const { data, error } = await supabase.rpc('territory_winter_marathon_claim_v1', { p_expected: expected });
+  const { data, error } = await winterRpc('territory_winter_marathon_claim_v1', { p_expected: expected })
+    .catch(() => { throw new Error('winter_marathon_claim_unconfirmed'); });
   if (error) {
     if (/^(?:P000[12]|2[23][A-Z0-9]{3})$/.test(error.code ?? '')) releaseArenaRejectedAction(playerId);
-    throw new Error(error.message);
+    throw new Error(error.code ? error.message : 'winter_marathon_claim_unconfirmed');
   }
   const state = acceptMonopolyClaimReceipt(playerId, data);
   useGame.set(state);

@@ -7,7 +7,6 @@ import { supabase } from '@/game/supabase';
 import { notifyGatherStatusChanged } from '@/game/gatherNotice';
 import { useLanguage, localizeText } from '@/game/i18n';
 import { APPEARANCE_PRESETS, MALE_PRESETS, FEMALE_PRESETS, getPlayableAppearance, type AppearancePreset } from '@/game/appearance';
-import type { InventoryItem } from '@/game/types';
 import { RESOURCE_DEFINITIONS, type ResourceId } from '@/game/professions';
 import { resourceArt } from '@/game/art';
 import { WorldMapCanvas, type WorldMapPlace, type WorldMapRoute } from '@/components/WorldMapCanvas';
@@ -221,21 +220,12 @@ export function MapScreen({ onNavigate, onTrial, onCave, onCompanions, onRunes, 
         if (error || data?.error || data?.resource_id !== resource.id) throw new Error('claim_failed');
         const quantity = Number(data.quantity);
         if (!Number.isSafeInteger(quantity) || quantity < 1) throw new Error('invalid_reward');
-        // Mirror the server-confirmed resource count to the existing game inventory.
-        // The protected wallet remains the authority for gathering rewards.
-        const current = useGame.get();
-        const inventory = current.inventory.filter((item) => !(item.id === resource.id && item.type === 'material'));
-        const refreshed: InventoryItem[] = [...inventory, {
-          id: resource.id, name: resource.name, icon: resource.icon,
-          type: 'material', rarity: resource.rarity, qty: quantity,
-          description: t('resourceDescription'),
-        }];
-        useGame.set({ ...current, inventory: refreshed });
         setClaimedResource(resource.id);
         setNotice(`${t('gathered')}: ${localizeText(resource.name, language)} ×1`);
       }
       await refreshGather();
     } catch {
+      await refreshGather().catch(() => setGatherError(true));
       setNotice(language === 'en'
         ? 'Could not confirm the result. Reopen the map to check the server status.'
         : 'Не удалось подтвердить результат. Откройте карту заново, чтобы проверить состояние на сервере.');

@@ -50,6 +50,26 @@ assert.equal(craft.receiptDisplayItem(receipt).equipment.attack,20);
 await craft.submitVerifiedCraft('smith_apprentice_blade',op);
 assert.equal(captured[0][1].p_operation,captured[1][1].p_operation);
 assert.equal(craft.mirrorCraftResources([{id:'unrelated',name:'x'},{id:'gather-ore',qty:999} ],{'gather-ore':3,'gather-wood':0,'gather-herb':0,'gather-crystal':0,'gather-hide':0}).find(x=>x.id==='gather-ore').qty,3);
+const signal=new AbortController().signal;
+supabase.from=(table)=>{
+  assert.equal(table,'territory_resource_wallet');
+  return {select(fields){
+    assert.equal(fields,'resource_id,quantity');
+    return {eq(column,id){
+      assert.equal(column,'player_id');
+      assert.equal(id,'accountA');
+      return {abortSignal(current){
+        assert.equal(current,signal);
+        return Promise.resolve({data:[{resource_id:'gather-ore',quantity:17}],error:null});
+      }};
+    }};
+  }};
+};
+const savedItems=[{id:'gather-ore',qty:2},{id:'legacy-equipment',qty:1}];
+const resourceWallet=await craft.fetchCraftResources('accountA',signal);
+assert.equal(resourceWallet['gather-wood'],0);
+assert.equal(craft.mirrorCraftResources(savedItems,resourceWallet).find(x=>x.id==='gather-ore').qty,17);
+assert.equal(savedItems[0].qty,2,'reading confirmed materials must not edit the old save');
 await assert.rejects(craft.submitVerifiedCraft('bad recipe',op),/invalid_request/);
 await craft.keepPendingCraft({recipeId:'smith_apprentice_blade',operationId:op});
 assert.equal((await craft.readPendingCraft()).operationId,op);
