@@ -35,6 +35,7 @@ const uid = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const role = (id, statement) =>
   `begin; set local role authenticated; set local request.jwt.claim.sub='${uid(id)}'; ${statement}; commit;`;
 const hit = id => sql(role(id, 'select public.territory_winter_marathon_hit_v1() as value'));
+const hitWithReceipt = (id, request) => sql(role(id, `select public.territory_winter_marathon_hit_v2('${uid(request)}') as value`));
 const state = async id => JSON.parse(await sql(role(id, 'select public.territory_winter_marathon_state_v1() as value')));
 const presentation = async id => JSON.parse(await sql(role(id, 'select public.territory_winter_marathon_presentation_v1() as value')));
 const claim = (id, token) => sql(role(id, `select public.territory_winter_marathon_claim_v1('${token}') as value`));
@@ -90,6 +91,36 @@ try {
   await sql(read('supabase/staged/territory_winter_marathon_presentation_20261201.sql'), true);
   await sql(read('supabase/staged/territory_winter_marathon_tester_controls_20261201.sql'), true);
   await sql(read('supabase/staged/territory_winter_marathon_testers_ranked_20261201.sql'), true);
+  // Match the shape of the live gear guard: registered items come last.
+  await sql(`
+    create function reorder_gear() returns trigger language plpgsql as $$
+    begin
+      new.game_state:=jsonb_set(new.game_state,'{inventory}',(
+        select jsonb_agg(item order by (item->>'id'='fixture-registered-gear'),position)
+        from jsonb_array_elements(new.game_state->'inventory') with ordinality x(item,position)
+        where current_setting('winter_test.drop_gift',true) is distinct from 'on'
+          or item->>'id' is distinct from 'shop_elixir_crit'
+      ));
+      return new;
+    end $$;
+    create trigger reorder_gear before update on public.players for each row execute function reorder_gear();
+    update public.players set game_state=jsonb_set(game_state,'{inventory}',
+      (game_state->'inventory')||'[{"id":"fixture-registered-gear","qty":1}]'::jsonb) where id='${uid(40)}';
+    insert into ${rewards}(player_id,source,bundle) values ('${uid(40)}','test:gift',
+      territory_private.winter_marathon_bundle_2026(gold=>100,elixirs=>3,stones=>7));
+  `, true);
+  const oldClaimToken = await token(40);
+  await assert.rejects(claim(40,oldClaimToken), /winter_marathon_save_rejected/);
+  assert.equal(await value(`select claimed_at is null from ${rewards} where player_id='${uid(40)}'`),'true');
+  await sql(read('supabase/staged/territory_winter_marathon_reliability_20261202.sql'), true);
+  await assert.rejects(sql(role(40, `set local winter_test.drop_gift='on';
+    select public.territory_winter_marathon_claim_v1('${oldClaimToken}') as value`)), /winter_marathon_save_rejected/);
+  assert.equal(await value(`select gold from public.players where id='${uid(40)}'`),'100');
+  assert.deepEqual((await state(40)),{visible:false});
+  assert.equal(JSON.parse(await claim(40,oldClaimToken)).claimed,1);
+  assert.equal(JSON.parse(await claim(40,oldClaimToken)).claimed,0);
+  assert.equal(await value(`select game_state#>>'{inventory,-1,id}' from public.players where id='${uid(40)}'`),'fixture-registered-gear');
+  await sql(`delete from ${rewards} where player_id='${uid(40)}'`,true);
   assert.equal(await total('count(*)', 'cron.job'), '1');
   assert.deepEqual(await state(1), { visible: false });
   assert.deepEqual(await presentation(1), { visible: false });
@@ -134,8 +165,21 @@ try {
   ) where player_id='${uid(1)}'`, true);
   await assert.rejects(hit(1), /winter_marathon_hourly_limit/);
   assert.equal((await state(1)).hitResets.length, 5);
+  await sql(`update ${players} set recent_hits=array(
+    select clock_timestamp()-make_interval(secs=>i) from generate_series(3601,3361,-60) i
+  ) where player_id='${uid(1)}'`,true);
+  const partial = await state(1);
+  assert.equal(partial.hitResets.length,4,'only the expired slot returns');
+  assert.ok(Date.parse(partial.nextHitAt) < Date.parse(partial.serverNow),'one returned slot can be used immediately');
   await age(1);
   assert.ok(JSON.parse(await hit(1)).hitDamage > 0);
+  const retryHits = native ? await Promise.all([hitWithReceipt(34,100),hitWithReceipt(34,100)])
+    : [await hitWithReceipt(34,100),await hitWithReceipt(34,100)];
+  assert.equal(retryHits[0],retryHits[1]);
+  await age(34,3601);
+  assert.equal(await hitWithReceipt(34,100),retryHits[0], 'a delayed replay must return the original damage');
+  assert.equal((await state(34)).totalHits,1);
+  await assert.rejects(sql(role(34, 'select * from territory_private.winter_marathon_hit_receipts_2026')), /permission denied/);
   const winterSetting = (slot, enabled) => sql(`begin; set local role service_role;
     select public.territory_admin_winter_tester_auto_v1(${slot}::smallint,${enabled}) as value; commit;`);
   await assert.rejects(sql(role(1, 'select public.territory_admin_winter_tester_auto_v1(2::smallint,true)')), /permission denied/);
