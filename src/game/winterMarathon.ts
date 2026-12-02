@@ -71,7 +71,11 @@ export async function getWinterRaid(detailed = false): Promise<WinterRaid | null
   if (detailed && error?.code === 'PGRST202') return getWinterRaid();
   if (error) throw new Error(error.message);
   if (data?.visible === false) return null;
-  if (data?.visible !== true || !Number.isSafeInteger(data.hp) || !Number.isSafeInteger(data.maxHp)
+  const timestamps = [data?.serverNow, data?.endsAt, data?.nextDayAt,
+    ...(data?.nextHitAt == null ? [] : [data.nextHitAt]),
+    ...(Array.isArray(data?.hitResets) ? data.hitResets : [])];
+  if (timestamps.some(value => typeof value !== 'string' || !Number.isFinite(Date.parse(value)))
+    || data?.visible !== true || !Number.isSafeInteger(data.hp) || !Number.isSafeInteger(data.maxHp)
     || !Array.isArray(data.dailyTop) || !Array.isArray(data.overallTop)
     || !Array.isArray(data.hitResets) || !Array.isArray(data.pending) || !Array.isArray(data.milestones)) {
     throw new Error('winter_marathon_bad_response');
@@ -79,12 +83,23 @@ export async function getWinterRaid(detailed = false): Promise<WinterRaid | null
   return data;
 }
 
-export async function hitWinterRaid(playerId: string): Promise<number> {
+export async function hitWinterRaid(playerId: string, requestId: string): Promise<number> {
   if (!await ensurePlayerSession(playerId)) throw new Error('winter_marathon_auth_required');
-  const { data, error } = await supabase.rpc('territory_winter_marathon_hit_v1');
-  if (error) throw new Error(error.message);
-  if (!Number.isSafeInteger(data?.hitDamage) || data.hitDamage <= 0) throw new Error('winter_marathon_bad_response');
-  return data.hitDamage;
+  let result = await supabase.rpc('territory_winter_marathon_hit_v2', { p_request_id: requestId });
+  const legacy = result.error?.code === 'PGRST202';
+  if (legacy) {
+    result = await supabase.rpc('territory_winter_marathon_hit_v1');
+    // The legacy endpoint cannot safely replay an unconfirmed request.
+    if (result.error) throw new Error(result.error.message || 'winter_marathon_legacy_unconfirmed');
+  }
+  if (result.error) {
+    if (!result.error.code || result.status >= 500) throw new Error('winter_marathon_hit_unconfirmed');
+    throw new Error(result.error.message);
+  }
+  if (!Number.isSafeInteger(result.data?.hitDamage) || result.data.hitDamage <= 0) {
+    throw new Error(legacy ? 'winter_marathon_legacy_unconfirmed' : 'winter_marathon_hit_unconfirmed');
+  }
+  return result.data.hitDamage;
 }
 
 export async function claimWinterRaid(playerId: string): Promise<{ count: number; loot: WinterLoot[] }> {

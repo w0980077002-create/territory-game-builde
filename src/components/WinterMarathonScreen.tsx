@@ -41,7 +41,12 @@ function WinterBattleControls({ raid, en, busy, clock, strike, collect }: {
 }) {
   const active = raid.active && timeLeft(raid.endsAt,clock)>0;
   const next = timeLeft(raid.nextHitAt,clock);
-  const available = 5-raid.hitResets.filter(reset => Date.parse(reset)>clock).length;
+  const resetTimes = raid.hitResets.map(Date.parse).filter(reset => reset>clock);
+  const available = Math.max(0, 5-resetTimes.length);
+  const refill = resetTimes.length ? compactClock(Math.ceil((Math.min(...resetTimes)-clock)/1000)) : null;
+  const localClose = new Intl.DateTimeFormat(en ? 'en' : 'ru', {
+    hour: '2-digit', minute: '2-digit', timeZoneName: 'short',
+  }).format(new Date(raid.nextDayAt));
   const format = new Intl.NumberFormat(en ? 'en' : 'ru');
   return <div className="winter-battle-console">
     <div className="winter-combat-readout">
@@ -51,7 +56,7 @@ function WinterBattleControls({ raid, en, busy, clock, strike, collect }: {
         <div><dt>{en ? 'Event damage' : 'Урон за марафон'}</dt><dd>{format.format(raid.totalDamage)}</dd>
           <small>{raid.totalHits} {strikeUnit(raid.totalHits,en)}</small></div>
         <div><dt>{en ? 'Strikes left' : 'Доступно ударов'}</dt><dd>{available}<em>/5</em></dd>
-          <small>{en ? 'Per hour' : 'В час'}</small></div>
+          <small>{refill ? (en ? 'Next slot · ' : 'Пополнение · ')+refill : en ? 'All slots ready' : 'Полный запас'}</small></div>
       </dl>
     </div>
     {active && <>
@@ -59,9 +64,11 @@ function WinterBattleControls({ raid, en, busy, clock, strike, collect }: {
         <Swords aria-hidden />{en ? 'Strike the Titan' : 'Ударить титана'}
       </button>
       <div className="winter-combat-clocks">
-        <span><Hourglass aria-hidden />{en ? 'Next strike' : 'Следующий удар'} <b>{next ? compactClock(next) : en ? 'Ready' : 'Готов'}</b></span>
+        <span><Hourglass aria-hidden />{available===0 ? (en ? 'Hourly limit' : 'Лимит за час') : (en ? 'Next strike' : 'Следующий удар')} <b>{next ? compactClock(next) : en ? 'Ready' : 'Готов'}</b></span>
         <span><CalendarClock aria-hidden />{en ? 'Daily reset' : 'Смена суток'} <b>{compactClock(timeLeft(raid.nextDayAt,clock))}</b></span>
       </div>
+      <p className="winter-hint">{en ? `Daily gifts: 5 strikes and day close (${localClose} your time).` :
+        `Суточные подарки: 5 ударов и закрытие суток (${localClose} по вашему времени).`}</p>
     </>}
     {raid.pending.length>0 && <button className="winter-claim" disabled={busy} onClick={collect}>
       <Gift aria-hidden />{en ? 'Collect gifts' : 'Забрать подарки'} <b>{raid.pending.length}</b>
@@ -73,7 +80,7 @@ export function WinterMarathonScreen({ playerId }: { playerId: string }) {
   const { language } = useLanguage();
   const en = language==='en';
   const format = new Intl.NumberFormat(en ? 'en' : 'ru');
-  const [snapshot,setSnapshot] = useState<{ raid: WinterRaid | null; receivedAt: number }>();
+  const [snapshot,setSnapshot] = useState<{ raid: WinterRaid | null; receivedAt: number; serverAt: number }>();
   const [clock,setClock] = useState(() => performance.now());
   const [suspended,setSuspended] = useState(() => document.visibilityState==='hidden');
   const [readyArt,setReadyArt] = useState(false);
@@ -85,6 +92,8 @@ export function WinterMarathonScreen({ playerId }: { playerId: string }) {
   const [showRules,setShowRules] = useState(false);
   const working = useRef(false);
   const request = useRef(0);
+  const serverClock = useRef<{ receivedAt: number; serverAt: number }>();
+  const [unconfirmedHit,setUnconfirmedHit] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     const sequence = ++request.current;
@@ -92,7 +101,11 @@ export function WinterMarathonScreen({ playerId }: { playerId: string }) {
       const raid = await getWinterRaid(true);
       if (sequence!==request.current) return null;
       const receivedAt = performance.now();
-      setSnapshot({ raid, receivedAt });
+      const previous = serverClock.current;
+      const serverAt = raid ? Math.max(Date.parse(raid.serverNow),
+        previous ? previous.serverAt+Math.max(0,receivedAt-previous.receivedAt) : 0) : 0;
+      serverClock.current = raid ? { receivedAt, serverAt } : undefined;
+      setSnapshot({ raid, receivedAt, serverAt });
       setClock(receivedAt);
       setReadError(false);
       return raid;
@@ -119,18 +132,23 @@ export function WinterMarathonScreen({ playerId }: { playerId: string }) {
     const resume = () => {
       const hidden = document.visibilityState==='hidden';
       setSuspended(hidden);
-      if (!hidden && !working.current) void refresh();
+      if (!hidden && !working.current) {
+        setClock(performance.now());
+        void refresh();
+      }
     };
     const tick = window.setInterval(() => { if (document.visibilityState!=='hidden') setClock(performance.now()); },1000);
     const poll = window.setInterval(() => { if (!working.current && document.visibilityState!=='hidden') void refresh(); },15000);
     document.addEventListener('visibilitychange',resume);
     window.addEventListener('online',resume);
+    window.addEventListener('pageshow',resume);
     return () => {
       invalidate();
       window.clearInterval(tick);
       window.clearInterval(poll);
       document.removeEventListener('visibilitychange',resume);
       window.removeEventListener('online',resume);
+      window.removeEventListener('pageshow',resume);
     };
   }, [invalidate,refresh]);
 
@@ -139,9 +157,12 @@ export function WinterMarathonScreen({ playerId }: { playerId: string }) {
     working.current = true;
     setBusy(true);
     setError('');
+    invalidate();
+    const strikeId = action==='hit' ? unconfirmedHit ?? crypto.randomUUID() : null;
     try {
-      if (action==='hit') {
-        const damage = await hitWinterRaid(playerId);
+      if (strikeId) {
+        const damage = await hitWinterRaid(playerId,strikeId);
+        setUnconfirmedHit(null);
         setImpact(previous => ({ id: (previous?.id ?? 0)+1, damage }));
         await refresh();
       } else {
@@ -161,7 +182,13 @@ export function WinterMarathonScreen({ playerId }: { playerId: string }) {
       }
     } catch (error) {
       const reason = error instanceof Error ? error.message : '';
-      setError(/hourly_limit|cooldown/.test(reason) ? (en ? 'Wait until the next strike.' : 'Дождитесь следующего удара.') :
+      const unknownStrike = strikeId && /hit_unconfirmed|bad_response/.test(reason);
+      if (strikeId) setUnconfirmedHit(unknownStrike ? strikeId : null);
+      setError(unknownStrike ? (en ? 'Strike response lost. Confirm the same strike when online.' :
+        'Ответ на удар потерян. Подтвердите тот же удар после восстановления связи.') :
+        /reload_required/.test(reason) ? (en ? 'Reopen the game to sync your inventory, then collect gifts.' :
+          'Откройте игру заново, чтобы синхронизировать инвентарь, затем заберите подарки.') :
+        /hourly_limit|cooldown/.test(reason) ? (en ? 'Wait until the next strike.' : 'Дождитесь следующего удара.') :
         /closed/.test(reason) ? (en ? 'The marathon has ended.' : 'Марафон завершён.') :
           (en ? 'Could not confirm. Refresh and try again.' : 'Не удалось подтвердить действие. Обновите данные.'));
       await refresh();
@@ -177,8 +204,8 @@ export function WinterMarathonScreen({ playerId }: { playerId: string }) {
     {(readError || snapshot) && <button className="winter-claim" onClick={refresh}>{en ? 'Refresh' : 'Обновить'}</button>}
   </div></section>;
 
-  const { raid, receivedAt } = snapshot;
-  const now = Date.parse(raid.serverNow)+Math.max(0,clock-receivedAt);
+  const { raid, receivedAt, serverAt } = snapshot;
+  const now = serverAt+Math.max(0,clock-receivedAt);
   const percent = 100*(raid.maxHp-raid.hp)/raid.maxHp;
   const health = 100*raid.hp/raid.maxHp;
   const precise = new Intl.NumberFormat(en ? 'en' : 'ru',{ maximumFractionDigits:4 });
@@ -193,8 +220,8 @@ export function WinterMarathonScreen({ playerId }: { playerId: string }) {
       </div>
       <button className="winter-help" onClick={() => setShowRules(value => !value)} aria-expanded={showRules}
         aria-label={en ? 'Raid rules' : 'Правила рейда'}><CircleHelp aria-hidden /></button>
-      {showRules && <p className="winter-rules">{en ? 'Five strikes per hour, at least 60 seconds apart. A new game day begins when the countdown ends.' :
-        'Пять ударов в час с интервалом от 60 секунд. Новый игровой день начинается после завершения обратного отсчёта.'}</p>}
+      {showRules && <p className="winter-rules">{en ? 'Up to five strikes in any 60 minutes, at least 60 seconds apart. Each slot returns one hour after its strike. Game days reset at midnight in Kyiv.' :
+        'До пяти ударов за любые 60 минут, с интервалом от 60 секунд. Каждый удар восстанавливается через час после использования. Игровые сутки меняются в полночь по Киеву.'}</p>}
       <div className="winter-hero__title">
         <h1>{en ? 'Frost Titan — Lord of Winter' : WINTER_BOSS_NAME}</h1>
         <div className="winter-countdown"><Hourglass aria-hidden /><span>{raid.hp===0 ? (en ? 'Titan defeated' : 'Титан повержен') :
@@ -209,9 +236,12 @@ export function WinterMarathonScreen({ playerId }: { playerId: string }) {
         <span style={{ width:health+'%' }} />
       </div>
     </div>
-    <WinterBattleControls raid={raid} en={en} busy={busy} clock={now} strike={() => void run('hit')} collect={() => void run('claim')} />
+    <WinterBattleControls raid={raid} en={en} busy={busy || readError || !!unconfirmedHit} clock={now} strike={() => void run('hit')} collect={() => void run('claim')} />
     <span className="sr-only" role="status">{impact ? (en ? 'Damage ' : 'Урон ')+format.format(impact.damage) : ''}</span>
     {error && <p className="winter-hint winter-action-error" role="status">{error}</p>}
+    {unconfirmedHit && <button className="winter-claim" disabled={busy} onClick={() => void run('hit')}>
+      {en ? 'Confirm strike' : 'Подтвердить удар'}
+    </button>}
     {readError && <button className="winter-claim" onClick={refresh}>{en ? 'Refresh raid data' : 'Обновить данные'}</button>}
     <WinterRankings raid={raid} en={en} />
     <WinterGiftTracks raid={raid} en={en} done={percent} show={setGift} />
