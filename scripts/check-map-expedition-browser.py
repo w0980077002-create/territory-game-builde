@@ -40,6 +40,10 @@ with sync_playwright() as playwright:
             assert any(value in summary.inner_text() for value in ('04:00:', '03:59:'))
             assert not drawer.get_by_role('button', name='Hunting' if language == 'en' else 'Охота').get_by_test_id('map-gather-drawer-timer').count()
             drawer.get_by_role('button', name='Close' if language == 'en' else 'Закрыть').click()
+            page.get_by_role('button', name='All locations' if language == 'en' else 'Все места').click()
+            drawer.get_by_role('button', name='Runes' if language == 'en' else 'Руны', exact=True).click()
+            assert page.evaluate('window.__mapRoute') == 'runes'
+            assert not drawer.is_visible()
             assert banner.bounding_box()['width'] <= width - 70
             banner.click()
             details = page.get_by_test_id('map-resource-details')
@@ -76,4 +80,4 @@ with sync_playwright() as playwright:
             page.close()
     browser.close()
 server.shutdown()
-print('Map expedition browser PASS: active, ready, server claim, Forge route, retry, 320/360/390/430 RU/EN (mocked transport).')
+print('Map expedition browser PASS: active, ready, server claim, Rune and Forge routes, retry, 320/360/390/430 RU/EN (mocked transport).')

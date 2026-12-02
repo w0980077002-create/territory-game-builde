@@ -160,7 +160,13 @@ assert.match(app, /questAlerts\.readyCount > 0/, 'Quest notices must reflect rea
 assert.match(app, /live\.mail\.length > 0/, 'Message notices must reflect existing received mail');
 assert.match(app, /onTrial=\{\(\) => \{ setBattleView\('trial'\)/);
 assert.match(app, /onCompanions=\{\(\) => \{ setInventoryTab\('followers'\)/);
-assert.match(app, /onRunes=\{\(\) => \{ setHeroTrainingOpen\(true\)/);
+const mapRoute = app.match(/\{screen === 'map' && <MapScreen\b([\s\S]*?)\/>\}/)?.[1] ?? '';
+assert.match(mapRoute, /onRunes=\{\(\) => setScreen\('runes'\)\}/,
+  'The rune landmark must open the dedicated rune route');
+assert.match(app, /const RuneScreen = lazy\(.*ServerRuneBook/);
+assert.match(app, /screen === 'runes' && <RuneScreen language=\{language\}\/>/);
+assert.match(app, /setScreen\(screen === 'runes' \? 'map' : 'city'\)/,
+  'Back from the rune book must return to the map');
 assert.match(inventory, /initialTab\?: 'items' \| 'equipment' \| 'followers'/);
 assert.match(profile, /initialTrainingOpen= false|initialTrainingOpen = false/);
 assert.match(profile, /open=\{trainingOpen\}/);
