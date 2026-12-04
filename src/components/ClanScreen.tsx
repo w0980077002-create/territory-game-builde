@@ -150,8 +150,8 @@ export function ClanScreen({ userId, notify, onNavigate }: Props) {
   useEffect(() => { void run(() => loadDirectory('')); }, [run, loadDirectory]);
 
   const loadState = useCallback(async (id: string) => {
-    setTransferPlayerId(null);
     setState(null);
+    setTransferPlayerId(null);
     const s = await fetchClanState(id, userId);
     if (isStateShaped(s)) setState(s);
     else throw new Error('clan_error');
