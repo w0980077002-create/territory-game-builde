@@ -759,7 +759,7 @@ export function ClanScreen({ userId, notify, onNavigate }: Props) {
           aria-labelledby="clan-transfer-title"
           aria-describedby="clan-transfer-description"
           onCancel={event => { event.preventDefault(); setTransferPlayerId(null); }}
-          className="fixed inset-0 m-auto h-fit max-h-[calc(100%-2rem)] w-[calc(100%-2rem)] max-w-sm overflow-y-auto rounded-2xl border border-amber-400/40 bg-slate-950 p-4 text-white backdrop:bg-black/70"
+          className="fixed inset-0 !m-auto h-fit max-h-[calc(100%-2rem)] w-[calc(100%-2rem)] max-w-sm overflow-y-auto rounded-2xl border border-amber-400/40 bg-slate-950 p-4 text-white backdrop:bg-black/70"
         >
           <h2 id="clan-transfer-title" className="text-base font-bold text-amber-200">{t('clanTransfer')}</h2>
           <p id="clan-transfer-description" className="mt-2 break-words text-sm leading-relaxed text-slate-200">

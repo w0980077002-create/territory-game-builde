@@ -49,8 +49,9 @@ with sync_playwright() as p:
             assert dialog.evaluate("""el=>{
                 const rect=el.getBoundingClientRect();
                 return rect.left>=0&&rect.right<=innerWidth&&rect.top>=0&&rect.bottom<=innerHeight
+                    &&Math.abs(rect.top-(innerHeight-rect.bottom))<=1
                     &&el.scrollWidth<=el.clientWidth&&el.scrollHeight<=el.clientHeight;
-            }"""), f'{width}px: transfer dialog is clipped'
+            }"""), f'{width}px: transfer dialog is clipped or off-center'
             check(page,f'clan-transfer-{width}')
             screenshot=f'clan-transfer-{"en" if english else "ru"}-{width}.jpg'
             page.screenshot(path=str(OUT/screenshot),type='jpeg',quality=80)
