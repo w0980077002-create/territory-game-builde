@@ -340,6 +340,100 @@ try {
   assert(Number.isFinite(Date.parse(normalized.chat[0].created_at)));
   assert.equal(normalized.boss.boss_no, reopened.boss.no);
   assert.equal(normalized.boss_attacks_left, reopened.boss.attacks_left);
+
+  // ---------- Hall upgrade and rollback on the same test clan ----------
+  const hallMigration = readFileSync('supabase/migrations/20261204190000_clan_hall_upgrade.sql', 'utf8');
+  const hallRollback = readFileSync('supabase/patches/clan_hall_upgrade_rollback.sql', 'utf8');
+  assert(installation.includes(hallMigration), 'fresh installs include the Hall fix');
+  const upgrade = (key = 'hall') => rpc('clan_building_upgrade', [clanId, key], ['uuid', 'text']);
+  const readConstruction = async () => (await q(`SELECT buildings, treasury_gold, treasury_points,
+    (SELECT count(*)::int FROM clan_treasury_log WHERE clan_id=$1 AND kind='spend') AS spends
+    FROM clans WHERE id=$1`, [clanId]))[0];
+  const upgradeAccess = () => q(`SELECT
+    has_function_privilege('anon', 'public.clan_building_upgrade(uuid,text)', 'EXECUTE') AS anon,
+    has_function_privilege('authenticated', 'public.clan_building_upgrade(uuid,text)', 'EXECUTE') AS authenticated`);
+  await as(A);
+  await q(`UPDATE clans SET level=1, treasury_gold=4000, treasury_points=39,
+    buildings=jsonb_set(buildings, '{forge,lvl}', '1') WHERE id=$1`, [clanId]);
+  const shortOnPoints = await readConstruction();
+  await assert.rejects(upgrade(), /clan_treasury_low/);
+  assert.deepEqual(await readConstruction(), shortOnPoints, 'insufficient points leave treasury and timer unchanged');
+  await q('UPDATE clans SET treasury_gold=1599, treasury_points=100 WHERE id=$1', [clanId]);
+  const shortOnGold = await readConstruction();
+  await assert.rejects(upgrade(), /clan_treasury_low/);
+  assert.deepEqual(await readConstruction(), shortOnGold, 'insufficient gold leaves treasury and timer unchanged');
+  await q('UPDATE clans SET treasury_gold=4000 WHERE id=$1', [clanId]);
+  const beforeUpgrade = await readConstruction();
+  await as(B);
+  await assert.rejects(upgrade(), /clan_no_permission/, 'member cannot start a Hall upgrade');
+  await as(C);
+  await assert.rejects(upgrade(), /clan_no_permission/, 'outsider cannot start a Hall upgrade');
+  await as(A);
+  await assert.rejects(upgrade('forge'), /clan_building_locked/, 'forge cannot exceed Hall level');
+  assert.deepEqual(await readConstruction(), beforeUpgrade);
+  const startedAt = Date.now();
+  await upgrade();
+  const pendingUpgrade = await readConstruction();
+  assert.equal(pendingUpgrade.buildings.hall.lvl, 1);
+  assert(Date.parse(pendingUpgrade.buildings.hall.until) >= startedAt + 20 * 60_000 - 1000);
+  assert(Date.parse(pendingUpgrade.buildings.hall.until) <= Date.now() + 20 * 60_000);
+  assert.equal(pendingUpgrade.treasury_gold, beforeUpgrade.treasury_gold - 1600);
+  assert.equal(pendingUpgrade.treasury_points, beforeUpgrade.treasury_points - 40);
+  assert.equal(pendingUpgrade.spends, beforeUpgrade.spends + 1);
+  await assert.rejects(upgrade(), /clan_building_busy/);
+  await rpc('clan_building_collect', [clanId], ['uuid']);
+  assert.deepEqual(await readConstruction(), pendingUpgrade, 'repeat and early collection leave the pending upgrade intact');
+
+  // Advance only the fixture deadline, then use the real collection RPC.
+  await q(`UPDATE clans SET buildings=jsonb_set(buildings, '{hall,until}', to_jsonb(now()-interval '1 second')) WHERE id=$1`, [clanId]);
+  await rpc('clan_building_collect', [clanId], ['uuid']);
+  const completedUpgrade = await readConstruction();
+  assert.deepEqual(completedUpgrade, {
+    ...pendingUpgrade, buildings: { ...pendingUpgrade.buildings, hall: { lvl: 2 } },
+  }, 'Hall reaches level 2 with one deduction and no second charge on collection');
+  await assert.rejects(upgrade(), /clan_building_locked/, 'Hall 2 still requires clan level 2 for its next upgrade');
+  await assert.rejects(upgrade('forge'), /clan_building_locked/, 'clan-level requirement for other buildings still applies');
+  await q('UPDATE clans SET level=2 WHERE id=$1', [clanId]);
+  await rpc('clan_set_role', [B, 'deputy'], ['uuid', 'text']);
+  await as(B);
+  await upgrade('forge');
+  assert.equal((await readConstruction()).spends, completedUpgrade.spends + 1,
+    'deputy can upgrade forge below the Hall cap when clan level is sufficient');
+  await as(A);
+  await q("UPDATE clans SET buildings=jsonb_set(buildings, '{hall,lvl}', '10') WHERE id=$1", [clanId]);
+  const atMax = await readConstruction();
+  await assert.rejects(upgrade(), /clan_building_max/);
+  assert.deepEqual(await readConstruction(), atMax);
+
+  await q("UPDATE clans SET buildings=jsonb_set(buildings, '{hall,lvl}', '1') WHERE id=$1", [clanId]);
+  const beforeRollback = await readConstruction();
+  const acl = await upgradeAccess();
+  assert.deepEqual(acl, [{ anon: false, authenticated: true }]);
+  await db.exec(hallRollback);
+  await assert.rejects(upgrade(), /clan_building_locked/, 'rollback restores the previous guard');
+  await db.exec(hallMigration);
+  assert.deepEqual(await upgradeAccess(), acl, 'migration and rollback preserve RPC access');
+  assert.deepEqual(await readConstruction(), beforeRollback, 'SQL changes preserve existing state');
+
+  // ---------- Transfer uses the existing server permission checks ----------
+  const transfer = (recipient) => rpc('clan_transfer', [recipient], ['uuid']);
+  await assert.rejects(transfer(C), /clan_no_such_member/, 'outsider cannot receive leadership');
+  await as(C);
+  await assert.rejects(transfer(B), /clan_no_permission/, 'outsider cannot transfer leadership');
+  await as(B);
+  await assert.rejects(transfer(A), /clan_no_permission/, 'deputy cannot transfer leadership');
+  await as(A);
+  const readLeader = async () => (await q('SELECT leader_id FROM clans WHERE id=$1', [clanId]))[0].leader_id;
+  assert.equal(await readLeader(), A);
+  await transfer(B);
+  const transferred = await rpc('clan_state', [clanId], ['uuid']);
+  assert.equal(await readLeader(), B);
+  assert.equal(transferred.my_role, 'officer');
+  assert.deepEqual(transferred.members.filter(member => member.role === 'leader').map(member => member.player_id), [B]);
+  await assert.rejects(transfer(B), /clan_no_permission/, 'former leader cannot repeat transfer');
+  await as(B);
+  assert.equal((await rpc('clan_state', [clanId], ['uuid'])).my_role, 'leader');
+
   console.log('clans anti-cheat and client/server contract: all checks passed');
   await db.close();
 } catch (e) {

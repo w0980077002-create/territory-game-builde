@@ -2,16 +2,17 @@
 from pathlib import Path
 from urllib.parse import urlparse
 import json
+import re
 import shutil
 from playwright.sync_api import sync_playwright, expect
 ROOT=Path(__file__).resolve().parents[2]
 OUT=Path('/tmp/territory-stage1-ui');OUT.mkdir(exist_ok=True)
 ORIGIN='http://127.0.0.1:4173'
-report={'environment':'Chromium headless, actual production React components and CSS, offline UI fixtures','physical_telegram_device':False,'viewports':[],'screenshots':[],'errors':[]}
+report={'environment':'Chromium headless, actual production React components and CSS, offline UI fixtures','physical_telegram_device':False,'viewports':[],'clan_transfer':[],'screenshots':[],'errors':[]}
 def serve(route):
     route.fulfill(body=Path('/tmp/territory-stage1-preview.html').read_bytes(),content_type='text/html')
-def load(browser,width,height,screen,member=False,english=False):
-    page=browser.new_page(viewport={'width':width,'height':height})
+def load(browser,width,height,screen,member=False,english=False,mobile=False):
+    page=browser.new_page(viewport={'width':width,'height':height},is_mobile=mobile,has_touch=mobile)
     page.route(ORIGIN+'/**',serve)
     page.route('https://**/*',lambda route:route.abort())
     page.on('pageerror',lambda error:report['errors'].append(str(error)))
@@ -36,6 +37,48 @@ def shot(page,name):
     report['screenshots'].append(name+'.jpg')
 with sync_playwright() as p:
     browser=p.chromium.launch(executable_path=shutil.which('chromium') or shutil.which('google-chrome'),headless=True,args=['--no-sandbox'])
+    for width,height in [(320,640),(360,740),(390,844),(430,740)]:
+        for english in (False,True):
+            page=load(browser,width,height,'clan',member=True,english=english,mobile=True)
+            transfer=page.get_by_role('button',name='Transfer leadership' if english else 'Передать лидерство',exact=True)
+            dialog=page.get_by_role('dialog',name='Transfer leadership' if english else 'Передать лидерство',exact=True)
+            transfer.tap()
+            expect(dialog).to_be_visible()
+            expect(dialog).to_contain_text('Эйрик')
+            expect(dialog).to_contain_text('You will become an officer.' if english else 'Ты станешь офицером.')
+            assert dialog.evaluate("""el=>{
+                const rect=el.getBoundingClientRect();
+                return rect.left>=0&&rect.right<=innerWidth&&rect.top>=0&&rect.bottom<=innerHeight
+                    &&Math.abs(rect.top-(innerHeight-rect.bottom))<=1
+                    &&el.scrollWidth<=el.clientWidth&&el.scrollHeight<=el.clientHeight;
+            }"""), f'{width}px: transfer dialog is clipped or off-center'
+            check(page,f'clan-transfer-{width}')
+            screenshot=f'clan-transfer-{"en" if english else "ru"}-{width}.jpg'
+            page.screenshot(path=str(OUT/screenshot),type='jpeg',quality=80)
+            report['screenshots'].append(screenshot)
+            cancel=dialog.get_by_role('button',name='Cancel' if english else 'Отмена',exact=True)
+            expect(cancel).to_be_focused()
+            cancel.tap()
+            expect(dialog).to_have_count(0)
+            transfer.click()
+            page.keyboard.press('Escape')
+            expect(dialog).to_have_count(0)
+            assert page.evaluate("window.__uiCalls.filter(c=>c.name==='clanTransfer').length") == 0
+            transfer.click()
+            confirm=dialog.get_by_role('button',name='Confirm' if english else 'Подтвердить',exact=True)
+            confirm.evaluate("button=>{button.click();button.click()}")
+            expect(dialog).to_have_count(0)
+            recipient=page.get_by_text('Эйрик',exact=True).locator('..')
+            expect(recipient).to_contain_text(re.compile('Leader' if english else 'Глава'))
+            old_leader=page.get_by_text('Рагнар',exact=False).filter(has_text='(you)' if english else '(ты)')
+            expect(old_leader.locator('..')).to_contain_text('Officer' if english else 'Офицер')
+            expect(transfer).to_have_count(0)
+            assert page.evaluate("window.__uiCalls.filter(c=>c.name==='clanTransfer')") == [
+                {'name':'clanTransfer','args':['friend']}
+            ]
+            assert page.evaluate("window.__uiCalls.at(-1).name") == 'clan_state'
+            report['clan_transfer'].append({'width':width,'height':height,'language':'en' if english else 'ru'})
+            page.close()
     for width,height in [(320,640),(390,844),(430,740)]:
         page=load(browser,width,height,'clan')
         try:
