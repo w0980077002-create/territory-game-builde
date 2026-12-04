@@ -12,12 +12,13 @@ const game={player:{name:'Рагнар',gold:5000,gems:100,redGems:60,level:30},
 export const useGame={get:()=>game,set:()=>{},subscribe:()=>()=>{}};
 export function unblockSave(){}; export const validEconomySnapshot=()=>true;
 window.__uiCalls=[]; let joined=new URLSearchParams(location.search).get('member')==='1',applied=false;
+let leaderId='review';
 let messages=[{id:1,author_id:'review',author_name:'Рагнар',author_role:'leader',kind:'chat',body:'Собираемся на кланового босса!',created_at:new Date().toISOString()}];
 let applications=[{player_id:'applicant',name:'Бьёрн',level:22}];
 const call=(name,args)=>{window.__uiCalls.push({name,args});return {ok:true}};
 export const CLAN_CREATION_RED_GEMS_COST=30;
 export async function fetchClanDirectory(query=''){call('directory',query);return {my_clan_id:joined?'clan1':null,my_invites:joined?[]:[{...summary,id:1,clan_id:'clan1'}],my_applications:applied?['clan1']:[],clans:query&&!summary.name.toLowerCase().includes(query.toLowerCase())?[]:[summary]};}
-export async function fetchClanState(){return {clan:{...summary,xp:60,xp_needed:100,treasury_gold:12000,treasury_points:400,leader_id:'review'},my_role:'leader',members:[member,{...member,player_id:'friend',display_name:'Эйрик',role:'member'}],applications,buildings:{hall:{lvl:2},forge:{lvl:1},library:{lvl:1}},events:[],chat:messages,boss:{boss_no:2,hp:8000,max_hp:10000,expires_at:new Date(Date.now()+3600000).toISOString()},my_boss_damage:1200,boss_attacks_left:4,boss_claimed:false,pending_boss_rewards:[],quests:[{id:'cq_boss_dmg',progress:1200,target:5000,claimed:false,member:1200,member_req:100}],treasury_log:[],war:null,my_war_strikes_today:0,season:null};}
+export async function fetchClanState(){call('clan_state');const myRole=leaderId==='review'?'leader':'officer';return {clan:{...summary,xp:60,xp_needed:100,treasury_gold:12000,treasury_points:400,leader_id:leaderId},my_role:myRole,members:[{...member,role:myRole},{...member,player_id:'friend',display_name:'Эйрик',role:leaderId==='friend'?'leader':'member'}],applications,buildings:{hall:{lvl:2},forge:{lvl:1},library:{lvl:1}},events:[],chat:messages,boss:{boss_no:2,hp:8000,max_hp:10000,expires_at:new Date(Date.now()+3600000).toISOString()},my_boss_damage:1200,boss_attacks_left:4,boss_claimed:false,pending_boss_rewards:[],quests:[{id:'cq_boss_dmg',progress:1200,target:5000,claimed:false,member:1200,member_req:100}],treasury_log:[],war:null,my_war_strikes_today:0,season:null};}
 export async function fetchClanRankings(){call('rankings');return {season:null,clans:[summary],history:[]};}
 export async function clanApply(id){applied=true;return call('apply',id);}
 export async function clanCancelApplication(id){applied=false;return call('cancel_application',id);}
@@ -28,9 +29,10 @@ export async function clanRejectApp(id){applications=[];return call('reject_app'
 export async function clanInviteCandidates(query){call('invite_candidates',query);return [{id:'candidate',display_name:'Харальд',level:28}];}
 export async function clanInvitePlayer(id){return call('invite_player',id);}
 export async function clanChatSend(id,body){messages=[...messages,{...messages[0],id:2,body}];return call('chat_send',body);}
+export async function clanTransfer(id){const result=call('clanTransfer',[id]);await new Promise(resolve=>setTimeout(resolve,150));leaderId=id;return result;}
 export async function clanLeave(){joined=false;return call('leave');}
 export async function createClan(){joined=true;return {state:game,updated_at:new Date().toISOString(),gold:5000,gems:100,clan_id:'clan1'};}
-${['contributeClan','claimClanBoss','claimClanQuest','clanKick','clanSetRole','clanTransfer','clanChatMute','clanBuildingUpgrade','clanBuildingCollect','clanBossAttack','clanBossSync','clanWarSignup','clanWarStrike'].map(name=>`export async function ${name}(...args){return call('${name}',args);}`).join('\n')}
+${['contributeClan','claimClanBoss','claimClanQuest','clanKick','clanSetRole','clanChatMute','clanBuildingUpgrade','clanBuildingCollect','clanBossAttack','clanBossSync','clanWarSignup','clanWarStrike'].map(name=>`export async function ${name}(...args){return call('${name}',args);}`).join('\n')}
 const item={name:'Секира северного ярла',icon:'🪓',rarity:'epic'};
 export async function fetchAuctionOverview(filters={}){call('auction_overview',filters);return {enabled:true,lots:[{id:'lot1',seller_id:'seller',seller:'Эйрик',item_id:'item1',item,price_gold:3000,created_at:new Date().toISOString()}],mine:[{id:'lot2',item_id:'item2',item:{...item,name:'Клинок дозорного'},price_gold:1500,status:'open',created_at:new Date().toISOString()}],items:[{item_id:'item3',item:{name:'Амулет ворона',icon:'💎',rarity:'rare'}}],myGold:5000,history:[{id:'history1',item_id:'item4',item,price_gold:1000,fee_gold:100,status:'sold',role:'seller',closed_at:new Date().toISOString()}]};}
 export class AuctionTradeError extends Error{}

@@ -91,7 +91,19 @@ export function ClanScreen({ userId, notify, onNavigate }: Props) {
   const [chatDraft, setChatDraft] = useState('');
   const [invitePlayer, setInvitePlayer] = useState('');
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const [transferPlayerId, setTransferPlayerId] = useState<string | null>(null);
+  const transferDialog = useRef<HTMLDialogElement>(null);
+  const transferPlayer = view === 'detail' && state?.my_role === 'leader'
+    ? state.members.find(m => m.player_id === transferPlayerId && m.player_id !== userId && m.role !== 'leader')
+    : undefined;
   const [inviteCandidates, setInviteCandidates] = useState<Awaited<ReturnType<typeof clanInviteCandidates>>>([]);
+
+  useEffect(() => {
+    if (!transferPlayer) return;
+    const dialog = transferDialog.current;
+    dialog?.showModal();
+    return () => dialog?.close();
+  }, [transferPlayer]);
 
   // create form
   const [form, setForm] = useState({ name: '', tag: '', emblem: 1, color1: CLAN_COLORS[0], color2: '#1e293b', description: '', joinMode: 'apply', minLevel: 1 });
@@ -138,6 +150,7 @@ export function ClanScreen({ userId, notify, onNavigate }: Props) {
   useEffect(() => { void run(() => loadDirectory('')); }, [run, loadDirectory]);
 
   const loadState = useCallback(async (id: string) => {
+    setTransferPlayerId(null);
     setState(null);
     const s = await fetchClanState(id, userId);
     if (isStateShaped(s)) setState(s);
@@ -230,6 +243,14 @@ export function ClanScreen({ userId, notify, onNavigate }: Props) {
     if (!r.ok) throw new Error(r.error);
     if (after) await after();
   });
+
+  const doTransfer = () => {
+    if (busy || !clanId || !transferPlayer) return;
+    void simple(() => {
+      setTransferPlayerId(null);
+      return clanTransfer(transferPlayer.player_id);
+    }, () => loadState(clanId));
+  };
 
   const doSendChat = () => runMutation(async () => {
     if (!clanId || !chatDraft.trim()) return;
@@ -635,7 +656,7 @@ export function ClanScreen({ userId, notify, onNavigate }: Props) {
                     <div className="flex flex-wrap justify-end gap-1 max-w-[45%]">
                       <button onClick={() => void simple(() => clanKick(m.player_id), () => loadState(clanId!))} className="rounded-lg bg-red-500/15 border border-red-400/30 px-2 py-1 text-[10px] font-bold text-red-300">{t('clanKick')}</button>
                       {state.my_role === 'leader' && (
-                        <button onClick={() => void simple(() => clanTransfer(m.player_id), () => loadState(clanId!))} className="rounded-lg bg-amber-500/15 border border-amber-400/30 px-2 py-1 text-[10px] font-bold text-amber-300">{t('clanTransfer')}</button>
+                        <button type="button" disabled={busy} onClick={() => setTransferPlayerId(m.player_id)} className="rounded-lg bg-amber-500/15 border border-amber-400/30 px-2 py-1 text-[10px] font-bold text-amber-300 disabled:opacity-40">{t('clanTransfer')}</button>
                       )}
                       {(state.my_role === 'leader' || state.my_role === 'deputy') && (
                         <select disabled={busy} value={m.role} aria-label={language === 'en' ? 'Member role' : 'Роль участника'} onChange={(e) => void simple(() => clanSetRole(m.player_id, e.target.value), () => loadState(clanId!))} className="max-w-[110px] rounded-lg bg-slate-900 border border-sky-400/30 px-1 py-1 text-[10px] text-sky-300">
@@ -730,6 +751,27 @@ export function ClanScreen({ userId, notify, onNavigate }: Props) {
             </div>
           ))}
         </div>
+      )}
+
+      {transferPlayer && (
+        <dialog
+          ref={transferDialog}
+          aria-labelledby="clan-transfer-title"
+          aria-describedby="clan-transfer-description"
+          onCancel={event => { event.preventDefault(); setTransferPlayerId(null); }}
+          className="fixed inset-0 m-auto h-fit max-h-[calc(100%-2rem)] w-[calc(100%-2rem)] max-w-sm overflow-y-auto rounded-2xl border border-amber-400/40 bg-slate-950 p-4 text-white backdrop:bg-black/70"
+        >
+          <h2 id="clan-transfer-title" className="text-base font-bold text-amber-200">{t('clanTransfer')}</h2>
+          <p id="clan-transfer-description" className="mt-2 break-words text-sm leading-relaxed text-slate-200">
+            {language === 'en'
+              ? `Transfer leadership to ${transferPlayer.display_name}? You will become an officer.`
+              : `Передать лидерство игроку «${transferPlayer.display_name}»? Ты станешь офицером.`}
+          </p>
+          <div className="mt-4 grid grid-cols-2 gap-2">
+            <button type="button" onClick={() => setTransferPlayerId(null)} className="min-h-11 rounded-lg border border-white/20 px-2 text-sm font-bold text-white">{language === 'en' ? 'Cancel' : 'Отмена'}</button>
+            <button type="button" disabled={busy} onClick={doTransfer} className="min-h-11 rounded-lg bg-amber-400 px-2 text-sm font-bold text-slate-950 disabled:opacity-40">{language === 'en' ? 'Confirm' : 'Подтвердить'}</button>
+          </div>
+        </dialog>
       )}
 
       {dir && !dir.my_clan_id && view === 'home' && rankings === null && (
