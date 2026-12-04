@@ -77,6 +77,14 @@ try {
   await assert.rejects(rpc('clan_create', ['Forged Wallet', 'FW', 1, '#eab308', '#1e293b', '', 'open', 1, forgedRevision], ['text','text','integer','text','text','text','text','integer','timestamptz']), /clan_not_enough_red_gems/, 'forged client red diamonds cannot buy clan with trusted zero');
   assert.equal((await q('SELECT balance FROM territory_private.territory_master_license_red_wallet_v1 WHERE player_id=$1', [C]))[0].balance, 0, 'failed purchase never reseeds wallet');
 
+  const correctedRollover = readFileSync('supabase/patches/clan_season_rollover_safe_update.sql', 'utf8');
+  assert.ok(installation.includes(correctedRollover), 'fresh installs include the live rollover hotfix');
+  // Directly replay the production overlay as well; CREATE OR REPLACE preserves existing ACLs.
+  await db.exec(correctedRollover);
+  const [rolloverFn] = await q("SELECT pg_get_functiondef('public.clan_season_ensure()'::regprocedure) AS body, has_function_privilege('authenticated','public.clan_season_ensure()','EXECUTE') AS auth");
+  assert.match(rolloverFn.body, /UPDATE clans SET rating = 1000 WHERE rating IS DISTINCT FROM 1000;/, 'reset is limited to ratings needing reset and does not trip pg_safeupdate');
+  assert.equal(rolloverFn.auth, false, 'internal rollover remains unavailable to authenticated callers');
+
   // ---------- RLS: anon has zero privileges on clan tables ----------
   assert.equal((await q("SELECT has_table_privilege('anon','public.clans','SELECT') AS r"))[0].r, false, 'anon cannot read clans');
   assert.equal((await q("SELECT has_table_privilege('authenticated','public.clans','INSERT') AS r"))[0].r, false, 'authenticated cannot write clans directly');
@@ -102,6 +110,27 @@ try {
   assert.equal((await q('SELECT game_state FROM players WHERE id=$1', [A]))[0].game_state.player.redGems, 30, '30 red diamonds deducted exactly once');
   assert.equal((await q('SELECT balance FROM territory_private.territory_master_license_red_wallet_v1 WHERE player_id=$1', [A]))[0].balance, 30, 'same debit persisted to trusted red wallet');
   assert.equal((await q('SELECT role FROM clan_members WHERE player_id=$1', [A]))[0].role, 'leader', 'creator becomes leader');
+
+  // Production regression: opening an existing clan after the season has
+  // expired must load the member's clan, run the unchanged rollover once and
+  // leave the player save, membership and wallet exactly as they were.
+  const beforeRollover = await q(`SELECT p.game_state,p.updated_at,w.balance,m.role
+    FROM public.players p JOIN territory_private.territory_master_license_red_wallet_v1 w ON w.player_id=p.id
+    JOIN public.clan_members m ON m.player_id=p.id WHERE p.id=$1`, [A]);
+  await q("INSERT INTO public.clan_seasons(id,started_at,ends_at) VALUES (1,now()-interval '31 days',now()-interval '1 day')");
+  await q('UPDATE public.clans SET rating=1325 WHERE id=$1', [clanId]);
+  assert.equal((await rpc('clan_directory', [''], ['text'])).my_clan_id, clanId);
+  assert.equal((await rpc('clan_state', [clanId, 0], ['uuid','bigint'])).clan.id, clanId);
+  assert.equal((await q('SELECT rating FROM public.clans WHERE id=$1', [clanId]))[0].rating,1000);
+  assert.equal((await q('SELECT archived FROM public.clan_seasons WHERE id=1'))[0].archived,true);
+  assert.equal((await q('SELECT rating FROM public.clan_season_archive WHERE season=1 AND clan_id=$1', [clanId]))[0].rating,1325);
+  assert.equal((await rpc('clan_directory', [''], ['text'])).my_clan_id, clanId);
+  assert.equal(Number((await q('SELECT count(*) AS n FROM public.clan_seasons'))[0].n),2);
+  assert.equal(Number((await q('SELECT count(*) AS n FROM public.clan_season_archive'))[0].n),1);
+  assert.deepEqual(await q(`SELECT p.game_state,p.updated_at,w.balance,m.role
+    FROM public.players p JOIN territory_private.territory_master_license_red_wallet_v1 w ON w.player_id=p.id
+    JOIN public.clan_members m ON m.player_id=p.id WHERE p.id=$1`, [A]), beforeRollover);
+
 
   await as(B);
   await q('UPDATE players SET gold=150000, forge_materials=5, game_state=$2 WHERE id=$1', [B, wallet(150000)]);
