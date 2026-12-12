@@ -55,7 +55,7 @@ try {
     },
     async receipt(db,id,op) {
       const table=real?'stock_lab.receipts':'attempt_lab.mock_receipts';
-      return (await one(db,'SELECT result FROM '+table+' WHERE owner=$1 AND operation=$2',[id,op])).result;
+      return (await one(db,'SELECT result FROM '+table+' WHERE owner=$1 AND operation=$2',[id,op]))?.result;
     },
     async debit(db,id,op,rev,slot,item) {
       if (real) return (await one(db,'SELECT stock_lab.debit($1,$2,$3,$4,$5) AS result',[id,op,rev,slot,item])).result;
@@ -110,7 +110,15 @@ try {
     assert.deepEqual(await client.consume(id,op,0,0,potion.id),results[0]);
     for (const key of [startA,startB])
       await assert.rejects(client.start(key,'trial_8'),/attempt_closed_or_changed/);
+    // A key used in the ledger before this session must not count as a
+    // charge here, even when the old request has exactly the same arguments.
+    const oldOp=uuid();
+    if (real) await stock.debit(reopened,owner,oldOp,5,2,'locked');
     const next=await client.start(uuid(),'stage_2');
+    const previous = real ? client : attempts(reopened,owner,{...stock,
+      async receipt() { return {operation:oldOp,revision:6,item:'locked'}; },
+    });
+    await assert.rejects(previous.consume(next.id,oldOp,5,2,'locked'),/attempt_operation_reused/);
     assert.notEqual(next.id,id);
     assert.equal(next.opening[1].qty,1);
     await assert.rejects(client.consume(next.id,op,0,0,potion.id),/attempt_operation_reused/);
@@ -119,6 +127,7 @@ try {
   const remaining=await stock.read(first,owner);
   assert.equal(remaining[0],null);
   assert.equal(remaining[1].qty,1);
+  assert.equal(remaining[2].qty,real?3:4);
   assert.equal((await one(first,'SELECT count(*)::int n FROM attempt_lab.uses WHERE player=$1',[owner])).n,5);
   console.log('PASS #466 admission: two clients, rollback, replay, restart, fifth allowed, sixth refused, closed fight, stock:',real?'#575':'consumeBelt');
 } finally { await first.end(); await second.end(); }

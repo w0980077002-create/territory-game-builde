@@ -53,8 +53,13 @@ export function attempts(db, owner, stock) {
           if (prior.fight !== id || prior.slot !== slot || prior.item !== item || prior.revision !== String(revision))
             throw Error('attempt_operation_reused');
           // Only reread a receipt, even after finish. Never reapply a dose.
-          return stock.receipt(db,owner,operation);
+          const receipt = await stock.receipt(db,owner,operation);
+          if (!receipt) throw Error('attempt_missing_receipt');
+          return receipt;
         }
+        // An operation already settled outside this attempt must never be
+        // imported as a fresh charge. The owner row serializes ledger writes.
+        if (await stock.receipt(db,owner,operation)) throw Error('attempt_operation_reused');
         const session = await fight(id);
         if (!session || session.finished) throw Error('attempt_missing');
         if (!Number.isSafeInteger(slot) || slot<0 || slot>=BELT_WIN_GOALS.length ||
