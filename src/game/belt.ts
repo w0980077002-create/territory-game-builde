@@ -109,8 +109,10 @@ export function beltAction(item: InventoryItem): BeltAction | null {
  * No item has a shelf life anymore. Preserve exact amounts and effects.
  */
 export function putInBelt(state: GameState, itemId: string, c: BeltContext): GameState | null {
-  const requested = state.inventory.find(i => i.id === itemId);
-  if (!requested || !canBelt(requested) || !Number.isSafeInteger(requested.qty) || requested.qty < 1) return null;
+  const requested = state.inventory.find(i => i.id === itemId && canBelt(i));
+  if (!requested || !Number.isSafeInteger(requested.qty) || requested.qty < 1) return null;
+  // A display tile supplies only an id. Never guess between distinct kinds.
+  if (state.inventory.some(i => i.id === itemId && canBelt(i) && !sameBeltKind(i, requested))) return null;
 
   const belt = [...state.belt];
   const occupiedIndex = belt.findIndex(slot => slot && sameBeltKind(slot, requested));
@@ -121,27 +123,23 @@ export function putInBelt(state: GameState, itemId: string, c: BeltContext): Gam
 
   const current = belt[index]?.qty ?? 0;
   if (!Number.isSafeInteger(current) || current < 0 || current >= BELT_STACK) return null;
-  const candidates = state.inventory.filter(item => sameBeltKind(item, requested)
-    && canBelt(item) && Number.isSafeInteger(item.qty) && item.qty > 0);
-  if (!candidates.length) return null;
-
-  let remaining = BELT_STACK - current;
-  const decrements = new Map<string, number>();
+  // Legacy lots may share ids. Debit each actual row, preserving unrelated rows.
+  const inventory: InventoryItem[] = [];
   let moved = 0;
-  for (const candidate of candidates) {
-    if (remaining === 0) break;
-    const take = Math.min(remaining, candidate.qty);
-    remaining -= take;
+  for (const item of state.inventory) {
+    const remaining = BELT_STACK - current - moved;
+    if (!remaining || !sameBeltKind(item, requested) || !canBelt(item) ||
+        !Number.isSafeInteger(item.qty) || item.qty < 1) {
+      inventory.push(item);
+      continue;
+    }
+    const take = Math.min(remaining, item.qty);
     moved += take;
-    decrements.set(candidate.id, (decrements.get(candidate.id) ?? 0) + take);
+    if (!belt[index]) belt[index] = { ...item, id: `belt_${index}` };
+    if (item.qty > take) inventory.push({ ...item, qty: item.qty - take });
   }
-  if (moved < 1) return null;
-  const template = belt[index] ?? candidates[0];
-  belt[index] = { ...template, id: `belt_${index}`, qty: current + moved, expiresAt: undefined };
-  const inventory = state.inventory
-    .map(item => decrements.has(item.id)
-      ? { ...item, qty: item.qty - (decrements.get(item.id) ?? 0) } : item)
-    .filter(item => item.qty > 0);
+  if (!moved || !belt[index]) return null;
+  belt[index] = { ...belt[index], qty: current + moved, expiresAt: undefined };
   return { ...state, belt, inventory };
 }
 
@@ -149,12 +147,10 @@ export function takeFromBelt(state: GameState, index: number): GameState {
   const slot = state.belt[index];
   if (!slot) return state;
   const belt = state.belt.map((s, i) => (i === index ? null : s));
-  const existing = state.inventory.find((i) =>
-    i.type === slot.type && i.name === slot.name && i.rarity === slot.rarity
-    && i.arenaEffect === slot.arenaEffect && JSON.stringify(i.effect ?? null) === JSON.stringify(slot.effect ?? null)
-  );
-  const inventory = existing
-    ? state.inventory.map((i) => (i.id === existing.id ? { ...i, qty: i.qty + slot.qty, expiresAt: undefined } : i))
+  const existing = state.inventory.findIndex(i => sameBeltKind(i, slot));
+  const inventory = existing >= 0
+    ? state.inventory.map((item, i) => i === existing
+      ? { ...item, qty: item.qty + slot.qty, expiresAt: undefined } : item)
     : [...state.inventory, { ...slot, expiresAt: undefined,
         id: `inv_${Date.now()}_${Math.random().toString(36).slice(2)}` }];
   return { ...state, belt, inventory };
@@ -226,11 +222,8 @@ export function refillVipBeltAfterBattle(
       if (nextQty >= BELT_STACK) break;
       const moved = Math.min(BELT_STACK - nextQty, candidate.qty);
       if (moved <= 0) continue;
-      // Find the exact selected inventory batch; two batches with identical
-      // names but different expiration dates remain separate.
-      const original = inventory.find(item => item.id === candidate.id);
-      if (!original || original.qty < moved) continue;
-      original.qty -= moved;
+      // filter retains references to the cloned rows, even for repeated ids.
+      candidate.qty -= moved;
       nextQty += moved;
       if (!nextItem) nextItem = { ...candidate, id: `belt_${slotIndex}`, qty: 0 };
       changed = true;
