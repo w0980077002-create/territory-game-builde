@@ -320,7 +320,7 @@ export function PveFight({ userId, enemy, kind, onExit, onNext, onQuests, onEqui
       const r = trialReward(s.trialLevel);
       const nextState = refillAfterFight(recordTrialWin(s, enemy));
       victorySnapshotRef.current = nextState;
-      if (stagePveVictoryJournal(userId, nextState)) {
+      if (stagePveVictoryJournal(userId, nextState, s.player)) {
         useGame.set(nextState);
         confirmVictory(nextState);
       } else setVictorySave('failed');
@@ -333,7 +333,7 @@ export function PveFight({ userId, enemy, kind, onExit, onNext, onQuests, onEqui
     const gold = blessedGold(s, enemy.rewardGold);
     const nextState = refillAfterFight(recordBattleResult(consumeBlessing(s), enemy, { gold, xp: enemy.rewardXp }));
     victorySnapshotRef.current = nextState;
-    if (stagePveVictoryJournal(userId, nextState)) {
+    if (stagePveVictoryJournal(userId, nextState, s.player)) {
       useGame.set(nextState);
       confirmVictory(nextState);
     } else setVictorySave('failed');
