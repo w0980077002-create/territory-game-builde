@@ -9,6 +9,7 @@ import autoprefixer from 'autoprefixer';
 
 const offline = `
 const fixtureSaves = new Map();
+export const walletVersions = new Map([['fixture-pve',{gold:0,gems:0}]]);
 export const saveTokens = new Map([['fixture-pve','2026-11-04T06:00:00.000Z']]);
 export const supabase = {
   from(table) {

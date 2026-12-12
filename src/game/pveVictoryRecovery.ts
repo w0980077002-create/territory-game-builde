@@ -1,5 +1,5 @@
 import type { GameState } from './types';
-import { saveCloudSave, saveTokens } from './cloud';
+import { saveCloudSave, saveTokens, walletVersions } from './cloud';
 import { validSaveToken } from './saveToken';
 import { validEconomySnapshot } from './economyInvariant';
 import { supabase } from './supabase';
@@ -15,6 +15,8 @@ type VictoryJournal = {
   version: 1;
   playerId: string;
   baseRevision: string;
+  // Older journals can still be acknowledged by exact server readback.
+  baseWallet?: { gold: number; gems: number };
   snapshot: GameState;
 };
 type StoredJournal = { journal: VictoryJournal; serialized: string };
@@ -216,9 +218,10 @@ export function stagePveVictoryJournal(playerId: string, snapshot: GameState): b
   if (existing === 'invalid') return false;
   if (existing) return sameJson(existing.journal.snapshot, JSON.parse(JSON.stringify(snapshot)));
   const baseRevision = saveTokens.get(playerId);
-  if (!validSaveToken(baseRevision)) return false;
+  const baseWallet = walletVersions.get(playerId);
+  if (!validSaveToken(baseRevision) || !baseWallet) return false;
   const record: VictoryJournal = {
-    version: 1, playerId, baseRevision,
+    version: 1, playerId, baseRevision, baseWallet: { ...baseWallet },
     snapshot: JSON.parse(JSON.stringify(snapshot)) as GameState,
   };
   try {
@@ -367,8 +370,14 @@ export async function recoverPveVictoryOnBoot(
       || !archiveUnresolvedPveVictoryForCloudEntry(playerId)) return null;
     return { state: profile.state, recovered: true };
   }
-  // The authenticated server row is still exactly at the pre-victory CAS token.
-  // Restore with the normal guarded writer, never with a blind insert/update.
+  // A wallet RPC can commit without moving updated_at. Boot has just loaded
+  // its new balance into the writer. Keep the original CAS wallet bound to
+  // this journal so recovery cannot undo that RPC using the refreshed token.
+  const expected = stored.journal.baseWallet;
+  const loaded = walletVersions.get(playerId);
+  if (!expected || !loaded || saveTokens.get(playerId) !== stored.journal.baseRevision
+    || expected.gold !== profile.walletGold || expected.gems !== profile.walletGems
+    || loaded.gold !== expected.gold || loaded.gems !== expected.gems) return null;
   if (!await persistPveVictoryJournal(playerId, snapshot)) return null;
   return { state: snapshot, recovered: true };
 }

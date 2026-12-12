@@ -18,6 +18,7 @@ globalThis.__mockOffline = false;
 
 const mocks = {
   './cloud': [
+    "export const walletVersions = new Map([['hero-a',{gold:10,gems:2}],['hero-b',{gold:10,gems:2}]]);",
     "export const saveTokens = new Map([['hero-a','2026-11-04T06:00:00.000Z'],['hero-b','2026-11-04T06:00:00.000Z']]);",
     "globalThis.__mockTokens = saveTokens;",
     "export async function saveCloudSave(userId, snapshot) {",
