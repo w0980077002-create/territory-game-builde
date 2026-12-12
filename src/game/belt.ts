@@ -108,11 +108,11 @@ export function beltAction(item: InventoryItem): BeltAction | null {
  * earned in separate legacy batches with different historical dates.
  * No item has a shelf life anymore. Preserve exact amounts and effects.
  */
-export function putInBelt(state: GameState, itemId: string, c: BeltContext): GameState | null {
-  const requested = state.inventory.find(i => i.id === itemId && canBelt(i));
+export function putInBelt(state: GameState, itemId: string, c: BeltContext, selected?: InventoryItem): GameState | null {
+  const requested = state.inventory.find(i => i.id === itemId && canBelt(i) && (!selected || sameBeltKind(i, selected)));
   if (!requested || !Number.isSafeInteger(requested.qty) || requested.qty < 1) return null;
-  // A display tile supplies only an id. Never guess between distinct kinds.
-  if (state.inventory.some(i => i.id === itemId && canBelt(i) && !sameBeltKind(i, requested))) return null;
+  // Legacy callers may supply only an id. Never guess between distinct kinds.
+  if (!selected && state.inventory.some(i => i.id === itemId && canBelt(i) && !sameBeltKind(i, requested))) return null;
 
   const belt = [...state.belt];
   const occupiedIndex = belt.findIndex(slot => slot && sameBeltKind(slot, requested));

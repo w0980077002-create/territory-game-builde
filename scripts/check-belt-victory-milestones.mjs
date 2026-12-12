@@ -195,4 +195,12 @@ assert.deepEqual(collision,original);
 assert.equal(putInBelt({...collision,inventory:[collision.inventory[0],
   {...collision.inventory[1],name:'Another kind'}]},'repeat',ctx),null,'ambiguous selection must not move another kind');
 
+const distinct={...collision.inventory[1],name:'Another kind'};
+const mixed={...collision,inventory:[collision.inventory[0],distinct]};
+const chosen=putInBelt(mixed,'repeat',ctx,{...distinct,qty:999});
+assert.equal(chosen.belt[0].name,'Another kind');
+assert.equal(chosen.belt[0].qty,4,'only actual stock is used');
+assert.deepEqual(Array.from(chosen.inventory),[collision.inventory[0]]);
+assert.equal(putInBelt(collision,'repeat',ctx,distinct),null,'stale selection cannot move a replacement');
+
 console.log('Belt wins ONLY: thresholds, exact boundaries, no days/levels, migration without loss, cloud save, locked-slot hints: PASS');

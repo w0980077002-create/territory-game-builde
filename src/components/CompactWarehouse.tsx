@@ -98,7 +98,8 @@ export function CompactWarehouse({ consumables, materials, forgeMaterials, langu
     {groups.consumables.length > 0 && <div className="compact-warehouse__group">
       <h3><FlaskConical size={14} aria-hidden="true"/>{en ? 'Consumables' : 'Расходники'}<span>{groups.consumables.length}</span></h3>
       <div className="compact-warehouse__grid">{groups.consumables.map(item =>
-        <WarehouseItem key={item.id} item={item} language={language} onSelect={onItemSelect}/>)}</div>
+        <WarehouseItem key={JSON.stringify([item.type,item.name,item.rarity,item.arenaEffect,item.effect])}
+          item={item} language={language} onSelect={onItemSelect}/>)}</div>
     </div>}
     {(groups.materials.length > 0 || groups.forge) && <div className="compact-warehouse__group">
       <h3><Package size={14} aria-hidden="true"/>{en ? 'Materials' : 'Материалы'}<span>{groups.materials.length + Number(groups.forge)}</span></h3>
