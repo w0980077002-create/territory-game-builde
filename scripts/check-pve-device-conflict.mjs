@@ -37,7 +37,7 @@ function boot(disk, transport) {
   return module.exports;
 }
 
-for (const change of ['revision','gold','gems','lostAck','legacy','legacyAck','unchanged','inflight','reload']) {
+for (const change of ['revision','gold','gems','lostAck','legacy','legacyAck','unchanged','inflight','reload','inflightPurchase','inflightMismatch','inflightExternal','inflightRefresh']) {
   const disk = storage();
   let attempts = 0;
   let release;
@@ -76,27 +76,45 @@ for (const change of ['revision','gold','gems','lostAck','legacy','legacyAck','u
   const load = client => client.loadCloudSave(playerId,'Fixture');
   const [a,b] = await Promise.all([load(first),load(second)]);
   let sending;
-  if (change==='inflight') {
+  if (change.startsWith('inflight')) {
     pending=new Promise(resolve=>{release=resolve;});
     b.state.inventory.push({id:'pre-victory',type:'material',qty:1});
     const sent=new Promise(resolve=>{markSent=resolve;});
-    sending=second.saveCloudSave(playerId,structuredClone(b.state));
+    const pre=structuredClone(b.state);
+    if (change!=='inflight') pre.player.gold -= 100;
+    if (change!=='inflightMismatch') b.state.player.gold = pre.player.gold;
+    sending=second.saveCloudSave(playerId,pre);
     await sent;
   }
   const victory = b.state;
+  const before = {...victory.player};
+  if (change.startsWith('inflight')) victory.player.gold += 12;
   victory.player.xp += 10;
   victory.inventory.push({id:'earned-on-second',type:'material',qty:1});
   victory.totalBattlesWon++;
-  assert(second.stagePveVictoryJournal(playerId,victory));
+  assert(second.stagePveVictoryJournal(playerId,victory,before));
   const key = 'territory:pve-victory-wal:v1:'+playerId;
-  if (change==='inflight') {
+  if (change.startsWith('inflight')) {
     release();
     assert.equal(await sending,true);
-    assert.equal(await second.persistPveVictoryJournal(playerId,victory),true);
+    if (change==='inflightExternal') row.gems++;
+    if (change==='inflightRefresh') await load(second);
+    if (['inflightExternal','inflightMismatch','inflightRefresh'].includes(change)) {
+      const saved=structuredClone(row);
+      const evidence=disk.getItem(key);
+      assert.equal(await second.persistPveVictoryJournal(playerId,victory),false);
+      assert.equal(await second.retryPveVictoryJournal(playerId),false);
+      assert.deepEqual(row,saved);
+      assert.equal(disk.getItem(key),evidence);
+      console.log('PASS refused unsafe victory', change);
+      continue;
+    }
+    assert.equal(await second.persistPveVictoryJournal(playerId,victory),true,change);
+    assert.equal(row.gold,initial.player.gold-(change==='inflightPurchase'?100:0)+12);
     assert.equal(row.game_state.player.xp,victory.player.xp);
     assert.deepEqual(row.game_state.inventory.slice(-2).map(item=>item.id),['pre-victory','earned-on-second']);
     assert.equal(second.pendingPveVictoryJournal(playerId),false);
-    console.log('PASS own autosave acknowledged after staging');
+    console.log('PASS own autosave acknowledged after staging', change);
     continue;
   }
   if (change.startsWith('legacy')) {

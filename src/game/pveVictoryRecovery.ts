@@ -1,6 +1,6 @@
 import type { GameState } from './types';
 import { saveCloudSave, saveTokens, walletVersions } from './cloud';
-import { localSaveChain } from './walletVersion';
+import { localSaveChain, type WalletVersion } from './walletVersion';
 import { validSaveToken } from './saveToken';
 import { validEconomySnapshot } from './economyInvariant';
 import { supabase } from './supabase';
@@ -28,7 +28,7 @@ type RecoveryProfile = {
   walletGold: number;
   walletGems: number;
 };
-const stagedChains = new WeakMap<object, string>();
+const stagedChains = new WeakMap<object, { serialized: string; beforeReward: WalletVersion }>();
 const PREFIX = 'territory:pve-victory-wal:v1:';
 const PROBE = 'territory:pve-victory-wal:probe';
 const ARCHIVE_PREFIX = 'territory:pve-victory-unresolved:v1:';
@@ -214,7 +214,7 @@ export function pendingPveVictoryJournal(playerId: string): boolean {
  * Call synchronously BEFORE updating the in-memory player state on victory.
  * Do not replace an unresolved checkpoint with a second victory.
  */
-export function stagePveVictoryJournal(playerId: string, snapshot: GameState): boolean {
+export function stagePveVictoryJournal(playerId: string, snapshot: GameState, beforeReward?: WalletVersion): boolean {
   if (!playerId || !validEconomySnapshot(snapshot)) return false;
   const existing = readJournal(playerId);
   if (existing === 'invalid') return false;
@@ -230,7 +230,10 @@ export function stagePveVictoryJournal(playerId: string, snapshot: GameState): b
     const serialized = JSON.stringify(record);
     localStorage.setItem(key(playerId), serialized);
     if (localStorage.getItem(key(playerId)) !== serialized) return false;
-    stagedChains.set(localSaveChain(baseWallet), serialized);
+    // Keep only the two pre-reward amounts in memory. Never restore writer
+    // identity or permission to advance a revision from browser storage.
+    const { gold, gems } = beforeReward ?? baseWallet;
+    stagedChains.set(localSaveChain(baseWallet), { serialized, beforeReward: { gold, gems } });
     return true;
   } catch {
     return false;
@@ -281,11 +284,16 @@ export async function persistPveVictoryJournal(playerId: string, snapshot: GameS
   // itself race a profile refresh, so re-check the base before any write.
   const expected = stored.journal.baseWallet;
   const loaded = walletVersions.get(playerId);
-  if (!expected || !loaded || loaded.gold !== expected.gold || loaded.gems !== expected.gems) return false;
-  // An earlier autosave may have completed after staging. Only accept that
-  // revision in the same writer chain, for this exact pending journal.
-  if (saveTokens.get(playerId) !== stored.journal.baseRevision
-    && stagedChains.get(localSaveChain(loaded)) !== stored.serialized) return false;
+  if (!expected || !loaded) return false;
+  if (saveTokens.get(playerId) === stored.journal.baseRevision) {
+    if (loaded.gold !== expected.gold || loaded.gems !== expected.gems) return false;
+  } else {
+    // An earlier local purchase may have just committed. Its acknowledgement
+    // must match the wallet used to calculate this win, before adding loot.
+    const staged = stagedChains.get(localSaveChain(loaded));
+    if (!staged || staged.serialized !== stored.serialized
+      || loaded.gold !== staged.beforeReward.gold || loaded.gems !== staged.beforeReward.gems) return false;
+  }
   if (!await saveCloudSave(playerId, snapshot)) return false;
   const committedRevision = await serverHasExactVictory(playerId, snapshot);
   if (!committedRevision || committedRevision !== saveTokens.get(playerId)) return false;

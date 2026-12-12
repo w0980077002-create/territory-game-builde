@@ -408,7 +408,7 @@ const fight = readFileSync('src/components/pve/PveFight.tsx', 'utf8');
 const battle = readFileSync('src/components/BattleScreen.tsx', 'utf8');
 const app = readFileSync('src/App.tsx', 'utf8');
 const cloud = readFileSync('src/game/cloud.ts', 'utf8');
-assert.equal((fight.match(/stagePveVictoryJournal\(userId, nextState\)/g) ?? []).length, 2);
+assert.equal((fight.match(/stagePveVictoryJournal\(userId, nextState, s\.player\)/g) ?? []).length, 2);
 assert.match(fight, /persistPveVictoryJournal\(userId, snapshot\)/);
 assert.match(battle, /!canJournalPveVictory\(\)/);
 assert.match(battle, /retryPveVictoryJournal\(userId\)/);
