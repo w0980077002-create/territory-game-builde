@@ -174,6 +174,63 @@ try{
   await db.exec('RESET ROLE');
   const activeDefinition=(await one("SELECT pg_get_functiondef('public.territory_gear_guard_v4()'::regprocedure) d")).d;
   assert.match(activeDefinition,/owner_test_bots_v1/,'Retain latest tester overrides');
+  // #547: load the registered-material hotfix before exercising the save trigger.
+  const hotfix=load('staged/territory_stage8_registered_material_hotfix_20261117.sql');
+  const uniqueness=load('staged/territory_stage8_material_uniqueness_547.sql');
+  await assert.rejects(()=>db.exec(uniqueness),/stage8_unreviewed_material_guard/);
+  await db.exec(hotfix);
+  await db.exec(uniqueness);
+  await db.exec(uniqueness); // Safe retry on the reviewed patched version.
+  const owner=player(547);
+  await db.query('INSERT INTO public.players(id,level,game_state) VALUES($1,61,$2)',[owner,JSON.stringify(state(61))]);
+  const material=JSON.parse(load('staged/territory_profession_stage8_catalog.json')).recipes
+    .find(r=>r.id==='artisan_toolkit').output;
+  const [first,next]=[op(10001),op(10002)].map(key=>({...material,id:'stage8_'+key,qty:1}));
+  for(const key of [op(10001),op(10002)])
+    await db.query('INSERT INTO public.territory_profession_stage8_items VALUES($1,$2,$3)',[key,owner,JSON.stringify(material)]);
+  const snapshot=()=>one('SELECT game_state,updated_at::text AS revision,gold,gems,forge_materials FROM public.players WHERE id=$1',[owner]);
+  const casSave=(inventory,revision)=>db.query(
+    'UPDATE public.players SET game_state=$2,updated_at=clock_timestamp() WHERE id=$1 AND updated_at=$3 RETURNING id',
+    [owner,JSON.stringify(state(61,inventory)),revision]);
+  await save(owner,state(61,[first]));
+  const single=await snapshot();
+  assert.deepEqual(single.game_state.inventory,[first]);
+  assert.equal((await casSave([first,next],single.revision)).rows.length,1);
+  const pair=await snapshot();
+  assert.deepEqual(pair.game_state.inventory,[first,next]);
+  assert.equal((await casSave([first],single.revision)).rows.length,0,'Stale save cannot drop second material');
+  for(const invalid of [[first,first],[first,next,first]]) {
+    await assert.rejects(()=>casSave(invalid,pair.revision),/stage8_duplicate_item/);
+    assert.deepEqual(await snapshot(),pair,'Rejected duplicate must not advance revision or change state');
+  }
+  for(const invalid of [{...first,qty:2},{...first,id:'stage8_'+op(10003)},
+    {...first,equipment:{}},{...first,name:'changed'},{...first,id}]) {
+    await assert.rejects(()=>casSave([invalid],pair.revision),/stage8_invalid_mirror/);
+    assert.deepEqual(await snapshot(),pair);
+  }
+  await assert.rejects(()=>save(merchant,state(1,[first])),/stage8_invalid_mirror/);
+  assert.deepEqual(await snapshot(),pair);
+  // Rehearse the documented rollback without changing inventory or the CAS token.
+  await db.exec(hotfix);
+  assert.deepEqual(await snapshot(),pair);
+  await db.exec(uniqueness);
+  if(pgMode){
+    // Synthetic gear at the incident's registry size, never copied player data.
+    await db.exec('BEGIN');
+    await db.query(`INSERT INTO public.territory_profession_stage8_items
+      SELECT ('70000000-0000-4000-8001-'||lpad(n::text,12,'0'))::uuid,$1,$2::jsonb
+      FROM generate_series(1,324) n`,[owner,JSON.stringify(output)]);
+    await save(owner,pair.game_state);
+    const mixed=await snapshot();
+    assert.deepEqual(mixed.game_state.inventory.slice(0,2),[first,next]);
+    const gear=mixed.game_state.inventory.slice(2);
+    assert.equal(gear.length,324);
+    assert.equal(new Set(gear.map(item=>item.id)).size,324);
+    await save(owner,mixed.game_state);
+    assert.deepEqual((await snapshot()).game_state.inventory,mixed.game_state.inventory);
+    await db.exec('ROLLBACK');
+  }
+  console.log('PASS #547: distinct registered materials, duplicate rejection, ownership, mirror integrity and CAS');
   // Historical quarantine is a server-side freeze, not permission to forge
   // or transfer an unverifiable 59-level item. Run only with SYNTHETIC data.
   const holdOwner=player(4),holdUuid='70000000-0000-4000-8000-000000000004';
