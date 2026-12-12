@@ -1,19 +1,19 @@
 // Run after the eleven-trigger clone, on disposable PG17 only. The other two
-// labs are pinned to the exact versions accepted in #575 and #576.
+// labs use the local fixtures from #575 and #576 R3.
 import assert from 'node:assert/strict';
 import { randomUUID as uuid } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { build } from 'esbuild';
 import { Client } from 'pg';
 
 const url=new URL(process.env.STAGE8_TEST_DATABASE_URL);
 assert(['postgres:','postgresql:'].includes(url.protocol) && url.hostname==='127.0.0.1'
   && url.pathname==='/territory_stage8_ci' && !url.search && !url.hash);
-const fixture=(sha,file)=>execFileSync('git',['show',sha+':scripts/fixtures/'+file],{encoding:'utf8'});
-const registry='a24b688223131d23ca522f79fbe463b703b5a266';
-const admission='e875348472ec3422ce7a1fbb7a6f4fc3bbb53d6f';
-const bundle=await build({stdin:{contents:fixture(admission,'belt-attempt.mjs')+
-  "\nexport { transfer } from './belt-transfer.mjs';",resolveDir:process.cwd()+'/scripts/fixtures'},
+const fixture=file=>readFileSync('scripts/fixtures/'+file,'utf8');
+const bundle=await build({stdin:{contents:`
+  export { attempts } from './belt-attempt.mjs';
+  export { transfer } from './belt-transfer.mjs';
+`,resolveDir:process.cwd()+'/scripts/fixtures'},
   bundle:true,platform:'node',format:'esm',write:false});
 const {attempts,transfer}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const connect=async()=>{
@@ -41,8 +41,8 @@ try {
   assert.equal((await one(first,`SELECT count(*)::int n FROM pg_trigger
     WHERE tgrelid='public.players'::regclass AND NOT tgisinternal AND tgenabled='O'`)).n,11);
   await first.query("SET territory.stock_lab='synthetic'; SET territory.attempt_lab='synthetic'");
-  await first.query(fixture(registry,'stage8-consumable-registry.sql'));
-  await first.query(fixture(admission,'stage8-belt-attempt.sql'));
+  await first.query(fixture('stage8-consumable-registry.sql'));
+  await first.query(fixture('stage8-belt-attempt.sql'));
   await first.query('INSERT INTO public.players(id,level,game_state) VALUES ($1,1,$3),($2,1,$3)',[owner,other,state]);
   await first.query(`INSERT INTO stock_lab.stock(owner,evidence,belt,bag) VALUES($1,$2,$3,stock_lab.project($4,false))`,
     [owner,uuid(),JSON.stringify(belt),JSON.stringify(bag)]);
@@ -128,5 +128,19 @@ try {
   assert.deepEqual(restored.game_state.inventory[0],material);
   assert.equal(restored.receipts,5);
   assert.equal(restored.revision,5);
-  console.log('PASS #466 PG17 equip, debit, return, rollback, replay, active attempt, two writers: 6 + 1 used = 7 potions');
+  // Explicit abandonment releases the transfer lock but cannot refund a charge.
+  await transfer(first,owner,command('equip',restored.bag.findIndex(i=>i.type==='potion'),5));
+  const left=await session.start(uuid(),'stage_4');
+  await session.consume(left.id,uuid(),6,0,'belt_0');
+  const afterQuit=command('return',0,7);
+  await assert.rejects(transfer(second,owner,afterQuit),/transfer_active/);
+  await session.abandon(left.id);
+  await transfer(second,owner,afterQuit);
+  const released=await read();
+  assert.equal(released.revision,8);
+  assert.equal(released.bag.find(i=>i.type==='potion').qty,5);
+  assert.deepEqual(released.belt,belt);
+  assert.deepEqual(released.game_state.inventory[0],material);
+  console.log('PASS #466 explicit abandon unlocks transfer without refund');
+  console.log('PASS #466 PG17 equip, debit, return, rollback, replay, active attempt, two writers: 5 + 2 used = 7 potions');
 } finally { await first.end(); await second.end(); }
