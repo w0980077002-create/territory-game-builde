@@ -30,7 +30,7 @@ assert.match(fight,/waveIndex \+ 1 < trialWaves\.length/,'Intermediate enemy mus
 assert.match(fight,/\} else finish\(true\);/,'Last guardian must be the win');
 assert.match(rewards,/const canReserveChest = !!trialChestTier\(floor\) && !\(state\.trialChestClaims \?\? \[\]\)\.includes\(floor\)/);
 assert.match(rewards,/trialLevel: next\.trialLevel \+ 1/);
-assert.match(fight,/stagePveVictoryJournal\(userId, nextState\)/);
+assert.match(fight,/stagePveVictoryJournal\(userId, nextState, s\.player\)/);
 assert.match(battle,/pveVictorySaveBlocked\(userId\) \|\| saveBlocked\.has\(userId\) \|\| pendingPveVictoryJournal\(userId\)/);
 assert.match(recovery,/recoverPveVictoryOnBoot/);
 
