@@ -94,3 +94,9 @@ jobs:
         run: node scripts/check-stage8-preservation-v3.mjs --pg17 --live-triggers
         env:
           STAGE8_TEST_DATABASE_URL: postgresql://postgres:isolated-only@127.0.0.1:5432/territory_stage8_ci
+      - name: Check synthetic belt transfers with pinned registry and attempt fixtures
+        run: |
+          git fetch --no-tags --depth=1 origin a24b688223131d23ca522f79fbe463b703b5a266 e875348472ec3422ce7a1fbb7a6f4fc3bbb53d6f
+          node scripts/check-stage8-belt-transfer.mjs
+        env:
+          STAGE8_TEST_DATABASE_URL: postgresql://postgres:isolated-only@127.0.0.1:5432/territory_stage8_ci
