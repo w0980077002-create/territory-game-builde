@@ -82,7 +82,7 @@ export function HeroShowcase({ state, stats, onEquipment, onAdventure, onForge, 
   // Only suggest gear that is already in the player's saved inventory and
   // would fill an empty real slot. This is navigation, not proof of ownership
   // for server combat or an automatic equip/grant.
-  const readyGear = findHeroGearOpportunity(state.inventory, player.equipped);
+  const readyGear = findHeroGearOpportunity(state.inventory, player.equipped, player.level);
   const readyQuest = state.quests.some(quest => !quest.claimed && quest.current >= quest.target);
   const forgeCandidate = Object.values(player.equipped).find((item): item is Equipment => !!item && item.level < player.level);
   const activeCompanion = selectedFollower(state);
