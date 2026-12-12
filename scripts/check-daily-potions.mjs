@@ -7,6 +7,7 @@ const req = createRequire(import.meta.url);
 const ts = req('typescript');
 const source = fs.readFileSync('src/game/progression.ts', 'utf8');
 const ui = fs.readFileSync('src/components/home/HomeSheets.tsx', 'utf8');
+const lootStrip = fs.readFileSync('src/components/ui/RewardLootStrip.tsx', 'utf8');
 const shop = fs.readFileSync('src/game/engine.ts', 'utf8');
 const result = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
@@ -75,6 +76,8 @@ const stacked = claimDaily({ ...state, inventory: [
 assert.equal(stacked.inventory.length, 1, 'existing potions should stack');
 assert.equal(stacked.inventory[0].id, 'existing', 'preserve existing stack ID');
 assert.equal(stacked.inventory[0].qty, 8, 'three existing plus five earned');
-assert.match(ui, /reward\.largeHealthPotions/, 'daily UI renders the new reward');
-assert.match(ui, /<ItemArt item=\{LARGE_HEALTH_POTION\}/, 'daily UI shows potion art');
+// The daily sheet renders today's prize through the shared loot strip.
+assert.match(ui, /<RewardLootStrip reward=\{todayReward\}/, 'daily UI renders today\'s reward');
+assert.match(lootStrip, /key: 'largeHealthPotions', image: 'potion-hp-large-viking\.webp'/, 'daily UI shows potion art');
+assert.ok(fs.existsSync('public/potion-hp-large-viking.webp'), 'potion art asset is published');
 console.log('Daily reward regression PASS: five 150-HP potions on day 7, no red gems, one claim/day, stacked in inventory.');
