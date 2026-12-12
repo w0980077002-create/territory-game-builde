@@ -28,6 +28,11 @@ const potion={id:'shared',type:'potion',name:'Health',rarity:'rare',effect:{stat
 const material={id:'shared',type:'material',qty:9};
 const elixir={...potion,type:'elixir',name:'Power',effect:{stat:'attack',value:5},qty:4};
 const bag=[potion,{...potion,qty:5},elixir];
+// Optional long runs use separate fresh databases for each bag size.
+const history=process.argv.includes('--history');
+if (history && process.argv.includes('--wide')) {
+  for (let i=0;i<30;i++) bag.push({...elixir,id:uuid(),effect:{stat:'attack',value:i+50}});
+}
 const belt=[{...potion,id:'belt_0',qty:1},{...elixir,id:'belt_1',qty:1},null,null,null,null,null];
 const state={belt,inventory:[material,...bag],vip:10,player:{level:1,gold:100000,gems:17,equipped:{},
   stats:{attack:10,defense:5,maxHp:100,critChance:0}},forgeMaterials:10000,battleStones:10};
@@ -56,7 +61,41 @@ async function fault(sql,args,expected,detail) {
     if (detail) assert.deepEqual(result,{verdict:expected,...detail});
   } finally { await first.query('ROLLBACK'); }
 }
-try {
+async function measureHistory() {
+  let snapshot=await read();
+  const sum=({bag,belt})=>bag.concat(belt).reduce((s,i)=>s+(i?.qty||0),0);
+  const initial=sum(snapshot);
+  for (let i=0;i<1024;i++) {
+    const move={revision:i,operation:uuid(),action:i%2?'equip':'return',
+      index:i%2?snapshot.bag.findIndex(x=>x.type==='potion'):0};
+    const result=await transfer(i%2?second:first,owner,move);
+    snapshot=await read();
+    assert.equal(snapshot.revision,i+1);
+    assert.equal(sum(snapshot),initial);
+    if (![64,256,1024].includes(i+1)) continue;
+    assert.deepEqual(await transfer(first,owner,move),result);
+    const metrics=await one(first,`SELECT count(*)::int AS moves,
+      pg_total_relation_size('stock_lab.movements')::int movement_bytes,
+      pg_total_relation_size('stock_lab.receipts')::int receipt_bytes FROM stock_lab.movements`);
+    assert.equal(metrics.moves,i+1);
+    // Warm up once. Timing is diagnostic only, never a CI threshold.
+    assert.equal(await check(snapshot.game_state),'matched');
+    const times=[];
+    for (let k=0;k<5;k++) {
+      const start=performance.now();
+      assert.equal(await check(snapshot.game_state),'matched');
+      times.push(performance.now()-start);
+    }
+    console.log({bag:snapshot.bag.length,...metrics,median_ms:times.sort((a,b)=>a-b)[2].toFixed(1)});
+  }
+  const target=await one(first,'SELECT operation FROM stock_lab.movements WHERE revision=512');
+  await fault("UPDATE stock_lab.movements SET new_bag='[]' WHERE revision=512",[],'unproven_movement',
+    {verified_revision:'511',failed_operation:target.operation});
+  assert.equal(await check(snapshot.game_state),'matched');
+  console.log('PASS #466 long history, replay, corruption at 512 and rollback');
+}
+
+async function scenario() {
   assert.match((await one(first,'SHOW server_version')).server_version,/^17\./);
   assert.equal((await one(first,`SELECT count(*)::int n FROM pg_trigger
     WHERE tgrelid='public.players'::regclass AND NOT tgisinternal AND tgenabled='O'`)).n,11);
@@ -81,6 +120,7 @@ try {
     VALUES($1,$2,'synthetic',now()+interval '1 hour',$3,$4)`,[evidence,owner,JSON.stringify(belt),JSON.stringify(bag)]);
   assert.equal(await check(state),'matched');
   assert.equal(await check(state,other),'unregistered');
+  if (history) return measureHistory();
   for (const role of ['anon','authenticated','service_role']) {
     await second.query('SET ROLE '+role);
     await assert.rejects(check(state,owner,second),/permission denied/);
@@ -197,8 +237,11 @@ try {
   assert.deepEqual(await read(),equipped);
   await fault(`UPDATE stock_lab.movements SET new_bag=jsonb_set(new_bag,'{0,qty}','999')
     WHERE revision=4`,[],'unproven_movement',{verified_revision:'3',failed_operation:back.operation});
+  await fault("UPDATE stock_lab.receipts SET result=result-'proof' WHERE operation=$1",
+    [back.operation],'unproven_movement');
   await fault('DELETE FROM stock_lab.movements WHERE revision=5',[],'unproven_movement');
   assert.equal((await one(first,'SELECT count(*)::int n FROM stock_lab.movements')).n,3);
   console.log('PASS #466 VIP, return, equip, replay, missing proof, altered lots');
   console.log('PASS #125/#466 read-only: opening, debit, award, concurrent commit, stale snapshot, gaps, revoked evidence, equal-total lot swaps');
-} finally { await first.end(); await second.end(); }
+}
+try { await scenario(); } finally { await first.end(); await second.end(); }

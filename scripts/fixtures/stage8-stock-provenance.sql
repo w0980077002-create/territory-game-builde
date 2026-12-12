@@ -166,9 +166,10 @@ BEGIN
             AND s.receipt=jsonb_build_object('settlement',s.settlement_id,'fight',s.fight,
               'revision',(step+1)::text,'changed',true,'proof',op.result->>'proof'))
         THEN verdict:='unproven_movement'; RETURN; END IF;
+      -- The digest was checked above. Require that same text in the exact receipt.
       ELSIF op.request->'revision' IS DISTINCT FROM to_jsonb(step)
         OR op.result IS DISTINCT FROM jsonb_build_object('operation',op.operation,'revision',step+1,
-          'action',op.request->'action','index',op.request->'index','proof',stock_lab.move_digest(movement))
+          'action',op.request->'action','index',op.request->'index','proof',op.result->>'proof')
       THEN verdict:='unproven_movement'; RETURN; END IF;
       expected_belt:=movement.new_belt;
       expected_bag:=movement.new_bag;
