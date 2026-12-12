@@ -10,10 +10,12 @@ assert(['postgres:','postgresql:'].includes(url.protocol) && url.hostname==='127
   && url.pathname==='/territory_stage8_ci' && !url.search && !url.hash);
 const fixture=file=>readFileSync('scripts/fixtures/'+file,'utf8');
 const bundle=await build({stdin:{contents:`
+  export { transfer } from './belt-transfer.mjs';
+  export { refill } from './vip-refill.mjs';
   export { attempts } from './belt-attempt.mjs';
 `,resolveDir:process.cwd()+'/scripts/fixtures'},
   bundle:true,platform:'node',format:'esm',write:false});
-const {attempts}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const {attempts,transfer,refill}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const connect=async()=>{
   const db=new Client({connectionString:url.href});
   await db.connect();
@@ -45,12 +47,13 @@ const check=async(candidate,uid=owner,db=first)=>{
   } finally { await db.query('ROLLBACK'); }
 };
 // Corrupt only a synthetic proof in a rollback-only test transaction.
-async function fault(sql,args,expected) {
+async function fault(sql,args,expected,detail) {
   await first.query('BEGIN');
   try {
     await first.query(sql,args);
-    const {status}=await one(first,'SELECT stock_lab.reconcile($1,$2) AS status',[owner,(await read()).game_state]);
-    assert.equal(status,expected);
+    const result=await one(first,'SELECT * FROM stock_lab.reconcile_detail($1,$2)',[owner,(await read()).game_state]);
+    assert.equal(result.verdict,expected);
+    if (detail) assert.deepEqual(result,{verdict:expected,...detail});
   } finally { await first.query('ROLLBACK'); }
 }
 try {
@@ -66,6 +69,8 @@ try {
   await first.query('ROLLBACK');
   await first.query("SET territory.provenance_lab='synthetic'");
   await first.query(sql);
+  await second.query("SET territory.provenance_lab='synthetic'; SET territory.vip_lab='synthetic'; SET territory.transfer_lab='synthetic'");
+  await first.query("SET territory.transfer_lab='synthetic'");
   await first.query('INSERT INTO public.players(id,level,game_state) VALUES($1,1,$3),($2,1,$3)',[owner,other,state]);
   assert.equal(await check(state),'unregistered');
   // Fixture records stand in for reviewed sources, never copied from players.
@@ -80,11 +85,13 @@ try {
     await second.query('SET ROLE '+role);
     await assert.rejects(check(state,owner,second),/permission denied/);
     await assert.rejects(second.query('SELECT * FROM stock_lab.openings'),/permission denied/);
+    await assert.rejects(second.query('SELECT * FROM stock_lab.movements'),/permission denied/);
+    await assert.rejects(second.query('SELECT * FROM stock_lab.reconcile_detail($1,$2)',[owner,state]),/permission denied/);
     await second.query('RESET ROLE');
   }
   await fault('UPDATE stock_lab.openings SET owner=$1',[other],'missing_evidence');
-  await fault('UPDATE stock_lab.openings SET revoked_at=now()',[],'missing_evidence');
-  await fault("UPDATE stock_lab.openings SET valid_until=now()-interval '1 hour'",[],'missing_evidence');
+  await fault('UPDATE stock_lab.openings SET revoked_at=now()',[],'revoked_evidence');
+  await fault("UPDATE stock_lab.openings SET valid_until=now()-interval '1 hour'",[],'expired_evidence');
   await fault("UPDATE stock_lab.openings SET belt=jsonb_set(belt,'{0,qty}','6')",[],'invalid_opening');
   const fight=(await battles.start(uuid(),'trial_8')).id;
   const debit=uuid();
@@ -95,7 +102,7 @@ try {
   const grant=uuid();
   const lot={...potion,id:'earned',qty:3};
   await first.query(`INSERT INTO attempt_lab.awards(id,fight,player,vip_tier,lot)
-    VALUES($1,$2,$3,2,$4)`,[grant,fight,owner,lot]);
+    VALUES($1,$2,$3,3,$4)`,[grant,fight,owner,lot]);
   const pay=()=>one(second,'SELECT attempt_lab.pay_award($1,$2) AS receipt',[owner,grant]);
   // Another connection must see the last committed snapshot while issuance is pending.
   await second.query('BEGIN');
@@ -127,7 +134,7 @@ try {
   await fault("UPDATE stock_lab.receipts SET result=jsonb_set(result,'{remaining}','4') WHERE operation=$1",
     [debit],'unproven_debit');
   await fault("UPDATE stock_lab.receipts SET request=jsonb_set(request,'{lot,qty}','4') WHERE operation=$1",
-    [grant],'unproven_award');
+    [grant],'unproven_award',{verified_revision:'1',failed_operation:grant});
   await fault("UPDATE stock_lab.receipts SET result=jsonb_set(result,'{revision}','1') WHERE operation=$1",
     [grant],'broken_chain');
   await fault('DELETE FROM stock_lab.receipts WHERE operation=$1',[grant],'broken_chain');
@@ -144,13 +151,54 @@ try {
   } finally { await first.query('ROLLBACK'); }
   await fault('DELETE FROM attempt_lab.uses WHERE operation=$1',[debit],'unproven_debit');
   await fault("UPDATE attempt_lab.awards SET lot=jsonb_set(lot,'{qty}','9') WHERE id=$1",
-    [grant],'unproven_award');
+    [grant],'unproven_award',{verified_revision:'1',failed_operation:grant});
   await fault(`UPDATE attempt_lab.settled SET receipt='{"changed":true}' WHERE award_id=$1`,
-    [grant],'unsupported_movement');
+    [grant],'unproven_movement');
   await fault("UPDATE stock_lab.stock SET bag='[]'",[],'registry_conflict');
   await fault(`UPDATE stock_lab.receipts SET request='{"action":"return"}' WHERE operation=$1`,
-    [debit],'unsupported_movement');
+    [debit],'unproven_movement');
   assert.deepEqual(await read(),paid);
   assert.equal(await check(paid.game_state),'matched');
+  const vip=await refill(first,owner,fight);
+  assert.equal(vip.changed,true);
+  assert.match(vip.proof,/^[a-f0-9]{64}$/);
+  const filled=await read();
+  assert.equal(filled.revision,3);
+  assert.equal(await check(filled.game_state),'matched');
+  assert.equal(await check(paid.game_state),'snapshot_conflict');
+  assert.deepEqual(await refill(second,owner,fight),vip);
+  await fault(`UPDATE attempt_lab.settled SET receipt=receipt-'proof' WHERE fight=$1`,
+    [fight],'unproven_movement');
+  await fault(`UPDATE stock_lab.movements SET old_bag='[]' WHERE revision=3`,[],'unproven_movement');
+  const back={action:'return',index:0,revision:3,operation:uuid()};
+  // Receipt insertion is the last write. Its failure must also remove the
+  // captured movement and restore the original belt, bag and revision.
+  await first.query(`CREATE FUNCTION stock_lab.reject_test_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'test_receipt_failure'; END $$;
+    CREATE TRIGGER reject_test_receipt BEFORE INSERT ON stock_lab.receipts FOR EACH ROW
+    WHEN (current_setting('territory.proof_fault',true)='on') EXECUTE FUNCTION stock_lab.reject_test_receipt();
+    SET territory.proof_fault='on'`);
+  await assert.rejects(transfer(first,owner,back),/test_receipt_failure/);
+  await first.query("SET territory.proof_fault='off'");
+  assert.deepEqual(await read(),filled);
+  assert.equal((await one(first,'SELECT count(*)::int n FROM stock_lab.movements')).n,1);
+  const result=await transfer(first,owner,back);
+  const returned=await read();
+  assert.equal(await check(returned.game_state),'matched');
+  assert.equal(returned.belt[0],null);
+  const equip={action:'equip',index:returned.bag.findIndex(i=>i.type==='potion'),revision:4,operation:uuid()};
+  await transfer(second,owner,equip);
+  const equipped=await read();
+  assert.equal(equipped.revision,5);
+  assert.equal(await check(equipped.game_state),'matched');
+  assert.deepEqual(await one(first,'SELECT * FROM stock_lab.reconcile_detail($1,$2)',[owner,equipped.game_state]),
+    {verdict:'matched',verified_revision:'5',failed_operation:null});
+  assert.deepEqual(await transfer(second,owner,back),result);
+  assert.deepEqual(await read(),equipped);
+  await fault(`UPDATE stock_lab.movements SET new_bag=jsonb_set(new_bag,'{0,qty}','999')
+    WHERE revision=4`,[],'unproven_movement',{verified_revision:'3',failed_operation:back.operation});
+  await fault('DELETE FROM stock_lab.movements WHERE revision=5',[],'unproven_movement');
+  assert.equal((await one(first,'SELECT count(*)::int n FROM stock_lab.movements')).n,3);
+  console.log('PASS #466 VIP, return, equip, replay, missing proof, altered lots');
   console.log('PASS #125/#466 read-only: opening, debit, award, concurrent commit, stale snapshot, gaps, revoked evidence, equal-total lot swaps');
 } finally { await first.end(); await second.end(); }

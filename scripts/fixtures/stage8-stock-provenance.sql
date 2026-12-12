@@ -21,11 +21,52 @@ CREATE TABLE stock_lab.openings (
 ALTER TABLE stock_lab.openings ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON stock_lab.openings FROM PUBLIC,anon,authenticated,service_role;
 
+-- Private companion to the original receipts. Keep both exact projections
+-- (including repeated ids) on this disposable lab only. The public-facing
+-- receipt contains just a digest, never another copy of the inventory.
+CREATE TABLE stock_lab.movements (
+  owner uuid REFERENCES stock_lab.stock(owner),
+  revision bigint,
+  operation uuid NOT NULL,
+  request jsonb NOT NULL,
+  old_bag jsonb NOT NULL, old_belt jsonb NOT NULL,
+  new_bag jsonb NOT NULL, new_belt jsonb NOT NULL,
+  PRIMARY KEY(owner,revision), UNIQUE(owner,operation)
+);
+ALTER TABLE stock_lab.movements ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON stock_lab.movements FROM PUBLIC,anon,authenticated,service_role;
+
+CREATE FUNCTION stock_lab.move_digest(m stock_lab.movements)
+RETURNS text LANGUAGE sql STABLE SET search_path='' AS $$
+  SELECT encode(sha256(convert_to(to_jsonb(m)::text,'UTF8')),'hex')
+$$;
+
+-- Replace only the registry update in the two trusted coordinators. Capture
+-- OLD under the player/stock locks, then write proof before the caller writes
+-- the player mirror and receipt. Any later failure rolls back all three.
+CREATE FUNCTION stock_lab.move(uid uuid, op uuid, expected bigint, req jsonb, belt_after jsonb, inventory_after jsonb)
+RETURNS TABLE(revision bigint, proof text) LANGUAGE plpgsql SET search_path='' AS $$
+DECLARE
+  s stock_lab.stock%ROWTYPE;
+  m stock_lab.movements%ROWTYPE;
+BEGIN
+  SELECT * INTO STRICT s FROM stock_lab.stock WHERE owner=uid FOR UPDATE;
+  IF s.revision IS DISTINCT FROM expected OR current_setting('territory.provenance_lab',true) IS DISTINCT FROM 'synthetic'
+    THEN RAISE EXCEPTION 'movement_revision'; END IF;
+  INSERT INTO stock_lab.movements VALUES(uid,expected+1,op,req,s.bag,s.belt,
+    stock_lab.project(inventory_after,false),stock_lab.project(belt_after,true)) RETURNING * INTO m;
+  UPDATE stock_lab.stock SET revision=m.revision,bag=m.new_bag,belt=m.new_belt WHERE owner=uid;
+  RETURN QUERY SELECT m.revision,stock_lab.move_digest(m);
+END $$;
+REVOKE ALL ON FUNCTION stock_lab.move_digest(stock_lab.movements),
+  stock_lab.move(uuid,uuid,bigint,jsonb,jsonb,jsonb) FROM PUBLIC,anon,authenticated,service_role;
+
 -- Equal sums are insufficient. Retain every bag row (including repeated ids),
 -- the exact effect and belt position. Only obsolete expiry and bag order
 -- are ignored, using the same projection as the stock guard.
-CREATE FUNCTION stock_lab.reconcile(uid uuid, candidate jsonb)
-RETURNS text LANGUAGE plpgsql STABLE SET search_path='' AS $$
+CREATE FUNCTION stock_lab.reconcile_detail(uid uuid, candidate jsonb,
+  OUT verdict text, OUT verified_revision bigint, OUT failed_operation uuid)
+LANGUAGE plpgsql STABLE SET search_path='' AS $$
 DECLARE
   current_stock stock_lab.stock%ROWTYPE;
   opening stock_lab.openings%ROWTYPE;
@@ -38,13 +79,15 @@ DECLARE
   left_qty integer;
   award_lot jsonb;
   saved jsonb;
+  movement stock_lab.movements%ROWTYPE;
 BEGIN
   SELECT * INTO current_stock FROM stock_lab.stock WHERE owner=uid;
-  IF NOT FOUND THEN RETURN 'unregistered'; END IF;
-  SELECT * INTO opening FROM stock_lab.openings WHERE owner=uid AND evidence=current_stock.evidence
-    AND revoked_at IS NULL AND valid_until>statement_timestamp();
-  IF NOT FOUND THEN RETURN 'missing_evidence'; END IF;
+  IF NOT FOUND THEN verdict:='unregistered'; RETURN; END IF;
+  SELECT * INTO opening FROM stock_lab.openings WHERE owner=uid AND evidence=current_stock.evidence;
+  IF NOT FOUND THEN verdict:='missing_evidence'; RETURN; END IF;
 
+  IF opening.revoked_at IS NOT NULL THEN verdict:='revoked_evidence'; RETURN; END IF;
+  IF opening.valid_until<=statement_timestamp() THEN verdict:='expired_evidence'; RETURN; END IF;
   expected_belt:=stock_lab.project(opening.belt,true);
   expected_bag:=stock_lab.project(opening.bag,false);
   IF jsonb_array_length(expected_bag)<>jsonb_array_length(opening.bag)
@@ -54,35 +97,48 @@ BEGIN
         AND jsonb_typeof(lot->'qty')='number' AND lot->>'qty' ~ '^[1-9][0-9]*$') IS NOT TRUE)
     OR EXISTS (SELECT FROM jsonb_array_elements(expected_belt) t(lot)
       WHERE lot<>'null'::jsonb AND (lot->>'qty') !~ '^[1-5]$')
-  THEN RETURN 'invalid_opening'; END IF;
+  THEN verdict:='invalid_opening'; RETURN; END IF;
 
-  -- Transfer and VIP receipts do not yet identify the exact source rows
-  -- of every move. Never infer provenance from their resulting quantities.
-  IF EXISTS (SELECT FROM attempt_lab.settled s JOIN attempt_lab.fights f ON f.id=s.fight
-    WHERE f.player=uid AND s.receipt->'changed'='true'::jsonb)
-  THEN RETURN 'unsupported_movement'; END IF;
-
+  verified_revision:=0;
   -- Detect duplicate revisions before ordering. Otherwise the random
   -- operation UUID would determine which conflicting proof failed first.
   IF EXISTS (SELECT FROM stock_lab.receipts WHERE owner=uid
     GROUP BY result->'revision' HAVING count(*)>1)
-  THEN RETURN 'broken_chain'; END IF;
-  FOR op IN SELECT * FROM stock_lab.receipts WHERE owner=uid ORDER BY result->'revision',operation LOOP
+  THEN verdict:='broken_chain'; RETURN; END IF;
+  -- Include VIP receipts only for actual moves. They use the settlement id
+  -- (also the grant id on paid wins), distinguished by action and revision.
+  IF EXISTS (SELECT FROM attempt_lab.settled s JOIN attempt_lab.fights f ON f.id=s.fight
+    WHERE f.player=uid AND s.receipt->'changed'='true'::jsonb
+      AND (s.receipt->>'revision' ~ '^[1-9][0-9]{0,18}$') IS NOT TRUE)
+  THEN verdict:='unproven_movement'; RETURN; END IF;
+  FOR op IN
+    WITH events AS (
+      SELECT * FROM stock_lab.receipts WHERE owner=uid
+      UNION ALL
+      SELECT f.player,s.settlement_id,jsonb_build_object('action','vip','fight',f.id),
+        jsonb_build_object('revision',(s.receipt->>'revision')::numeric,
+          'operation',s.settlement_id,'proof',s.receipt->>'proof')
+        FROM attempt_lab.settled s JOIN attempt_lab.fights f ON f.id=s.fight
+        WHERE f.player=uid AND s.receipt->'changed'='true'::jsonb
+    )
+    SELECT * FROM events ORDER BY result->'revision',operation
+  LOOP
+    failed_operation:=op.operation;
     IF op.result->'revision' IS DISTINCT FROM to_jsonb(step+1)
       OR op.result->'operation' IS DISTINCT FROM to_jsonb(op.operation)
-    THEN RETURN 'broken_chain'; END IF;
+    THEN verdict:='broken_chain'; RETURN; END IF;
 
     IF jsonb_typeof(op.request)='array' THEN
       SELECT u.slot INTO slot_index FROM attempt_lab.uses u JOIN attempt_lab.fights f ON f.id=u.fight
         WHERE u.player=uid AND f.player=uid AND u.operation=op.operation AND u.revision=step
           AND op.request=jsonb_build_array(step,u.slot,u.item);
-      IF NOT FOUND THEN RETURN 'unproven_debit'; END IF;
+      IF NOT FOUND THEN verdict:='unproven_debit'; RETURN; END IF;
       item:=expected_belt->slot_index;
       IF (item->>'type' IN ('potion','elixir') AND item->'id'=op.request->2
-         AND NOT (item ? 'arenaEffect')) IS NOT TRUE THEN RETURN 'unproven_debit'; END IF;
+         AND NOT (item ? 'arenaEffect')) IS NOT TRUE THEN verdict:='unproven_debit'; RETURN; END IF;
       left_qty:=(item->>'qty')::int-1;
       IF op.result<>jsonb_build_object('operation',op.operation,'revision',step+1,
-          'remaining',left_qty,'item',item->>'id') THEN RETURN 'unproven_debit'; END IF;
+          'remaining',left_qty,'item',item->>'id') THEN verdict:='unproven_debit'; RETURN; END IF;
       expected_belt:=jsonb_set(expected_belt,ARRAY[slot_index::text],CASE WHEN left_qty=0 THEN 'null'::jsonb
         ELSE jsonb_set(item,'{qty}',to_jsonb(left_qty)) END);
     ELSIF op.request->>'action'='award' THEN
@@ -93,15 +149,44 @@ BEGIN
           AND f.closing_revision=step AND s.outcome='paid_win' AND s.vip_tier=a.vip_tier
           AND op.request=jsonb_build_object('action','award','fight',f.id,'from',step,'lot',a.lot)
           AND op.result=jsonb_build_object('operation',a.id,'revision',step+1);
-      IF NOT FOUND THEN RETURN 'unproven_award'; END IF;
+      IF NOT FOUND THEN verdict:='unproven_award'; RETURN; END IF;
       expected_bag:=stock_lab.project(expected_bag||jsonb_build_array(award_lot),false);
+    ELSIF op.request->>'action' IN ('equip','return','vip') THEN
+      SELECT * INTO movement FROM stock_lab.movements m WHERE m.owner=uid AND m.revision=step+1
+        AND m.operation=op.operation AND m.request=op.request;
+      IF NOT FOUND OR movement.old_belt<>expected_belt OR movement.old_bag<>expected_bag
+        OR stock_lab.move_digest(movement) IS DISTINCT FROM op.result->>'proof'
+      THEN verdict:='unproven_movement'; RETURN; END IF;
+      IF op.request->>'action'='vip' THEN
+        IF NOT EXISTS (
+          SELECT FROM attempt_lab.settled s JOIN attempt_lab.fights f ON f.id=s.fight
+          WHERE f.player=uid AND f.finished AND NOT f.abandoned AND s.vip_tier>=3
+            AND s.settlement_id=op.operation AND s.fight::text=op.request->>'fight'
+            AND f.closing_revision+CASE WHEN s.award_id IS NULL THEN 0 ELSE 1 END=step
+            AND s.receipt=jsonb_build_object('settlement',s.settlement_id,'fight',s.fight,
+              'revision',(step+1)::text,'changed',true,'proof',op.result->>'proof'))
+        THEN verdict:='unproven_movement'; RETURN; END IF;
+      ELSIF op.request->'revision' IS DISTINCT FROM to_jsonb(step)
+        OR op.result IS DISTINCT FROM jsonb_build_object('operation',op.operation,'revision',step+1,
+          'action',op.request->'action','index',op.request->'index','proof',stock_lab.move_digest(movement))
+      THEN verdict:='unproven_movement'; RETURN; END IF;
+      expected_belt:=movement.new_belt;
+      expected_bag:=movement.new_bag;
     ELSE
-      RETURN 'unsupported_movement';
+      verdict:='unsupported_movement'; RETURN;
     END IF;
     step:=step+1;
+    verified_revision:=step;
+    failed_operation:=NULL;
   END LOOP;
   -- Reverse links also matter if both the mirror and the registry have
   -- regressed to an older revision while an independent proof survives.
+  IF EXISTS (SELECT FROM stock_lab.movements m WHERE m.owner=uid AND
+    (m.revision>step OR (m.request->>'action'='vip' AND NOT EXISTS (
+      SELECT FROM attempt_lab.settled s WHERE s.settlement_id=m.operation AND s.receipt->'changed'='true'::jsonb))
+    OR (m.request->>'action'<>'vip' AND NOT EXISTS (
+      SELECT FROM stock_lab.receipts r WHERE r.owner=uid AND r.operation=m.operation AND r.request=m.request))))
+  THEN verdict:='broken_chain'; RETURN; END IF;
   IF step<>current_stock.revision OR EXISTS (
     SELECT FROM attempt_lab.uses u WHERE u.player=uid AND NOT EXISTS (
       SELECT FROM stock_lab.receipts r WHERE r.owner=uid AND r.operation=u.operation
@@ -110,23 +195,28 @@ BEGIN
       WHERE f.player=uid AND s.award_id IS NOT NULL AND NOT EXISTS (
         SELECT FROM stock_lab.receipts r WHERE r.owner=uid AND r.operation=s.award_id
           AND r.request->>'action'='award'))
-  THEN RETURN 'broken_chain'; END IF;
+  THEN verdict:='broken_chain'; RETURN; END IF;
   IF expected_belt<>current_stock.belt OR expected_bag<>current_stock.bag
-  THEN RETURN 'registry_conflict'; END IF;
+  THEN verdict:='registry_conflict'; RETURN; END IF;
   SELECT game_state INTO saved FROM public.players WHERE id=uid;
   IF jsonb_typeof(saved->'belt') IS DISTINCT FROM 'array'
     OR jsonb_typeof(saved->'inventory') IS DISTINCT FROM 'array'
-  THEN RETURN 'mirror_conflict'; END IF;
+  THEN verdict:='mirror_conflict'; RETURN; END IF;
   IF stock_lab.project(saved->'belt',true)<>expected_belt
     OR stock_lab.project(saved->'inventory',false)<>expected_bag
-  THEN RETURN 'mirror_conflict'; END IF;
+  THEN verdict:='mirror_conflict'; RETURN; END IF;
   IF jsonb_typeof(candidate->'belt') IS DISTINCT FROM 'array'
     OR jsonb_typeof(candidate->'inventory') IS DISTINCT FROM 'array'
-  THEN RETURN 'invalid_snapshot'; END IF;
+  THEN verdict:='invalid_snapshot'; RETURN; END IF;
   IF stock_lab.project(candidate->'belt',true)<>expected_belt
     OR stock_lab.project(candidate->'inventory',false)<>expected_bag
-  THEN RETURN 'snapshot_conflict'; END IF;
-  RETURN 'matched';
+  THEN verdict:='snapshot_conflict'; RETURN; END IF;
+  verdict:='matched'; RETURN;
 END $$;
-REVOKE ALL ON FUNCTION stock_lab.reconcile(uuid,jsonb) FROM PUBLIC,anon,authenticated,service_role;
+-- Preserve the original status-only API. No evidence payload is exposed.
+CREATE FUNCTION stock_lab.reconcile(uid uuid,candidate jsonb)
+RETURNS text LANGUAGE sql STABLE SET search_path='' AS $$
+  SELECT verdict FROM stock_lab.reconcile_detail(uid,candidate)
+$$;
+REVOKE ALL ON FUNCTION stock_lab.reconcile_detail(uuid,jsonb),stock_lab.reconcile(uuid,jsonb) FROM PUBLIC,anon,authenticated,service_role;
 COMMIT;
