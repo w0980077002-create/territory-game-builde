@@ -2,6 +2,12 @@
 -- A trusted reconciliation must attest belt and inventory together under the
 -- player lock. No grants, refills or inventory transfers during this pilot.
 BEGIN;
+DO $pilot$
+BEGIN
+  IF current_database() NOT IN ('territory_classic_ci','territory_stage8_ci')
+    OR current_setting('territory.classic_pilot',true) IS DISTINCT FROM 'isolated'
+    THEN RAISE EXCEPTION 'combat_classic_isolated_only'; END IF;
+END $pilot$;
 CREATE TABLE territory_private.classic_stock_v1 (
   player_id uuid PRIMARY KEY REFERENCES public.players(id),
   belt jsonb NOT NULL CHECK (jsonb_typeof(belt)='array' AND jsonb_array_length(belt)=7),
@@ -135,6 +141,8 @@ BEGIN
     OR dose<=0 OR dose>1000000 OR jsonb_typeof(stats->stat) IS DISTINCT FROM 'number'
     OR coalesce((stats->>'hp')::numeric,0)<=0 OR coalesce((stats->>'maxHp')::numeric,0)<=0
     THEN RAISE EXCEPTION 'combat_classic_invalid_effect'; END IF;
+  -- applyPotion and C1 use absolute points for HP, attack and defense.
+  -- HP is capped at maxHp. Only critical chance uses a different unit.
   result:=(stats->>stat)::numeric+dose;
   IF stat='hp' THEN
     IF (stats->>'hp')::numeric >= (stats->>'maxHp')::numeric THEN RAISE EXCEPTION 'combat_classic_full_hp'; END IF;

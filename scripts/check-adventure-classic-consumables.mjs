@@ -9,9 +9,10 @@ const compiled = await build({entryPoints:['src/game/combatV1/service.ts'], bund
 const {executeCombatCommand,parseCombatCommand} = await import('data:text/javascript;base64,' +
   Buffer.from(compiled.outputFiles[0].text).toString('base64'));
 
-const target = new URL(process.env.CLASSIC_TEST_DATABASE_URL);
+const clone = process.argv.includes('--live-triggers');
+const target = new URL(clone ? process.env.STAGE8_TEST_DATABASE_URL : process.env.CLASSIC_TEST_DATABASE_URL);
 assert.equal(target.hostname, '127.0.0.1');
-assert.equal(target.pathname, '/territory_classic_ci');
+assert.equal(target.pathname, clone ? '/territory_stage8_ci' : '/territory_classic_ci');
 assert(!target.search && !target.hash);
 const connect = async () => {
   const client = new pg.Client({connectionString: target.href});
@@ -50,6 +51,12 @@ const snapshot = () => one(`SELECT game_state,updated_at::text,state,revision,sp
 let a,b,stranger;
 try {
   assert.match((await one('SHOW server_version')).server_version,/^17\./);
+  if (clone) {
+    const triggers = await one(`SELECT count(*)::int n FROM pg_trigger
+      WHERE tgrelid='public.players'::regclass AND NOT tgisinternal AND tgenabled='O'`);
+    assert.equal(triggers.n,11);
+    await db.query('GRANT SELECT ON public.players TO service_role');
+  } else {
   assert.equal((await one("SELECT count(*)::int n FROM pg_tables WHERE schemaname='public'")).n,0);
   await db.query(`DO $$ BEGIN
     IF NOT EXISTS(SELECT FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon; END IF;
@@ -60,11 +67,19 @@ try {
   CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS $$ SELECT current_setting('request.test_uid')::uuid $$;
   CREATE TABLE public.players(id uuid PRIMARY KEY, banned boolean DEFAULT false,
     level integer DEFAULT 1, arena_wins integer DEFAULT 100, game_state jsonb, updated_at timestamptz DEFAULT now()); GRANT SELECT ON public.players TO service_role;`);
-  for(const name of ['territory_v1_combat_completion','territory_v1_combat_profiles_reconciliation','territory_classic_pve_consumables_v1']){
+  }
+  for(const name of ['territory_v1_combat_completion','territory_v1_combat_profiles_reconciliation']){
     await db.query(readFileSync('supabase/staged/'+name+'.sql','utf8'));
   }
-  await db.query('INSERT INTO public.players(id,game_state) VALUES($1,$3),($2,$3)',
-    [owner,other,{belt,inventory:[{id:'stored',type:'potion',qty:3}],vip:4}]);
+  const pilot = readFileSync('supabase/staged/territory_classic_pve_consumables_v1.sql','utf8');
+  await assert.rejects(db.query(pilot),/combat_classic_isolated_only/);
+  await db.query('ROLLBACK');
+  await db.query("SET territory.classic_pilot='isolated'");
+  await db.query(pilot);
+  await db.query('INSERT INTO public.players(id,game_state,level,arena_wins) VALUES($1,$3,1,100),($2,$3,1,100)',
+    [owner,other,{belt,inventory:[{id:'stored',type:'potion',qty:3}],vip:4,
+      player:{level:1,gold:100000,gems:17,equipped:{},stats:{attack:10,defense:5,maxHp:100,critChance:0}},
+      forgeMaterials:10000,battleStones:10}]);
   await db.query(`INSERT INTO territory_private.combat_profiles_v1(player_id,verified,fighter,approval_reference)
     SELECT id,true,'{}','synthetic' FROM public.players;
     UPDATE territory_private.combat_config_v1 SET enabled=true,settlement_ready=true,approval_reference='fixture';
@@ -87,6 +102,7 @@ try {
   b=await player(owner);
   stranger=await player(other);
   const before=await snapshot();
+  assert.equal(before.game_state.belt[0].qty,5);
   const command={action:'advance',sessionId:session,revision:0,operationId:randomUUID()};
   for (const dose of [{slot:-1,item:'batch'},{slot:0,item:'batch',value:100},{slot:7,item:'batch'},null]) {
     assert.throws(()=>parseCombatCommand({...command,consumable:dose}),/combat_invalid_command/);
