@@ -9,6 +9,7 @@ import autoprefixer from 'autoprefixer';
 
 const offline = `
 const fixtureSaves = new Map();
+export const walletVersions = new Map([['fixture-pve',{gold:0,gems:0}]]);
 export const saveTokens = new Map([['fixture-pve','2026-11-04T06:00:00.000Z']]);
 export const supabase = {
   from(table) {
@@ -85,6 +86,12 @@ function seed(){const game=createInitialGame();game.player.name='Рагнар';g
    game.followers=game.followers.map(f=>f.id===followerId?{...f,unlocked:true}:f);
    game.activeFollowerId=followerId;
    game.player.stats.hp=200;
+ }
+ // Synthetic saved belt for the classic PvE recovery audit only.
+ if(options.has('auditBelt')){
+   const qty=Number(options.get('auditBelt'));
+   if(qty>0) game.belt=[{id:'fixture-elixir',type:'elixir',name:'Test attack elixir',icon:'🧪',
+     rarity:'rare',description:'Offline fixture',qty,effect:{stat:'attack',value:10,duration:'battle'}},null,null,null,null,null,null];
  }
  useGame.set(game);}
 seed();
