@@ -20,7 +20,24 @@ export function attempts(db, owner, stock) {
     }
   }
   const fight = id => one('SELECT * FROM attempt_lab.fights WHERE player=$1 AND id=$2',[owner,id]);
+  // The fight id is the idempotency key for a terminal decision. Never
+  // close "whatever is active" after an offline retry from an older tab.
+  const close = (id,abandoned) => locked(async () => {
+    const session=await fight(id);
+    if (!session) throw Error('attempt_missing');
+    if (session.finished && session.abandoned!==abandoned) throw Error('attempt_already_closed');
+    if (!session.finished) await db.query(
+      'UPDATE attempt_lab.fights SET finished=true, abandoned=$3 WHERE player=$1 AND id=$2',
+      [owner,id,abandoned]);
+    return {id:session.id,abandoned};
+  });
   return {
+    // Recovery after loss of the local id. The caller must explicitly
+    // choose whether to resume this encounter or abandon this exact id.
+    active() {
+      return locked(async () => (await one(
+        'SELECT id,encounter FROM attempt_lab.fights WHERE player=$1 AND NOT finished',[owner])) ?? null);
+    },
     start(id, encounter) {
       return locked(async player => {
         const existing = await one(`SELECT f.* FROM attempt_lab.starts s JOIN attempt_lab.fights f
@@ -38,12 +55,8 @@ export function attempts(db, owner, stock) {
         return session;
       });
     },
-    finish(id) {
-      return locked(async () => {
-        if (!await fight(id)) throw Error('attempt_missing');
-        await db.query('UPDATE attempt_lab.fights SET finished=true WHERE player=$1 AND id=$2',[owner,id]);
-      });
-    },
+    finish(id) { return close(id,false); },
+    abandon(id) { return close(id,true); },
     consume(id, operation, revision, slot, item) {
       return locked(async () => {
         if (!Number.isSafeInteger(revision) || revision<0) throw Error('attempt_revision');

@@ -122,12 +122,35 @@ try {
     assert.notEqual(next.id,id);
     assert.equal(next.opening[1].qty,1);
     await assert.rejects(client.consume(next.id,op,0,0,potion.id),/attempt_operation_reused/);
-    await client.finish(next.id);
+    // A WebView disappears without finish and loses its local attempt id.
+    const lost=uuid();
+    const revision=real?6:5;
+    const receipt=await client.consume(next.id,lost,revision,1,'split');
+    const fresh=attempts(second,owner,stock);
+    await assert.rejects(fresh.start(uuid(),'stage_3'),/attempt_active/);
+    assert.deepEqual(await fresh.active(),{id:next.id,encounter:'stage_2'});
+    const stranger=attempts(first,other,stock);
+    assert.equal(await stranger.active(),null);
+    await assert.rejects(stranger.abandon(next.id),/attempt_missing/);
+    const abandoned=await fresh.abandon(next.id);
+    assert.equal(abandoned.abandoned,true);
+    assert.equal(await fresh.active(),null);
+    assert.deepEqual(await client.consume(next.id,lost,revision,1,'split'),receipt);
+    await assert.rejects(client.consume(next.id,uuid(),revision+1,2,'locked'),/attempt_missing/);
+    await assert.rejects(client.finish(next.id),/attempt_already_closed/);
+    const later=await fresh.start(uuid(),'stage_3');
+    assert.equal(later.opening[1],null,'leaving does not refund the last dose');
+    assert.deepEqual(await client.abandon(next.id),abandoned,'delayed retry only acknowledges old id');
+    assert.equal((await fresh.active()).id,later.id);
+    const terminal=await Promise.allSettled([fresh.finish(later.id),client.abandon(later.id)]);
+    assert.equal(terminal.filter(x=>x.status==='fulfilled').length,1);
+    assert.match(terminal.find(x=>x.status==='rejected').reason.message,/attempt_already_closed/);
+    assert.equal(await fresh.active(),null);
   } finally { await reopened.end(); }
   const remaining=await stock.read(first,owner);
   assert.equal(remaining[0],null);
-  assert.equal(remaining[1].qty,1);
+  assert.equal(remaining[1],null);
   assert.equal(remaining[2].qty,real?3:4);
-  assert.equal((await one(first,'SELECT count(*)::int n FROM attempt_lab.uses WHERE player=$1',[owner])).n,5);
-  console.log('PASS #466 admission: two clients, rollback, replay, restart, fifth allowed, sixth refused, closed fight, stock:',real?'#575':'consumeBelt');
+  assert.equal((await one(first,'SELECT count(*)::int n FROM attempt_lab.uses WHERE player=$1',[owner])).n,6);
+  console.log('PASS #466 admission: two clients, rollback, replay, restart, fifth allowed, sixth refused, closed fight, explicit abandon, stock:',real?'#575':'consumeBelt');
 } finally { await first.end(); await second.end(); }

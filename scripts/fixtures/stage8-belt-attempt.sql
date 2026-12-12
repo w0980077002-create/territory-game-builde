@@ -16,7 +16,8 @@ CREATE TABLE attempt_lab.fights(
   encounter text NOT NULL CHECK (btrim(encounter)<>''),
   opening jsonb NOT NULL CHECK (jsonb_typeof(opening)='array' AND jsonb_array_length(opening)=7),
   wins integer NOT NULL CHECK(wins>=0),
-  finished boolean NOT NULL DEFAULT false
+  finished boolean NOT NULL DEFAULT false,
+  abandoned boolean NOT NULL DEFAULT false CHECK (NOT abandoned OR finished)
 );
 CREATE UNIQUE INDEX one_active_attempt ON attempt_lab.fights(player) WHERE NOT finished;
 -- Remember every successful start key, including a second device that
