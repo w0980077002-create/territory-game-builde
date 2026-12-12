@@ -7,6 +7,7 @@ assertions when the classic modes use an authoritative session.
 from dataclasses import dataclass
 from pathlib import Path
 import mimetypes
+import os
 import shutil
 from urllib.parse import urlparse
 
@@ -59,7 +60,8 @@ def drink(page):
 
 
 with sync_playwright() as playwright:
-    browser = playwright.chromium.launch(executable_path=shutil.which("chromium"), args=["--no-sandbox"])
+    executable = os.environ.get("CHROMIUM_EXECUTABLE") or shutil.which("chromium") or shutil.which("google-chrome")
+    browser = playwright.chromium.launch(executable_path=executable, args=["--no-sandbox"])
     for scene in ("pve", "trial"):
         first = browser.new_page(viewport={"width": 360, "height": 740})
         second = browser.new_page(viewport={"width": 390, "height": 740})
