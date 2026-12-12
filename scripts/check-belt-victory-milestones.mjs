@@ -37,7 +37,7 @@ assert.equal(isSlotOpen(6, { arenaWins: 4999 }), false);
 assert.equal(isSlotOpen(6, { arenaWins: 5000 }), true);
 assert.equal(src.includes('c.activeDays >= '), false, 'No active-day gate remains');
 assert.equal(src.includes('c.level >= '), false, 'No level gate remains');
-assert.match(src, /const candidates = state\.inventory\.filter/, 'Cross-lot grouping comes from current inventory');
+assert.match(src, /for \(const item of state\.inventory\) \{[\s\S]*?sameBeltKind\(item, requested\)/, 'Cross-lot grouping comes from current inventory');
 
 const elixir = (id, name, qty = 1, amount = 50) => ({
   id, name, qty, type: 'potion', rarity: 'common',
@@ -176,5 +176,31 @@ assert.match(beltCells, /<Modal[\s\S]*onClose=\{\(\) => setLockedSlot\(null\)\}/
   'unlock dialog is dismissible');
 assert.match(beltCells, /open \? onTap\(i, true\) : setLockedSlot\(i\)/,
   'open slots keep their original action and locked slots cannot mutate equipment');
+
+
+// Historical saves can have more than one row with the same id. Address
+// quantities by row, even when a non-consumable happens to share the id.
+const overlap = {id:'repeat',type:'material',qty:9};
+const collision = {...withLots,inventory:[{...oldLot,id:'repeat',qty:3},
+  {...chosenLot,id:'repeat',qty:4},overlap]};
+const original = structuredClone(collision);
+const placed = putInBelt(collision,'repeat',ctx);
+assert.deepEqual(Array.from(placed.inventory,i=>i.qty),[2,9],'only five doses leave two lots');
+assert.equal(placed.belt[0].qty,5);
+assert.deepEqual(collision,original);
+const back = takeFromBelt({...collision,belt:placed.belt},0);
+assert.deepEqual(Array.from(back.inventory,i=>i.qty),[8,4,9],'return credits only one compatible row');
+assert.equal(back.belt[0],null);
+assert.deepEqual(collision,original);
+assert.equal(putInBelt({...collision,inventory:[collision.inventory[0],
+  {...collision.inventory[1],name:'Another kind'}]},'repeat',ctx),null,'ambiguous selection must not move another kind');
+
+const distinct={...collision.inventory[1],name:'Another kind'};
+const mixed={...collision,inventory:[collision.inventory[0],distinct]};
+const chosen=putInBelt(mixed,'repeat',ctx,{...distinct,qty:999});
+assert.equal(chosen.belt[0].name,'Another kind');
+assert.equal(chosen.belt[0].qty,4,'only actual stock is used');
+assert.deepEqual(Array.from(chosen.inventory),[collision.inventory[0]]);
+assert.equal(putInBelt(collision,'repeat',ctx,distinct),null,'stale selection cannot move a replacement');
 
 console.log('Belt wins ONLY: thresholds, exact boundaries, no days/levels, migration without loss, cloud save, locked-slot hints: PASS');

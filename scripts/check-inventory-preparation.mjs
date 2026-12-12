@@ -19,7 +19,7 @@ assert.match(inventory,/onArena && <button type="button" onClick=\{onArena\}/,'O
 assert.match(inventory,/onBattle && <button type="button" onClick=\{onBattle\}/,'Open real Campaign');
 assert.match(app,/onArena=\{\(\) => setScreen\('arena'\)\}/,'Arena navigation cannot auto-start a fight');
 assert.match(app,/onBattle=\{\(\) => \{ setBattleView\(forgeReturnBattleView \?\? 'campaign'\); setForgeReturnBattleView\(null\); setAutoStart\(false\); setScreen\('battle'\); \}\}/,'Returning from Forge cannot auto-spend stones');
-assert.match(inventory,/putInBelt\(latest, item\.id, beltContext\(latest, useArena\.get\(\)\.wins\)\)/,'Existing belt mutation uses latest state');
+assert.match(inventory,/putInBelt\(latest, item\.id, beltContext\(latest, useArena\.get\(\)\.wins\), item\)/,'Existing belt mutation uses latest state');
 assert.match(inventory,/takeFromBelt\(current, i\)/,'Return-to-warehouse action remains');
 assert.match(inventory,/<BeltCells/,'Seven real belt cells remain');
 assert.match(warehouse,/onForge\?: \(\) => void/,'Forge route is optional');

@@ -8,7 +8,7 @@ async function load(path) {
   const data = Buffer.from(compiled.outputFiles[0].text).toString('base64');
   return import('data:text/javascript;base64,' + data);
 }
-const { refillVipBeltAfterBattle, BELT_STACK } = await load('src/game/belt.ts');
+const { refillVipBeltAfterBattle, BELT_STACK, putInBelt, takeFromBelt } = await load('src/game/belt.ts');
 const { activeVipForBenefits, VIP_AUTO_BELT_LEVEL } = await load('src/game/vipProgram.ts');
 assert.equal(BELT_STACK, 5);
 assert.equal(VIP_AUTO_BELT_LEVEL, 3);
@@ -59,4 +59,35 @@ const expired = {...initial,inventory:[elixir('outdated',8,new Date(Date.now()-1
 const revived = refillVipBeltAfterBattle(expired,selected,0,3);
 assert.equal(revived.belt[0].qty,5,'Even historical expired stock is valid and refills');
 assert.equal(revived.inventory[0].qty,5);
+
+const foreign={id:'collision',type:'material',qty:9};
+const shared={...depleted,inventory:[foreign,elixir('collision',3),elixir('collision',4)]};
+const before=structuredClone(shared);
+const after=refillVipBeltAfterBattle(shared,selected,0,3);
+assert.equal(after.belt[0].qty,5);
+assert.deepEqual(after.inventory.map(i=>i.qty),[9,2],'VIP spends only compatible rows');
+assert.deepEqual(shared,before);
+assert.strictEqual(refillVipBeltAfterBattle(after,selected,0,3),after);
+
+// Conservation across partial belts and every position of a colliding material.
+for (let qty=0; qty<BELT_STACK; qty++) {
+  for (let lot=1; lot<=7; lot++) {
+    for (const position of [0,1,2]) {
+      const inventory=[elixir('collision',lot),elixir('collision',7)];
+      inventory.splice(position,0,foreign);
+      const input={...depleted,inventory,belt:empty()};
+      if (qty) input.belt[0]=elixir('belt_0',qty);
+      const snapshot=structuredClone(input);
+      const manual=putInBelt(input,'collision',{level:61,activeDays:5,arenaWins:0});
+      const vip=refillVipBeltAfterBattle(input,selected,0,3);
+      assert.deepEqual(vip,manual);
+      assert.equal(manual.belt[0].qty,BELT_STACK);
+      const returned=takeFromBelt(manual,0);
+      assert.deepEqual(returned.inventory.filter(i=>i.type==='material'),[foreign]);
+      assert.equal(returned.inventory.filter(i=>i.type==='elixir').reduce((n,i)=>n+i.qty,0),qty+lot+7);
+      assert.deepEqual(input,snapshot);
+    }
+  }
+}
+
 console.log('VIP3+ permanent consumable refill: manual non-VIP, cross-lot totals, win locks, idempotence OK');

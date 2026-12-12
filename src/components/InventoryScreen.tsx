@@ -115,7 +115,7 @@ export function InventoryScreen({ initialTab = 'items', userId, onForge, onProfe
   };
   const toBelt = (item: InventoryItem) => {
     const latest = useGame.get();
-    const next = putInBelt(latest, item.id, beltContext(latest, useArena.get().wins));
+    const next = putInBelt(latest, item.id, beltContext(latest, useArena.get().wins), item);
     if (!next) {
       const equipped = latest.belt.find(slot => slot && sameBeltKind(slot, item));
       const allSlotsOccupied = !latest.belt.some((slot, i) => !slot
