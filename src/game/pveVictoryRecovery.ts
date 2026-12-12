@@ -1,5 +1,6 @@
 import type { GameState } from './types';
 import { saveCloudSave, saveTokens, walletVersions } from './cloud';
+import { localSaveChain } from './walletVersion';
 import { validSaveToken } from './saveToken';
 import { validEconomySnapshot } from './economyInvariant';
 import { supabase } from './supabase';
@@ -27,6 +28,7 @@ type RecoveryProfile = {
   walletGold: number;
   walletGems: number;
 };
+const stagedChains = new WeakMap<object, string>();
 const PREFIX = 'territory:pve-victory-wal:v1:';
 const PROBE = 'territory:pve-victory-wal:probe';
 const ARCHIVE_PREFIX = 'territory:pve-victory-unresolved:v1:';
@@ -227,7 +229,9 @@ export function stagePveVictoryJournal(playerId: string, snapshot: GameState): b
   try {
     const serialized = JSON.stringify(record);
     localStorage.setItem(key(playerId), serialized);
-    return localStorage.getItem(key(playerId)) === serialized;
+    if (localStorage.getItem(key(playerId)) !== serialized) return false;
+    stagedChains.set(localSaveChain(baseWallet), serialized);
+    return true;
   } catch {
     return false;
   }
@@ -237,6 +241,8 @@ function clearMatchingJournal(playerId: string, stored: StoredJournal): boolean 
   try {
     if (localStorage.getItem(key(playerId)) !== stored.serialized) return false;
     localStorage.removeItem(key(playerId));
+    const loaded = walletVersions.get(playerId);
+    if (loaded) stagedChains.delete(localSaveChain(loaded));
     return localStorage.getItem(key(playerId)) === null;
   } catch {
     return false;
@@ -275,8 +281,11 @@ export async function persistPveVictoryJournal(playerId: string, snapshot: GameS
   // itself race a profile refresh, so re-check the base before any write.
   const expected = stored.journal.baseWallet;
   const loaded = walletVersions.get(playerId);
-  if (!expected || !loaded || saveTokens.get(playerId) !== stored.journal.baseRevision
-    || loaded.gold !== expected.gold || loaded.gems !== expected.gems) return false;
+  if (!expected || !loaded || loaded.gold !== expected.gold || loaded.gems !== expected.gems) return false;
+  // An earlier autosave may have completed after staging. Only accept that
+  // revision in the same writer chain, for this exact pending journal.
+  if (saveTokens.get(playerId) !== stored.journal.baseRevision
+    && stagedChains.get(localSaveChain(loaded)) !== stored.serialized) return false;
   if (!await saveCloudSave(playerId, snapshot)) return false;
   const committedRevision = await serverHasExactVictory(playerId, snapshot);
   if (!committedRevision || committedRevision !== saveTokens.get(playerId)) return false;

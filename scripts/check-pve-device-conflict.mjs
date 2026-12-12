@@ -37,9 +37,12 @@ function boot(disk, transport) {
   return module.exports;
 }
 
-for (const change of ['revision','gold','gems','lostAck','legacy','legacyAck','unchanged']) {
+for (const change of ['revision','gold','gems','lostAck','legacy','legacyAck','unchanged','inflight','reload']) {
   const disk = storage();
   let attempts = 0;
+  let release;
+  let markSent;
+  let pending;
   const transport = {
     user: playerId,
     from(table) {
@@ -54,6 +57,7 @@ for (const change of ['revision','gold','gems','lostAck','legacy','legacyAck','u
           assert.equal(filters.id,playerId);
           if (columns) {
             attempts++;
+            if (pending) { markSent(); await pending; }
             assert.deepEqual(Object.keys(filters).sort(),['gems','gold','id','updated_at']);
             if (Object.entries(filters).some(([key,value])=>row[key]!==value)) return {data:null};
             Object.assign(row,columns);
@@ -71,12 +75,30 @@ for (const change of ['revision','gold','gems','lostAck','legacy','legacyAck','u
     gold:initial.player.gold, gems:initial.player.gems};
   const load = client => client.loadCloudSave(playerId,'Fixture');
   const [a,b] = await Promise.all([load(first),load(second)]);
+  let sending;
+  if (change==='inflight') {
+    pending=new Promise(resolve=>{release=resolve;});
+    b.state.inventory.push({id:'pre-victory',type:'material',qty:1});
+    const sent=new Promise(resolve=>{markSent=resolve;});
+    sending=second.saveCloudSave(playerId,structuredClone(b.state));
+    await sent;
+  }
   const victory = b.state;
   victory.player.xp += 10;
   victory.inventory.push({id:'earned-on-second',type:'material',qty:1});
   victory.totalBattlesWon++;
   assert(second.stagePveVictoryJournal(playerId,victory));
   const key = 'territory:pve-victory-wal:v1:'+playerId;
+  if (change==='inflight') {
+    release();
+    assert.equal(await sending,true);
+    assert.equal(await second.persistPveVictoryJournal(playerId,victory),true);
+    assert.equal(row.game_state.player.xp,victory.player.xp);
+    assert.deepEqual(row.game_state.inventory.slice(-2).map(item=>item.id),['pre-victory','earned-on-second']);
+    assert.equal(second.pendingPveVictoryJournal(playerId),false);
+    console.log('PASS own autosave acknowledged after staging');
+    continue;
+  }
   if (change.startsWith('legacy')) {
     const old = JSON.parse(disk.getItem(key));
     delete old.baseWallet;
@@ -85,12 +107,20 @@ for (const change of ['revision','gold','gems','lostAck','legacy','legacyAck','u
   const evidence = disk.getItem(key);
   assert.equal(JSON.parse(evidence).snapshot.player.xp,victory.player.xp);
   assert.equal(JSON.parse(evidence).snapshot.inventory.at(-1).id,'earned-on-second');
-  if (change==='revision') {
+  if (change==='revision' || change==='reload') {
     a.state.inventory.push({id:'first-device',type:'material',qty:1});
     assert(await first.saveCloudSave(playerId,a.state));
   } else if (change==='gold' || change==='gems') {
     // An independent wallet operation can leave updated_at untouched.
     row[change]++;
+  }
+  if (change==='reload') {
+    await load(second);
+    assert.equal(await second.retryPveVictoryJournal(playerId),false);
+    assert.equal(attempts,1);
+    assert.equal(disk.getItem(key),evidence);
+    console.log('PASS same browser reload after another writer');
+    continue;
   }
   const authoritative = structuredClone(row);
   if (change==='legacyAck') {

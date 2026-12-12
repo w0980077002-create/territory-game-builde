@@ -20,3 +20,20 @@ export function walletMatchesVersion(
 ): boolean {
   return version.gold === current.gold && version.gems === current.gems;
 }
+
+// A fresh load or RPC creates a new wallet object and starts a new chain.
+// Only successful local CAS writes may carry this in-memory identity forward.
+const chains = new WeakMap<WalletVersion, object>();
+
+export function localSaveChain(wallet: WalletVersion): object {
+  let chain = chains.get(wallet);
+  if (!chain) {
+    chain = {};
+    chains.set(wallet, chain);
+  }
+  return chain;
+}
+
+export function acknowledgeLocalSave(previous: WalletVersion, next: WalletVersion): void {
+  chains.set(next, localSaveChain(previous));
+}

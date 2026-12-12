@@ -6,7 +6,7 @@ import { EQUIPMENT_BALANCE_VERSION, migrateGameStateBalance, capEquipmentToHeroL
 import { createCoalescingWriter } from './saveQueue';
 import { reconcileFollowers } from './followers';
 import { nextSaveTimestamp, validSaveToken } from './saveToken';
-import { safeWalletVersion, walletMatchesVersion, type WalletVersion } from './walletVersion';
+import { acknowledgeLocalSave, safeWalletVersion, walletMatchesVersion, type WalletVersion } from './walletVersion';
 import { validEconomySnapshot } from './economyInvariant';
 import { getPlayableAppearance } from './appearance';
 
@@ -230,6 +230,7 @@ export function saveCloudSave(userId: string, state: GameState): Promise<boolean
         console.error('Save acknowledgement differs from submitted wallet; reload required');
         return false;
       }
+      acknowledgeLocalSave(wallet, nextWallet);
       walletVersions.set(userId, nextWallet);
       saveTokens.set(userId, data.updated_at);
       return true;
