@@ -44,7 +44,19 @@ export async function refill(db,owner,fight) {
         AND p.game_state->'inventory'=$2::jsonb AS matches
       FROM stock_lab.stock s JOIN public.players p ON p.id=s.owner WHERE s.owner=$1 FOR UPDATE OF s`,
       [owner,JSON.stringify(player.inventory)]);
-    if (!stock?.matches || stock.revision!==session.closing_revision) throw Error('vip_stale_stock');
+    if (!stock?.matches) throw Error('vip_stale_stock');
+    if (settlement.award_id) {
+      // Only the exact award committed by this settlement may bridge the
+      // closing revision. A different operation advancing it by one cannot.
+      const proof=await one(`SELECT 1 FROM attempt_lab.awards a
+        JOIN stock_lab.receipts r ON r.owner=a.player AND r.operation=a.id
+        WHERE a.id=$1 AND a.fight=$2 AND a.player=$3 AND a.vip_tier=$4
+          AND r.request=jsonb_build_object('action','award','fight',a.fight,'from',$5::bigint,'lot',a.lot)
+          AND r.result=jsonb_build_object('operation',a.id,'revision',$5::bigint+1)
+          AND $6::bigint=$5::bigint+1`,
+        [settlement.award_id,fight,owner,settlement.vip_tier,session.closing_revision,stock.revision]);
+      if (!proof) throw Error('vip_stale_stock');
+    } else if (stock.revision!==session.closing_revision) throw Error('vip_stale_stock');
     if (!(await one('SELECT belt=$2::jsonb AS exact FROM stock_lab.stock WHERE owner=$1',
       [owner,JSON.stringify(stock.belt)])).exact) throw Error('vip_stale_stock');
     const before={belt:stock.belt,inventory:player.inventory,player:{}};

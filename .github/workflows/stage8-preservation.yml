@@ -95,8 +95,6 @@ jobs:
         env:
           STAGE8_TEST_DATABASE_URL: postgresql://postgres:isolated-only@127.0.0.1:5432/territory_stage8_ci
       - name: Check synthetic VIP belt refill after settlement on disposable PG17
-        run: |
-          git fetch --no-tags --depth=1 origin a24b688223131d23ca522f79fbe463b703b5a266 63a76b2e515d08cfb8432310eeef14101fae1523
-          node scripts/check-stage8-vip-refill.mjs
+        run: node scripts/check-stage8-vip-refill.mjs
         env:
           STAGE8_TEST_DATABASE_URL: postgresql://postgres:isolated-only@127.0.0.1:5432/territory_stage8_ci

@@ -1,7 +1,6 @@
 // #466. Synthetic PG17 only, following the eleven-trigger clone.
 import assert from 'node:assert/strict';
 import { randomUUID as uuid } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { build } from 'esbuild';
 import { Client } from 'pg';
@@ -9,11 +8,11 @@ import { Client } from 'pg';
 const url=new URL(process.env.STAGE8_TEST_DATABASE_URL);
 assert(['postgres:','postgresql:'].includes(url.protocol) && url.hostname==='127.0.0.1'
   && url.pathname==='/territory_stage8_ci' && !url.search && !url.hash);
-const registry='a24b688223131d23ca522f79fbe463b703b5a266';
-const admission='63a76b2e515d08cfb8432310eeef14101fae1523';
-const fixture=(sha,file)=>execFileSync('git',['show',sha+':scripts/fixtures/'+file],{encoding:'utf8'});
-const bundle=await build({stdin:{contents:fixture(admission,'belt-attempt.mjs')+
-  "\nexport { refill } from './vip-refill.mjs';",resolveDir:process.cwd()+'/scripts/fixtures'},
+const fixture=file=>readFileSync('scripts/fixtures/'+file,'utf8');
+const bundle=await build({stdin:{contents:`
+  export { attempts } from './belt-attempt.mjs';
+  export { refill } from './vip-refill.mjs';
+`,resolveDir:process.cwd()+'/scripts/fixtures'},
   bundle:true,platform:'node',format:'esm',write:false});
 const {attempts,refill}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const connect=async()=>{
@@ -48,8 +47,8 @@ try {
   assert.equal((await one(first,`SELECT count(*)::int n FROM pg_trigger
     WHERE tgrelid='public.players'::regclass AND NOT tgisinternal AND tgenabled='O'`)).n,11);
   await first.query("SET territory.stock_lab='synthetic'; SET territory.attempt_lab='synthetic'");
-  await first.query(fixture(registry,'stage8-consumable-registry.sql'));
-  await first.query(fixture(admission,'stage8-belt-attempt.sql'));
+  await first.query(fixture('stage8-consumable-registry.sql'));
+  await first.query(fixture('stage8-belt-attempt.sql'));
   const install=readFileSync('scripts/fixtures/stage8-vip-refill.sql','utf8');
   await assert.rejects(first.query(install),/vip_lab_only/);
   await first.query('ROLLBACK');
@@ -132,5 +131,66 @@ try {
   await assert.rejects(refill(second,owner,stale),/vip_stale_stock/);
   assert.deepEqual(await read(),changed);
   assert.equal((await one(first,'SELECT receipt FROM attempt_lab.settled WHERE fight=$1',[stale])).receipt,null);
+  // Only the server-side fixture can attest a reward. Its id identifies
+  // both settlement and stock receipt. A retry can never supply a new lot.
+  const award=async (fight, ticket=uuid())=>{
+    await first.query(`INSERT INTO attempt_lab.awards(id,fight,player,vip_tier,lot)
+      VALUES($1,$2,$3,3,$4)`,[ticket,fight,owner,{...potion,id:'from-reward',qty:3}]);
+    return ticket;
+  };
+  const pay=async (db,ticket,uid=owner)=>
+    (await one(db,'SELECT attempt_lab.pay_award($1,$2) AS result',[uid,ticket])).result;
+  await assert.rejects(pay(first,await award(quit)),/award_not_completed/);
+  await assert.rejects(pay(first,await award(loss)),/award_already_settled/);
+  const win=await start();
+  await battles.consume(win,uuid(),5,0,'belt_0');
+  const beforePayment=await read();
+  const ticket=await award(win);
+  await assert.rejects(pay(first,ticket),/award_not_completed/);
+  await battles.finish(win);
+  await assert.rejects(pay(second,ticket,other),/award_unavailable/);
+  await second.query('SET ROLE authenticated');
+  await assert.rejects(pay(second,ticket),/permission denied/);
+  await second.query('RESET ROLE');
+  await assert.rejects(refill(second,owner,win),/vip_unsettled/);
+  assert.deepEqual(await read(),beforePayment);
+  await first.query(`CREATE TRIGGER abort_payment BEFORE INSERT ON attempt_lab.settled FOR EACH ROW
+    WHEN (current_setting('territory.fail_receipt',true)='yes') EXECUTE FUNCTION attempt_lab.abort_write();
+    SET territory.fail_receipt='yes'`);
+  await assert.rejects(pay(first,ticket),/simulated_receipt_failure/);
+  await first.query("SET territory.fail_receipt='no'");
+  assert.deepEqual(await read(),beforePayment);
+  assert.equal(await stock.receipt(first,owner,ticket),undefined);
+  const payments=await Promise.all([pay(first,ticket),pay(second,ticket)]);
+  assert.deepEqual(payments[0],payments[1]);
+  const paid=await read();
+  assert.equal(paid.revision,7);
+  assert.equal(paid.bag.filter(i=>i.id==='from-reward').length,1);
+  // Corrupt only a synthetic proof: same revision but the wrong lot.
+  await first.query(`UPDATE stock_lab.receipts SET request=jsonb_set(request,'{lot,qty}','999')
+    WHERE owner=$1 AND operation=$2`,[owner,ticket]);
+  await assert.rejects(refill(second,owner,win),/vip_stale_stock/);
+  assert.deepEqual(await read(),paid);
+  await first.query(`UPDATE stock_lab.receipts SET request=jsonb_set(request,'{lot,qty}','3')
+    WHERE owner=$1 AND operation=$2`,[owner,ticket]);
+  await first.query("SET territory.fail_receipt='yes'");
+  await assert.rejects(refill(first,owner,win),/simulated_receipt_failure/);
+  await first.query("SET territory.fail_receipt='no'");
+  assert.deepEqual(await read(),paid,'VIP rollback must not undo the award');
+  assert.deepEqual(await pay(first,ticket),payments[0]);
+  const topUp=await refill(second,owner,win);
+  assert.equal(topUp.changed,true);
+  assert.equal(topUp.settlement,ticket);
+  const done=await read();
+  assert.equal(done.revision,8);
+  assert.equal(done.belt[0].qty,5);
+  assert.equal(done.bag.reduce((n,i)=>n+i.qty,0),2);
+  assert.equal(done.bag.find(i=>i.id==='from-reward').qty,2);
+  assert.deepEqual(done.game_state.inventory[0],material);
+  assert.deepEqual([done.gold,done.gems],[initial.gold,initial.gems]);
+  assert.deepEqual(await pay(second,ticket),payments[0]);
+  assert.deepEqual(await refill(first,owner,win),topUp);
+  assert.deepEqual(await read(),done);
+  console.log('PASS #466 verified reward before refill, two devices, exact replay');
   console.log('PASS #466 VIP: stale stock, premature settlement, win, loss, abandon, old attempt, locked slot, rollback, replay, VIP2/3, two devices');
 } finally { await first.end(); await second.end(); }
