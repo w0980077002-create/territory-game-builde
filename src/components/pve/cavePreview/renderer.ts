@@ -2,7 +2,7 @@ import { portalsFor, portalOffset, DIFFICULTY } from '../../../game/cavePreviewW
 import { drawHero, HERO_PARTS, type BladeSegment } from './heroRig';
 import { CaveLife, drawBackdrop, drawForeground, stageLayout } from './world';
 import { clamp01, comicText, easeBack, flashDraw, hash, light, pool, burst, type Ctx } from './kit';
-import { StageMemory, PHASE_COLORS, bossFinale, bossPresence, bossScreen, cameraKick, comicWord, deathFlight, deathFx, districtCard, endingScreen, floatText, impactFx, irisOpen, killingBlow, phaseShiftFx, portalDive, slamFx, telegraphFx, type NumberTone } from './stageFx';
+import { StageMemory, PHASE_COLORS, bossFinale, bossPresence, bossScreen, cameraKick, comicWord, deathFlight, deathFx, districtCard, endingScreen, floatText, impactFx, irisOpen, killingBlow, numberStack, phaseShiftFx, portalDive, slamFx, telegraphFx, type NumberTone } from './stageFx';
 import { CRYSTAL_ASSETS, warmCrystalEnvironment } from './crystalEnvironment';
 import { warmProps } from './props';
 import { drawPortal, PORTAL_ART, warmPortals, portalFocused, focusPortal } from './portals';
@@ -311,7 +311,9 @@ export function render(c: CanvasRenderingContext2D, w: World, images: Images, he
       const taken = e.text.startsWith('−'), label = e.text === 'dodge' ? (en ? 'EVADE' : 'УКЛОН') : e.text === 'ward' ? (en ? 'WARD' : 'ЩИТ') : e.text === 'block' ? (en ? 'BLOCK' : 'БЛОК') : e.text;
       const dealt = e.kind === 'hit' && !taken && e.lane >= 0;
       const tone: NumberTone = e.kind === 'energy' ? 'info' : e.kind === 'block' || e.kind === 'dodge' ? 'guard' : taken ? 'take' : dealt && killingBlow(w, e.born, e.lane) ? 'big' : dealt ? 'deal' : 'info';
-      floatText(c, label, x + (dealt ? 26 * actorScale : 0), y - (dealt ? 22 : e.lane < 0 ? 4 : 52) * actorScale, since, actorScale, tone, seed, reduced);
+      // Numbers born together at one spot (cleave, boss splash) stack upward instead of covering each other.
+      const stack = Math.min(3, numberStack(w.effects, e));
+      floatText(c, label, x + (dealt ? 26 * actorScale : 0), y - ((dealt ? 22 : e.lane < 0 ? 4 : 52) + stack * 19) * actorScale, since, actorScale, tone, seed, reduced);
     }
     c.restore();
   }

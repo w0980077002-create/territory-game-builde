@@ -5,7 +5,7 @@
  * engine does not store: when the boss phase changed and where the boss fell.
  */
 import { caveBoss } from '../../../game/cavePreviewWorld/catalog';
-import type { Enemy, World } from '../../../game/cavePreviewWorld/engine';
+import type { Effect, Enemy, World } from '../../../game/cavePreviewWorld/engine';
 import { burst, clamp01, comicText, easeBack, easeOut, hash, light, pool, silhouette, starPath, window01, type Ctx } from './kit';
 
 export const PHASE_COLORS = ['#ffc574', '#cf96ff', '#ff6e81'];
@@ -96,6 +96,19 @@ export function comicWord(c: Ctx, word: string, x: number, y: number, age: numbe
   c.fillStyle = '#ffe14a'; c.fill();
   comicText(c, word, 0, 1, size, '#ff4b2b', '#2a1108');
   c.restore();
+}
+
+const LABEL_KINDS = new Set<Effect['kind']>(['hit', 'block', 'dodge', 'energy']);
+/** How many floating labels were born just before this one at the same spot of the same row. */
+export function numberStack(effects: readonly Effect[], effect: Effect): number {
+  const row = (f: Effect) => f.lane < 0 ? f.lane : 0;
+  let below = 0;
+  for (const f of effects) {
+    if (f === effect) break;
+    if (f.text && f.text !== '!' && LABEL_KINDS.has(f.kind) && row(f) === row(effect)
+      && Math.abs(f.x - effect.x) < 48 && Math.abs(f.born - effect.born) < .2) below++;
+  }
+  return below;
 }
 
 export type NumberTone = 'deal' | 'big' | 'take' | 'heal' | 'guard' | 'info';

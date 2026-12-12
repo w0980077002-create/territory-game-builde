@@ -97,7 +97,15 @@ export function collectRune(w: World) {
   if (w.phase !== 'RUN_RIGHT' || w.paused || w.runeCollected) return false;
   w.runeCollected = true; w.energy = Math.min(100, w.energy + 10); fx(w, w.heroX, '+10 ✦', 'energy'); return true;
 }
-function fx(w: World, x: number, text: string, kind: Effect['kind'], lane = 0) { w.effects.push({ x, text, kind, born: w.time, lane }); }
+/** Presentation only: combat keeps exact values, floating labels show compact whole numbers. */
+export function effectLabel(text: string): string | null {
+  if (/NaN|Infinity/.test(text)) return null;
+  return text.replace(/\d+\.\d+(?:e[+-]?\d+)?/gi, n => String(Math.max(1, Math.round(Number(n)))));
+}
+function fx(w: World, x: number, text: string, kind: Effect['kind'], lane = 0) {
+  const label = effectLabel(text);
+  if (label !== null) w.effects.push({ x, text: label, kind, born: w.time, lane });
+}
 function hurt(w: World, enemy: Enemy, damage: number) {
   if (enemy.hp <= 0) return;
   damage = Math.round(damage / (w.rules === 2 && enemy.species !== 'boss' ? difficulty(w).resistance : 1));
