@@ -271,6 +271,12 @@ export async function persistPveVictoryJournal(playerId: string, snapshot: GameS
     // reloads its CAS token, the current session must NOT start a new fight.
     return existingRevision === saveTokens.get(playerId) && clearMatchingJournal(playerId, stored);
   }
+  // Retry and boot both pass through here. The exact readback above may
+  // itself race a profile refresh, so re-check the base before any write.
+  const expected = stored.journal.baseWallet;
+  const loaded = walletVersions.get(playerId);
+  if (!expected || !loaded || saveTokens.get(playerId) !== stored.journal.baseRevision
+    || loaded.gold !== expected.gold || loaded.gems !== expected.gems) return false;
   if (!await saveCloudSave(playerId, snapshot)) return false;
   const committedRevision = await serverHasExactVictory(playerId, snapshot);
   if (!committedRevision || committedRevision !== saveTokens.get(playerId)) return false;
@@ -374,10 +380,7 @@ export async function recoverPveVictoryOnBoot(
   // its new balance into the writer. Keep the original CAS wallet bound to
   // this journal so recovery cannot undo that RPC using the refreshed token.
   const expected = stored.journal.baseWallet;
-  const loaded = walletVersions.get(playerId);
-  if (!expected || !loaded || saveTokens.get(playerId) !== stored.journal.baseRevision
-    || expected.gold !== profile.walletGold || expected.gems !== profile.walletGems
-    || loaded.gold !== expected.gold || loaded.gems !== expected.gems) return null;
+  if (!expected || expected.gold !== profile.walletGold || expected.gems !== profile.walletGems) return null;
   if (!await persistPveVictoryJournal(playerId, snapshot)) return null;
   return { state: snapshot, recovered: true };
 }

@@ -114,6 +114,7 @@ for (const change of ['revision','gold','gems','lostAck','legacy','legacyAck','u
     assert.equal(disk.getItem(key),null);
   } else {
     assert.equal(recovered,null);
+    assert.equal(await restarted.retryPveVictoryJournal(playerId),false,'retry must respect original CAS');
     assert.equal(disk.getItem(key),evidence);
     assert.deepEqual(row,authoritative);
   }
