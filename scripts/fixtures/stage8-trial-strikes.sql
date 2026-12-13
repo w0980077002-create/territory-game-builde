@@ -147,6 +147,10 @@ BEGIN
     THEN RAISE EXCEPTION 'trial_inactive'; END IF;
     IF expected IS DISTINCT FROM current_trial.revision THEN RAISE EXCEPTION 'trial_revision'; END IF;
     IF current_trial.remaining=0 THEN RAISE EXCEPTION 'trial_empty'; END IF;
+    -- A committed receipt remains readable after expiry. Only a new
+    -- debit needs a current, independently reconciled stock snapshot.
+    IF stock_lab.reconcile(uid,snapshot) IS DISTINCT FROM 'matched'
+      THEN RAISE EXCEPTION 'trial_unverified'; END IF;
     INSERT INTO attempt_lab.strikes(player,operation,fight,revision) VALUES(uid,op,session_id,expected+1) RETURNING * INTO STRICT paid;
     UPDATE public.players SET game_state=jsonb_set(snapshot,'{battleStones}',to_jsonb(current_trial.remaining-1)),
       updated_at=greatest(clock_timestamp(),updated_at+interval '1 millisecond') WHERE id=uid;

@@ -491,6 +491,8 @@ async function trialProof() {
   await first.query('INSERT INTO stock_lab.stock(owner,evidence,belt,bag) VALUES($1,$2,$3,stock_lab.project($4,false))',
     [id,uuid(),JSON.stringify(belt),JSON.stringify(bag)]);
   await first.query('INSERT INTO attempt_lab.trial_openings VALUES($1,10,3)',[id]);
+  await first.query(`INSERT INTO stock_lab.openings(evidence,owner,reviewer,valid_until,belt,bag)
+    SELECT evidence,owner,'synthetic',now()+interval '1 hour',belt,bag FROM stock_lab.stock WHERE owner=$1`,[id]);
   const snapshot=db=>one(db,`SELECT p.game_state,p.updated_at::text,t.floor_no,t.revision,t.remaining
     FROM public.players p JOIN attempt_lab.trial_state t ON t.player=p.id WHERE p.id=$1`,[id]);
   const a=attempts(first,id,stock),b=attempts(second,id,stock);
@@ -592,6 +594,8 @@ async function roundProof() {
   await first.query('INSERT INTO stock_lab.stock(owner,evidence,belt,bag) VALUES($1,$2,$3,stock_lab.project($4,false))',
     [id,uuid(),JSON.stringify(belt),JSON.stringify(bag)]);
   await first.query('INSERT INTO attempt_lab.trial_openings VALUES($1,10,12)',[id]);
+  await first.query(`INSERT INTO stock_lab.openings(evidence,owner,reviewer,valid_until,belt,bag)
+    SELECT evidence,owner,'synthetic',now()+interval '1 hour',belt,bag FROM stock_lab.stock WHERE owner=$1`,[id]);
   const session=attempts(first,id,stock);
   const {id:fight}=await session.start(uuid(),'trial_10');
   const cmd={fight,operation:uuid(),revision:0,attack:'belly',blocks:['head','chest']};
@@ -929,6 +933,18 @@ async function defeatProof(id,fight,stones,readState,before) {
   assert.equal('operation' in recovered,false);
   if (lost) assert.deepEqual(recovered,lost);
   assert.deepEqual(await b.resumeTrial(),recovered);
+  await first.query("UPDATE stock_lab.openings SET valid_until=now() WHERE owner=$1",[id]);
+  assert.equal(await cold(),null);
+  assert.equal(await b.active(),null);
+  assert.deepEqual(await trialRound(second,id,last),left);
+  await assert.rejects(trialRound(first,id,command(6)),/trial_inactive/);
+  await assert.rejects(b.consume(fight,uuid(),0,0,'belt_0',6),/attempt_missing/);
+  await assert.rejects(a.start(uuid(),'trial_10'),/trial_unavailable/);
+  assert.equal(await b.active(),null);
+  assert.deepEqual(await readState(),end);
+  await first.query("UPDATE stock_lab.openings SET valid_until=now()+interval '1 hour' WHERE owner=$1",[id]);
+  assert.deepEqual(await cold(),recovered);
+  console.log('PASS #466 proof expiry: no new start, replay and recovery after renewal',stones);
   assert.deepEqual([end.revision,end.remaining,end.gold,end.gems],[6,stones-6,before.gold,before.gems]);
   assert.deepEqual(end.game_state,{...before.game_state,battleStones:stones-6});
   assert.deepEqual(await a.finish(fight),{id:fight,abandoned:false});
@@ -1097,6 +1113,12 @@ async function doseProof(race=false) {
     FROM stock_lab.stock s JOIN public.players p ON p.id=s.owner
     JOIN attempt_lab.trial_state t ON t.player=p.id WHERE p.id=$1`,[id]);
   if (race==='abandon') {
+    const before=await snapshot();
+    await first.query('UPDATE stock_lab.openings SET valid_until=now() WHERE owner=$1',[id]);
+    assert.equal(await b.resumeTrial(),null);
+    await assert.rejects(trialRound(second,id,cmd),/trial_unverified/);
+    assert.deepEqual(await snapshot(),before);
+    await first.query("UPDATE stock_lab.openings SET valid_until=now()+interval '1 hour' WHERE owner=$1",[id]);
     await trialRound(first,id,cmd);
     await a.abandon(fight);
     const [left,right]=await Promise.all([a.start(uuid(),'trial_10'),b.start(uuid(),'trial_10')]);
