@@ -75,6 +75,9 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'award_unavailable'; END IF;
   SELECT * INTO f FROM attempt_lab.fights WHERE id=a.fight AND player=uid AND finished AND NOT abandoned;
   IF NOT FOUND THEN RAISE EXCEPTION 'award_not_completed'; END IF;
+  -- Trial wins use only reserve_win and the vault. Closing a fight
+  -- (including defeat) cannot authorize an unrelated generic prize.
+  IF f.opening_revision IS NOT NULL THEN RAISE EXCEPTION 'trial_award_forbidden'; END IF;
   request_body:=jsonb_build_object('action','award','fight',f.id,'from',f.closing_revision,'lot',a.lot);
   result_body:=jsonb_build_object('operation',ticket,'revision',f.closing_revision+1);
   SELECT * INTO prior FROM stock_lab.receipts WHERE owner=uid AND operation=ticket;

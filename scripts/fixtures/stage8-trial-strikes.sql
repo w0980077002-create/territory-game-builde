@@ -47,6 +47,24 @@ REVOKE ALL ON FUNCTION attempt_lab.seal_round() FROM PUBLIC,anon,authenticated,s
 CREATE TRIGGER seal_round BEFORE UPDATE OR DELETE ON attempt_lab.strikes
   FOR EACH ROW EXECUTE FUNCTION attempt_lab.seal_round();
 
+-- Independent VIP settlement may not label a defeated hero a winner.
+-- Never infer a loss from an empty stone balance or a manual close.
+CREATE FUNCTION attempt_lab.verify_trial_result() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
+DECLARE decision text;
+BEGIN
+  IF EXISTS (SELECT FROM attempt_lab.fights WHERE id=NEW.fight AND opening_revision IS NOT NULL) THEN
+    SELECT s.outcome->>'decision' INTO decision FROM attempt_lab.strikes s
+      WHERE s.fight=NEW.fight ORDER BY s.revision DESC LIMIT 1;
+    IF NOT coalesce((NEW.outcome='completed_loss' AND decision='defeated')
+      OR (NEW.outcome='paid_win' AND decision='won' AND NEW.award_id IS NULL),false)
+    THEN RAISE EXCEPTION 'trial_result_mismatch'; END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION attempt_lab.verify_trial_result() FROM PUBLIC,anon,authenticated,service_role;
+CREATE TRIGGER verify_trial_result BEFORE INSERT OR UPDATE OF outcome,fight,award_id ON attempt_lab.settled
+  FOR EACH ROW EXECUTE FUNCTION attempt_lab.verify_trial_result();
+
 -- One verified final operation for this isolated floor. The existing
 -- territory_reserve_trial_chest_v1 trigger alone creates the sealed chest.
 CREATE TABLE attempt_lab.trial_wins (

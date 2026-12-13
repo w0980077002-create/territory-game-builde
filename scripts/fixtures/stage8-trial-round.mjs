@@ -142,6 +142,14 @@ export async function trialRound(db,owner,command) {
         [owner,operation,choice,result]);
       if (!saved) throw Error('round_write_failed');
       outcome=saved.outcome;
+      // The immutable strike is also the loss receipt. Finish before
+      // releasing the player lock. Replays never close a successor.
+      if (outcome.decision==='defeated') {
+        const closed=await one(`UPDATE attempt_lab.fights SET finished=true
+          WHERE player=$1 AND id=$2 AND NOT finished AND NOT abandoned
+            AND opening_revision IS NOT NULL RETURNING id`,[owner,fight]);
+        if (!closed) throw Error('defeat_close_failed');
+      }
     }
     // A second connection must never see a paid win that can still be
     // abandoned. Reuse the winning strike id, including on lost replies.
