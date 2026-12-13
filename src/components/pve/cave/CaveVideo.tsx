@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { waitForVideo } from '@/game/caveVideoWait';
 import { caveVideo } from '@/game/caveCloudPve';
 
 type Show = (options: {ymid:string}) => Promise<unknown>;
@@ -72,7 +73,13 @@ export function CaveVideo({owner,en,refresh}:{owner:string; en:boolean; refresh:
       if (!live.current) throw Error('closed');
       const show = await load(info.zone);
       if (!live.current) throw Error('closed');
-      await bounded(show({ymid:id}),180000);
+      const outcome = await waitForVideo(show({ymid:id}), () => {
+        if (live.current) setMode('slow');
+      });
+      if (outcome === 'expired') {
+        if (live.current) setMode('failed');
+        return;
+      }
       completed = true;
       setMode('checking');
       // A lost response can safely retry the same completion. Never replay the ad.
@@ -112,10 +119,12 @@ export function CaveVideo({owner,en,refresh}:{owner:string; en:boolean; refresh:
 
   if (mode === 'hidden') return null;
   const messages: Record<string,string> = en ? {
+    slow:'Waiting for the video to finish. You can close this panel.',
     loading:'Opening video…', checking:'Checking the view…', limit:'Daily video limit reached. Resets at 00:00 UTC.',
     pending:'Waiting for confirmation. Reopen Dark Stones later to check your balance.',
     paid:'View confirmed. One Dark Stone awarded.', failed:'Video unavailable. Try again later.',
   } : {
+    slow:'Ждём завершения видео. Эту панель можно закрыть.',
     loading:'Открываем видео…', checking:'Проверяем просмотр…', limit:'Лимит просмотров исчерпан до 00:00 UTC.',
     pending:'Ждём подтверждения. Позже откройте «Тёмные камни» снова, чтобы проверить баланс.',
     paid:'Просмотр подтверждён. Получен один Тёмный камень.', failed:'Видео недоступно. Попробуйте позже.',

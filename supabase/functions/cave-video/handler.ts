@@ -1,3 +1,13 @@
+import { timingSafeEqual } from 'node:crypto';
+
+function matchesKey(value: string | null, expected: string) {
+  if (value === null) return false;
+  const encoder = new TextEncoder();
+  const supplied = encoder.encode(value);
+  const key = encoder.encode(expected);
+  return supplied.length === key.length && timingSafeEqual(supplied, key);
+}
+
 const headers = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-client-info',
@@ -25,7 +35,7 @@ export async function handleVideo(req: Request, api: Settings) {
       const event = q.get('reward');
       const id = q.get('ymid');
       if (['zone','ymid','key','reward'].some(k => q.getAll(k).length !== 1) ||
-          q.get('key') !== api.secret || q.get('zone') !== api.zone || !id || !uuid.test(id) ||
+          !matchesKey(q.get('key'), api.secret) || q.get('zone') !== api.zone || !id || !uuid.test(id) ||
           (event !== 'valued' && event !== 'non_valued')) return reply(off, 403);
       await api.call({action:'postback', account:null, zone_id:api.zone, attempt:id, event_type:event});
       return reply({ok:true});

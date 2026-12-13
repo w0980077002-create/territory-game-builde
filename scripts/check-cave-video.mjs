@@ -7,6 +7,26 @@ import { build } from 'esbuild';
 
 const out = await build({entryPoints:['supabase/functions/cave-video/handler.ts'], write:false, format:'esm'});
 const {handleVideo} = await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].contents).toString('base64'));
+const waitModule = await build({entryPoints:['src/game/caveVideoWait.ts'],write:false,format:'esm'});
+const {waitForVideo} = await import('data:text/javascript;base64,'+Buffer.from(waitModule.outputFiles[0].contents).toString('base64'));
+const timers = new Map();
+const realTimers = {setTimeout,clearTimeout};
+try {
+  globalThis.setTimeout = (fn,delay) => { timers.set(delay,fn); return delay; };
+  globalThis.clearTimeout = id => timers.delete(id);
+  let finish, slow=0;
+  const late = waitForVideo(new Promise(resolve => { finish=resolve; }),()=>slow++);
+  timers.get(180000)();
+  assert.equal(slow,1);
+  finish();
+  assert.equal(await late,'done');
+  assert.equal(timers.size,0);
+  const hung = waitForVideo(new Promise(()=>{}),()=>{});
+  timers.get(600000)();
+  assert.equal(await hung,'expired');
+  await assert.rejects(waitForVideo(Promise.reject(Error('skip')),()=>{}),/skip/);
+  assert.equal(timers.size,0);
+} finally { Object.assign(globalThis,realTimers); }
 const db = new PGlite();
 const owner = randomUUID(), other = randomUUID();
 const query = async (sql,params=[]) => (await db.query(sql,params)).rows[0];
@@ -51,6 +71,7 @@ assert.equal((await act('done',id,'other',other)).state,'unavailable');
 assert.equal((await act('done',id)).state,'pending');
 assert.equal((await callback(id,'bad')).status,403);
 assert.equal((await callback(id,'valued','bad')).status,403);
+assert.equal((await callback(id,'valued',randomUUID())).status,403);
 assert.equal((await callback(id,'valued',api.secret,'999')).status,403);
 assert.equal(await balance(),5);
 assert.equal((await callback(id)).status,200);
