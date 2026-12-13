@@ -71,7 +71,7 @@ export async function resumeTrial(db,owner) {
       const terminal=outcome && !['advance','continue'].includes(outcome.decision);
       const {wave,enemy}=terminal ? outcome : nextOpponent(current.floor_no,outcome);
       const status=terminal ? outcome.decision : current.remaining ? 'ready' : 'out_of_stones';
-      view={...current,wave,enemy,status};
+      view={owner,...current,wave,enemy,status};
     }
     await db.query('COMMIT');
     return view;

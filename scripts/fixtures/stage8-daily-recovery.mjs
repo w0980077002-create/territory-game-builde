@@ -23,10 +23,12 @@ export function dailyView({owner,day,revision}, reply) {
   return stockView({owner,revision},reply);
 }
 
+export const validStockRevision = v=>typeof v==='string' && /^(0|[1-9][0-9]*)$/.test(v);
+
 export function stockView({owner,revision}, reply) {
   if (!reply || reply.owner!==owner ||
       !Array.isArray(reply.bag) || !Array.isArray(reply.belt) || reply.belt.length!==7 ||
-      ![revision,reply.revision].every(v=>typeof v==='string' && /^(0|[1-9][0-9]*)$/.test(v)) ||
+      ![revision,reply.revision].every(validStockRevision) ||
       BigInt(reply.revision)<BigInt(revision)) return null;
   return {owner,revision:reply.revision,bag:reply.bag,belt:reply.belt};
 }

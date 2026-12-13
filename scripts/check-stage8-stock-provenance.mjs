@@ -11,6 +11,7 @@ assert(['postgres:','postgresql:'].includes(url.protocol) && url.hostname==='127
   && url.pathname==='/territory_stage8_ci' && !url.search && !url.hash);
 const fixture=file=>readFileSync('scripts/fixtures/'+file,'utf8');
 const bundle=await build({stdin:{contents:`
+  export { trialReader } from './stage8-trial-view.mjs';
   export { trialRound } from './stage8-trial-round.mjs';
   export { generateTrial,PVE_STONE_COST } from '../../src/game/engine.ts';
   export { buildTrialGauntlet } from '../../src/game/trialGauntlet.ts';
@@ -25,7 +26,7 @@ const bundle=await build({stdin:{contents:`
     b.onResolve({filter:/^\.\/supabase$/},()=>({path:'offline',namespace:'offline'}));
     b.onLoad({filter:/.*/,namespace:'offline'},()=>({contents:'export const supabase=null'}));
   }}]});
-const {trialRound,generateTrial,PVE_STONE_COST,buildTrialGauntlet,attempts,transfer,transferOrRefresh,recoverTransfer,refill,recoverDaily,dailyView,stockView}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const {trialReader,trialRound,generateTrial,PVE_STONE_COST,buildTrialGauntlet,attempts,transfer,transferOrRefresh,recoverTransfer,refill,recoverDaily,dailyView,stockView}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const connect=async()=>{
   const db=new Client({connectionString:url.href});
   await db.connect();
@@ -714,6 +715,11 @@ async function reloadProof(id,command,receipt,readState) {
   assert.notEqual(left.id,fight);
   assert.deepEqual(await a.active(),left);
   const restarted=await b.resumeTrial();
+  const reader=trialReader(()=>restarted);
+  assert.equal(boss.stock_revision,restarted.stock_revision);
+  assert.equal(boss.revision,restarted.revision);
+  assert.equal(await reader.read(()=>boss),null); // same revisions, different fight
+  assert.deepEqual(await reader.read(()=>a.resumeTrial()),restarted);
   assert.deepEqual([restarted.fight,restarted.wave,restarted.hero.attack,restarted.remaining,
     restarted.revision,restarted.stock_revision,restarted.belt[0].qty],[left.id,1,20,15,35,'1',2]);
   await second.query("SET territory.trial_lab='off'");
@@ -1063,6 +1069,7 @@ async function doseProof(race=false) {
     assert.equal(round.outcome.hero.attack,25);
     assert.ok(round.outcome.hero.hp<90);
     await assert.rejects(a.consume(fight,uuid(),1,0,'belt_0',0),/dose_revision/);
+    const delayed=await a.resumeTrial();
     const heal=[fight,uuid(),1,0,'belt_0',1];
     assert.equal(execFileSync(process.execPath,[process.argv[1],'--dose-child'],{
       input:JSON.stringify({id,heal}),encoding:'utf8',timeout:30000
@@ -1081,6 +1088,38 @@ async function doseProof(race=false) {
     assert.deepEqual(resume.enemy,round.outcome.enemy);
     assert.deepEqual(resume.belt,[null,null,null,null,null,null,null]);
     assert.equal(resume.hero.hp,round.outcome.hero.hp+10);
+    assert.equal(delayed.belt[0].qty,1);
+    assert.equal(delayed.hero.hp,resume.hero.hp-10);
+    let context={owner:id,fight:null,revision:0,stock_revision:'0'};
+    const reader=trialReader(()=>context);
+    assert.deepEqual(await reader.read(()=>b.resumeTrial()),resume);
+    context={owner:id,fight,revision:1,stock_revision:'2'};
+    assert.equal(await reader.read(()=>delayed),null); // same strike, old stock
+    assert.equal(await reader.read(()=>({...resume,owner:other})),null);
+    for (const bad of ['02','-1','',null,2]) {
+      assert.equal(await reader.read(()=>({...resume,stock_revision:bad})),null);
+    }
+    const switched=reader.read(()=>resume);
+    context={...context,owner:other};
+    assert.equal(await switched,null);
+    context={...context,owner:id};
+    const closed=reader.read(()=>resume);
+    context.fight=null;
+    assert.equal(await closed,null);
+    context.fight=fight;
+    const staleError=reader.read(()=>Promise.reject(Error('offline')));
+    reader.invalidate();
+    assert.equal(await staleError,null);
+    await assert.rejects(reader.read(()=>Promise.reject(Error('offline'))),/offline/);
+    const oldSession=reader.read(()=>resume);
+    reader.invalidate();
+    assert.equal(await oldSession,null);
+    // Two valid reads return in reverse order, with identical revisions.
+    let release;
+    const slow=reader.read(()=>new Promise(resolve=>{release=resolve;}));
+    assert.deepEqual(await reader.read(()=>b.resumeTrial()),resume);
+    release(resume);
+    assert.equal(await slow,null);
     const healed=await b.consume(...heal);
     assert.equal(healed.hero.hp,round.outcome.hero.hp+10);
     assert.equal(healed.hero.attack,25);
@@ -1100,6 +1139,11 @@ async function doseProof(race=false) {
     const latest=await b.resumeTrial();
     assert.deepEqual(latest.hero,result.outcome.hero);
     assert.equal(latest.revision,2);
+    const lateHit=reader.read(()=>resume);
+    context.revision=2;
+    assert.equal(await lateHit,null); // same stock, old strike
+    assert.deepEqual(await reader.read(()=>latest),latest);
+    console.log('PASS #466 trial view: owner, invalidation, reordered reads, stale strike and stale stock');
     assert.equal((await snapshot()).remaining,10);
     assert.equal(await check((await snapshot()).game_state,id),'matched');
   } finally { Math.random=random; }
