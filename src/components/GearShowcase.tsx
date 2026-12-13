@@ -168,7 +168,9 @@ export function GearShowcase({ userId, onForge }: { userId: string; onForge?: (e
       equipmentGroups[index].items.push(item);
     }
   }
-  const chosen = selection?.kind === 'bag' ? equipment.find((item) => item.id === selection.id) : undefined;
+  const matches = selection?.kind === 'bag'
+    ? state.inventory.filter(item => item.type === 'equipment' && item.id === selection.id) : [];
+  const chosen = matches.length === 1 && matches[0].equipment ? matches[0] : undefined;
   const chosenVisible = chosen && (filter === 'all' || chosen.equipment?.slot === filter);
   // Do not auto-select the first item: keep the bag visible when opening the tab.
   const selectedItem = chosenVisible ? chosen : undefined;
@@ -211,10 +213,13 @@ export function GearShowcase({ userId, onForge }: { userId: string; onForge?: (e
         : `Для этого предмета нужен уровень героя ${bag.equipment.level}. Предмет сохранён в сумке.`);
       return;
     }
-    useGame.set((latest) => {
-      const latestItem = latest.inventory.find((i) => i.id === bag.id && i.equipment);
-      return latestItem ? equipItem(latest, latestItem) : latest;
-    });
+    const before = useGame.get();
+    useGame.set(latest => equipItem(latest, bag));
+    if (useGame.get() === before) {
+      setError(language === 'en' ? 'Cannot equip this item. Your bag is unchanged.'
+        : 'Не удалось надеть предмет. Сумка не изменилась.');
+      return;
+    }
     setSelection({ kind: 'worn', slot: bag.equipment!.slot });
     setConfirm(null);
   };
@@ -514,6 +519,10 @@ export function GearShowcase({ userId, onForge }: { userId: string; onForge?: (e
       </section>}
 
       <section className="gear-bag" aria-label={language === 'en' ? 'Equipment inventory' : 'Инвентарь экипировки'}>
+        {matches.length > 1 && <p className="gear-recycle-error" role="alert">
+          {language === 'en' ? 'Several items share this ID. All remain in your bag.'
+            : 'У нескольких вещей совпадает ID. Все они остались в сумке.'}
+        </p>}
         {state.player.level < 5 && equipment.length > 0 && !Object.values(state.player.equipped).some(Boolean) && !selection && <p className="mb-2 rounded-lg border border-sky-400/40 bg-sky-950/60 px-3 py-2 text-xs leading-relaxed text-sky-100" role="note">
           {language === 'en' ? 'Tap an item below, compare it, then press Equip.' : 'Нажми на вещь в сумке ниже, сравни её и выбери «Надеть».'}
         </p>}
@@ -651,7 +660,7 @@ export function GearShowcase({ userId, onForge }: { userId: string; onForge?: (e
                   {expanded && items.map((copy, index) => {
                     const active = isComparing && bag?.id === copy.id;
                     return (
-                      <button type="button" key={copy.id}
+                      <button type="button" key={`${copy.id}:${index}`}
                         className={'gear-bag-tile gear-bag-tile--copy ' + (active ? 'gear-bag-tile-active' : '')}
                         style={{ '--tile-rarity': rarityColor(copy.rarity) } as CSSProperties}
                         onClick={() => chooseBag(copy.id)}
