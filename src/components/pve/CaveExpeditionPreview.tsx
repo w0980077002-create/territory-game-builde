@@ -10,6 +10,7 @@ import { useCaveSandbox } from '@/game/cave/sandboxStore';
 import { equippedItems, loadoutTotals, UMBRA_SLOTS, umbraRank, umbraTemplate, type UmbraSlotId } from '@/game/cave/umbra';
 import { gemTotals } from '@/game/cave/gems';
 import { CaveUmbraScreen } from './cave/CaveUmbraScreen';
+import { CaveVideo } from './cave/CaveVideo';
 import { CaveFundPanel } from './cave/CavePanels';
 import { CaveGemsScreen } from './cave/CaveGemsScreen';
 import { setCavePreviewAssets } from './cave/caveShared';
@@ -49,6 +50,18 @@ export function CaveExpeditionPreview({ assetUrl = defaultUrl, onExit, onCity, o
   const [cloudReload, setCloudReload] = useState(0);
   const [cloudError, setCloudError] = useState('');
   const cloudLock = useRef(false);
+  const balanceRead = useRef(0);
+  const refreshVideoBalance = async () => {
+    const serial = ++balanceRead.current;
+    const run = runId.current;
+    try {
+      if (!userId || !await ensurePlayerSession(userId)) return;
+      const status = await getCavePveStatus();
+      if (serial !== balanceRead.current || !componentLive.current || cloudLock.current ||
+          run !== runId.current || world.current.phase !== 'LOBBY' || status.active_run_id || status.legacy_active_session_id) return;
+      setCloud(previous => previous && !previous.active_run_id ? {...previous,dark_stones:status.dark_stones} : previous);
+    } catch { /* Keep the last server-confirmed balance until the next read. */ }
+  };
   const [confirmedRun, setConfirmedRun] = useState<string | null>(null);
   const en = language === 'en', t = (ru: string, english: string) => en ? english : ru;
   const bossIdentity = caveBoss(view.floor);
@@ -466,7 +479,10 @@ export function CaveExpeditionPreview({ assetUrl = defaultUrl, onExit, onCity, o
     {panel !== null && <section className="cx-panel" aria-label={t('Раздел', 'Section')}>
       <div className="cx-panel-heading"><b><span className="hp">♥ {Math.ceil(view.hp)}</span><span className="en">✦ {Math.floor(view.energy)}</span><span>{t('Зал', 'Hall')} {view.room + 1}/{view.rules === 2 ? 4 : 3}</span></b><button onClick={() => navigate('battle')}>← {t('В бой', 'To battle')}</button></div>
       {panel === 'fund' ? <CaveFundPanel en={en} clearedDepth={userId ? cloudCleared : Math.max(0, view.unlockedFloor - 1)} />
-      : panel === 'stones' ? <div className="cx-camp"><h1>{t('Тёмные камни', 'Dark Stones')}</h1><p>◆ {cloud?.dark_stones ?? '—'}</p><p>{t('5 при первом входе, затем +3 в сутки по UTC. Вход стоит 1 камень. При поражении или выходе камень возвращается один раз.', '5 on first entry, then +3 daily in UTC. Entry costs 1 Stone. Defeat or leaving refunds it once.')}</p></div>
+      : panel === 'stones' ? <div className="cx-camp"><h1>{t('Тёмные камни', 'Dark Stones')}</h1><p>◆ {cloud?.dark_stones ?? '—'}</p><p>{t('5 при первом входе, затем +3 в сутки по UTC. Вход стоит 1 камень. При поражении или выходе камень возвращается один раз.', '5 on first entry, then +3 daily in UTC. Entry costs 1 Stone. Defeat or leaving refunds it once.')}</p>
+        {import.meta.env.VITE_CAVE_VIDEO === 'true' && userId && cloud && !cloud.active_run_id && view.phase === 'LOBBY' &&
+          <CaveVideo key={userId} owner={userId} en={en} refresh={refreshVideoBalance} />}
+      </div>
       : panel === 'blessing' ? <BlessingPanel bank={bank} dispatch={dispatch} en={en} assetUrl={assetUrl} onNotice={setNotice} />
       : panel === 'settings' ? <div className="cx-camp"><h1>{t('Настройки', 'Settings')}</h1>
         <div className="cx-toggle-list">
