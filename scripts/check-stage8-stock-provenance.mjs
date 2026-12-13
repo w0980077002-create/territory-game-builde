@@ -1112,6 +1112,61 @@ async function doseProof(race=false) {
     (SELECT count(*)::int FROM attempt_lab.uses WHERE player=p.id) doses
     FROM stock_lab.stock s JOIN public.players p ON p.id=s.owner
     JOIN attempt_lab.trial_state t ON t.player=p.id WHERE p.id=$1`,[id]);
+  if (race==='revoke' || race==='rollback') {
+    const before=await snapshot();
+    const reviewer=await connect();
+    const devices=[first,second];
+    const actions=[()=>trialRound(first,id,cmd),()=>b.consume(...args)];
+    if (race==='rollback') { actions.reverse(); devices.reverse(); }
+    let pending;
+    try {
+      await reviewer.query('BEGIN');
+      await reviewer.query('UPDATE stock_lab.openings SET revoked_at=now() WHERE owner=$1',[id]);
+      // Wait for the actual lock chain reviewer <- device A <- device B.
+      // No timing assumptions about which statement the scheduler runs first.
+      let early=false;
+      const wait=async (device,blocker)=>{
+        const deadline=Date.now()+5000;
+        while (!(await one(reviewer,'SELECT $1::int=ANY(pg_blocking_pids($2)) blocked',
+          [blocker.processID,device.processID])).blocked) {
+          assert.equal(early,false,'command settled before the reviewer decided');
+          assert.ok(Date.now()<deadline,'device did not wait for proof or player lock');
+          await new Promise(resolve=>setTimeout(resolve,10));
+        }
+      };
+      const leading=actions[0]().finally(()=>{early=true;});
+      pending=Promise.allSettled([leading]);
+      await wait(devices[0],reviewer);
+      pending=Promise.allSettled([leading,actions[1]()]);
+      await wait(devices[1],devices[0]);
+      await reviewer.query(race==='revoke'?'COMMIT':'ROLLBACK');
+      const results=await pending;
+      if (race==='revoke') {
+        assert.deepEqual(results.map(r=>r.reason?.message),['trial_unverified','dose_unverified']);
+        assert.deepEqual(await snapshot(),before);
+        assert.equal(await a.resumeTrial(),null);
+        assert.equal((await b.active()).id,fight);
+        await assert.rejects(b.restartTrial(fight,0,0),/restart_unverified/);
+        await a.abandon(fight);
+        await assert.rejects(b.start(uuid(),'trial_10'),/trial_unavailable/);
+        assert.equal(await a.active(),null);
+        assert.deepEqual(await snapshot(),before);
+      } else {
+        assert.deepEqual(results.map(r=>r.status),['fulfilled','fulfilled']);
+        const end=await snapshot();
+        assert.deepEqual([end.remaining,end.doses,end.revision],[11,1,1]);
+        assert.equal(results[1].value.outcome.hero.attack,25);
+        assert.deepEqual(await trialRound(first,id,cmd),results[1].value);
+        assert.deepEqual(await b.consume(...args),results[0].value);
+        assert.deepEqual(await snapshot(),end);
+      }
+    } finally {
+      await reviewer.end();
+      await pending;
+    }
+    console.log('PASS #466 concurrent proof decision',race);
+    return;
+  }
   if (race==='abandon') {
     const before=await snapshot();
     await first.query('UPDATE stock_lab.openings SET valid_until=now() WHERE owner=$1',[id]);
@@ -1427,6 +1482,8 @@ async function scenario() {
   await restartProof('after');
   await trialProof();
   await roundProof();
+  await doseProof('revoke');
+  await doseProof('rollback');
   await doseProof('abandon');
   await doseProof(true);
   await doseProof();

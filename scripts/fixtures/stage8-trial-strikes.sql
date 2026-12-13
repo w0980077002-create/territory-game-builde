@@ -119,6 +119,20 @@ END $$;
 CREATE TRIGGER trial_guard AFTER UPDATE ON public.players
   FOR EACH ROW EXECUTE FUNCTION attempt_lab.guard_trial();
 
+-- Take after the player lock and before reconciling a new trial action.
+-- FOR SHARE conflicts with non-key updates such as revocation. Check the
+-- locked version and wall clock after waiting, even inside a long statement.
+CREATE FUNCTION attempt_lab.lock_trial_proof(uid uuid) RETURNS boolean
+LANGUAGE plpgsql SET search_path='' AS $$
+DECLARE proof stock_lab.openings%ROWTYPE;
+BEGIN
+  SELECT o.* INTO proof FROM stock_lab.openings o
+    JOIN stock_lab.stock s ON s.owner=o.owner AND s.evidence=o.evidence
+    WHERE o.owner=uid FOR SHARE OF o;
+  RETURN FOUND AND proof.revoked_at IS NULL AND proof.valid_until>clock_timestamp();
+END $$;
+REVOKE ALL ON FUNCTION attempt_lab.lock_trial_proof(uuid) FROM PUBLIC,anon,authenticated,service_role;
+
 -- The trusted coordinator supplies owner and one authorized strike intent.
 -- Returning an existing receipt never authorizes a second combat effect.
 CREATE FUNCTION attempt_lab.strike(uid uuid, session_id uuid, op uuid, expected integer)
@@ -149,6 +163,7 @@ BEGIN
     IF current_trial.remaining=0 THEN RAISE EXCEPTION 'trial_empty'; END IF;
     -- A committed receipt remains readable after expiry. Only a new
     -- debit needs a current, independently reconciled stock snapshot.
+    IF NOT attempt_lab.lock_trial_proof(uid) THEN RAISE EXCEPTION 'trial_unverified'; END IF;
     IF stock_lab.reconcile(uid,snapshot) IS DISTINCT FROM 'matched'
       THEN RAISE EXCEPTION 'trial_unverified'; END IF;
     INSERT INTO attempt_lab.strikes(player,operation,fight,revision) VALUES(uid,op,session_id,expected+1) RETURNING * INTO STRICT paid;

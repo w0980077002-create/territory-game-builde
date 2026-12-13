@@ -20,6 +20,12 @@ export function attempts(db, owner, stock) {
       throw error;
     }
   }
+  // The caller already holds the player lock. Reads and receipt replays
+  // never acquire this additional lock or reauthorize a mutation.
+  async function lockTrialProof(error) {
+    const {valid}=await one('SELECT attempt_lab.lock_trial_proof($1) AS valid',[owner]);
+    if (!valid) throw Error(error);
+  }
   const fight = id => one('SELECT * FROM attempt_lab.fights WHERE player=$1 AND id=$2',[owner,id]);
   // The fight id is the idempotency key for a terminal decision. Never
   // close "whatever is active" after an offline retry from an older tab.
@@ -54,6 +60,7 @@ export function attempts(db, owner, stock) {
         // strike revision under the same owner lock as the belt snapshot.
         let openingRevision=null;
         if (!active && encounter.startsWith('trial_')) {
+          await lockTrialProof('trial_unavailable');
           const trial=await one(`SELECT t.revision FROM attempt_lab.trial_state t
             JOIN public.players p ON p.id=t.player
             WHERE t.player=$1 AND 'trial_'||t.floor_no=$2 AND t.won_by IS NULL AND t.remaining>0
@@ -89,6 +96,7 @@ export function attempts(db, owner, stock) {
           return {id:prior.id,encounter:prior.encounter};
         }
         if (old.finished) throw Error('restart_closed');
+        await lockTrialProof('restart_unverified');
         const current=await one(`SELECT t.floor_no,t.revision,t.remaining,s.revision AS stock_revision
           FROM attempt_lab.trial_state t JOIN stock_lab.stock s ON s.owner=t.player
           JOIN public.players p ON p.id=t.player
@@ -160,6 +168,7 @@ export function attempts(db, owner, stock) {
         if (uses.filter(row => sameBeltKind(original,row.original)).length>=BELT_STACK)
           throw Error('attempt_limit');
         if (!trial && strikeRevision!==null) throw Error('dose_revision');
+        if (trial) await lockTrialProof('dose_unverified');
         const hero=trial ? await trialDrink(db,owner,session,strikeRevision,original) : null;
         // A failed debit rolls back the reservation along with any stock writes.
         await db.query(`INSERT INTO attempt_lab.uses(player,operation,fight,slot,item,revision,strike_revision,hero_after)
