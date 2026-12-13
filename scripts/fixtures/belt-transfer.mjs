@@ -17,7 +17,7 @@ function totals({inventory,belt}) {
   return groups;
 }
 
-export async function transfer(db, owner, command) {
+export function validateTransfer(command) {
   if (!command || Object.keys(command).sort().join(',') !== 'action,index,operation,revision')
     throw Error('transfer_invalid');
   const {action,index,operation,revision} = command;
@@ -25,6 +25,11 @@ export async function transfer(db, owner, command) {
       !Number.isSafeInteger(revision) || revision<0 || revision>=Number.MAX_SAFE_INTEGER ||
       typeof operation !== 'string' || !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(operation))
     throw Error('transfer_invalid');
+}
+
+export async function transfer(db, owner, command) {
+  validateTransfer(command);
+  const {action,index,operation,revision} = command;
   const one = async (sql,args) => (await db.query(sql,args)).rows[0];
   const request = {action,index,revision};
   await db.query('BEGIN');

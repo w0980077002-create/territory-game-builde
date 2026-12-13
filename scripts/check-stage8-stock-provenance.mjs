@@ -1,4 +1,5 @@
 // #125 and #466. Disposable PG17 only. Reconcile in read-only transactions.
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { randomUUID as uuid } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -11,13 +12,13 @@ assert(['postgres:','postgresql:'].includes(url.protocol) && url.hostname==='127
 const fixture=file=>readFileSync('scripts/fixtures/'+file,'utf8');
 const bundle=await build({stdin:{contents:`
   export { recoverDaily, dailyView, stockView } from './stage8-daily-recovery.mjs';
-  export { transferOrRefresh } from './stage8-transfer-refresh.mjs';
+  export { transferOrRefresh, recoverTransfer } from './stage8-transfer-refresh.mjs';
   export { transfer } from './belt-transfer.mjs';
   export { refill } from './vip-refill.mjs';
   export { attempts } from './belt-attempt.mjs';
 `,resolveDir:process.cwd()+'/scripts/fixtures'},
   bundle:true,platform:'node',format:'esm',write:false});
-const {attempts,transfer,transferOrRefresh,refill,recoverDaily,dailyView,stockView}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const {attempts,transfer,transferOrRefresh,recoverTransfer,refill,recoverDaily,dailyView,stockView}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const connect=async()=>{
   const db=new Client({connectionString:url.href});
   await db.connect();
@@ -384,6 +385,90 @@ async function exerciseDaily({ticket,lot,day},before) {
   console.log('PASS #125/#466 daily: 5 granted, 1 spent, 4 left after reconnect and replay, two sessions, rollback, tamper');
 }
 
+// The parent keeps just the serialized intent across process exits. No
+// result or database connection survives from writer to reader.
+async function restartChild(mode,id) {
+  const pending=JSON.parse(readFileSync(0,'utf8'));
+  await first.query("SET territory.transfer_lab='synthetic'; SET territory.provenance_lab='synthetic'");
+  if (mode==='read') {
+    await first.query('BEGIN READ ONLY');
+    const reply=await recoverTransfer(first,id,pending);
+    await first.query('COMMIT');
+    process.stdout.write(JSON.stringify(reply));
+    return;
+  }
+  assert.ok(mode==='before' || mode==='after');
+  assert.equal(pending.owner,id);
+  await second.query("SET territory.transfer_lab='synthetic'; BEGIN READ ONLY");
+  const writer={query:async(sql,args)=>{
+    if (sql!=='COMMIT') return first.query(sql,args);
+    // A reader racing the transaction must not interpret a missing
+    // receipt as a rejection or see the uncommitted stock.
+    assert.deepEqual(await recoverTransfer(second,id,pending),{status:'pending'});
+    await second.query('COMMIT');
+    if (mode==='after') await first.query(sql,args);
+    // Terminate the process before transfer can deliver any result.
+    process.exit(0);
+  }};
+  await transferOrRefresh(writer,id,pending.command);
+  assert.fail('writer unexpectedly returned');
+}
+
+async function restartProof(mode) {
+  const id=uuid();
+  await first.query('INSERT INTO public.players(id,level,game_state) VALUES($1,1,$2)',[id,state]);
+  await first.query('INSERT INTO stock_lab.stock(owner,evidence,belt,bag) VALUES($1,$2,$3,stock_lab.project($4,false))',
+    [id,uuid(),JSON.stringify(belt),JSON.stringify(bag)]);
+  await first.query(`INSERT INTO stock_lab.openings(evidence,owner,reviewer,valid_until,belt,bag)
+    SELECT evidence,owner,'synthetic',now()+interval '1 hour',belt,bag FROM stock_lab.stock WHERE owner=$1`,[id]);
+  const command={action:'return',index:0,revision:0,operation:uuid()};
+  const intent=JSON.stringify({owner:id,command});
+  const launch=step=>execFileSync(process.execPath,[process.argv[1],'--restart-child',step,id],
+    {input:intent,encoding:'utf8',timeout:30000});
+  assert.equal(launch(mode),'');
+  const committed=mode==='after';
+  const initial=JSON.parse(launch('read'));
+  if (committed) {
+    assert.equal(initial.status,'confirmed');
+    assert.equal(initial.receipt.operation,command.operation);
+    assert.equal(initial.stock.revision,'1');
+  } else assert.deepEqual(initial,{status:'pending'});
+
+  // The other device changes a different slot before the next restart.
+  const next=await transferOrRefresh(second,id,{action:'return',index:1,
+    revision:committed?1:0,operation:uuid()});
+  assert.equal(next.status,'confirmed');
+  const snapshot=()=>one(first,`SELECT s.owner,s.revision,s.bag,s.belt,p.game_state,
+    (SELECT count(*)::int FROM stock_lab.receipts WHERE owner=s.owner) AS n
+    FROM stock_lab.stock s JOIN public.players p ON p.id=s.owner WHERE s.owner=$1`,[id]);
+  const before=await snapshot();
+  const result=JSON.parse(launch('read'));
+  assert.equal(result.status,committed?'confirmed':'reselect');
+  assert.equal(before.n,committed?2:1);
+  assert.equal(result.stock.revision,String(before.n));
+  assert.equal(result.stock.belt[1],null);
+  assert.deepEqual(result.stock.belt[0],committed?null:belt[0]);
+  assert.deepEqual(result.stock.bag,before.bag);
+  assert.deepEqual(result.stock.belt,before.belt);
+  if (committed) {
+    assert.deepEqual(result.receipt,initial.receipt);
+    assert.equal(result.receipt.revision,1);
+    assert.equal(stockView(result.stock,initial.stock),null);
+    await assert.rejects(recoverTransfer(second,id,{owner:id,command:{...command,index:1}}),
+      /transfer_operation_reused/);
+  } else assert.equal(result.receipt,undefined);
+  await assert.rejects(recoverTransfer(second,other,JSON.parse(intent)),/transfer_wrong_owner/);
+  await assert.rejects(recoverTransfer(second,id,{owner:id,command:{...command,operation:null}}),
+    /transfer_invalid/);
+  assert.deepEqual(await recoverTransfer(second,id,JSON.parse(intent)),result);
+  assert.deepEqual(await snapshot(),before);
+  await first.query('BEGIN');
+  try {
+    await first.query('DELETE FROM stock_lab.receipts WHERE owner=$1',[id]);
+    await assert.rejects(recoverTransfer(first,id,JSON.parse(intent)),/transfer_refresh_unverified/);
+  } finally { await first.query('ROLLBACK'); }
+}
+
 async function scenario() {
   assert.match((await one(first,'SHOW server_version')).server_version,/^17\./);
   assert.equal((await one(first,`SELECT count(*)::int n FROM pg_trigger
@@ -543,6 +628,9 @@ async function scenario() {
   assert.equal((await one(first,'SELECT count(*)::int n FROM stock_lab.movements')).n,3);
   await exerciseDaily(daily,equipped);
   await recoveryProof(daily);
+  await restartProof('before');
+  await restartProof('after');
+  console.log('PASS #125/#466 restart: process exit before/after COMMIT, receipt 1 with stock 2, no automatic retry');
   // End of this disposable scenario. Matching mirrors alone are not proof.
   await first.query('UPDATE stock_lab.openings SET revoked_at=now() WHERE owner=$1',[owner]);
   await assert.rejects(transferOrRefresh(second,owner,{...back,operation:uuid()}),
@@ -550,4 +638,7 @@ async function scenario() {
   console.log('PASS #466 VIP, return, equip, replay, missing proof, altered lots');
   console.log('PASS #125/#466 read-only: opening, debit, award, concurrent commit, stale snapshot, gaps, revoked evidence, equal-total lot swaps');
 }
-try { await scenario(); } finally { await first.end(); await second.end(); }
+try {
+  if (process.argv[2]==='--restart-child') await restartChild(process.argv[3],process.argv[4]);
+  else await scenario();
+} finally { await first.end(); await second.end(); }
