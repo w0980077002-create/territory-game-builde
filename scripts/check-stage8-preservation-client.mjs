@@ -24,6 +24,14 @@ const profile=await cloud.loadCloudSave('10000000-0000-4000-8000-000000000001','
 assert.deepEqual(profile.state.inventory[0].equipment,gear,'Real cloud load preserves mirror before old balance migration');
 assert.deepEqual(raw.inventory[0],item);
 assert.strictEqual(actions.equipItem(profile.state,item),profile.state,'Level-1 owner cannot equip level-61 gear');
+const {findHeroGearOpportunity}=await compile('src/game/heroGearOpportunity.ts');
+const {getNextStarterMilestone,getStarterMilestones}=await compile('src/game/starterJourney.ts');
+const firstWin={...profile.state,totalBattlesWon:1};
+assert.equal(findHeroGearOpportunity(firstWin.inventory,firstWin.player.equipped,firstWin.player.level),null,
+  'Do not suggest level-61 equipment to its level-1 owner');
+assert.equal(getNextStarterMilestone(getStarterMilestones(firstWin)).id,'three-fights');
+assert.equal(findHeroGearOpportunity(firstWin.inventory,{},61)?.item,firstWin.inventory[0]);
+assert.deepEqual(raw.inventory,[item]);
 const strong={...profile.state,player:{...profile.state.player,level:100}};
 const lowGear={...gear,level:1,baseLevel:1,upgradeCount:0};
 const lowItem={...item,equipment:lowGear};

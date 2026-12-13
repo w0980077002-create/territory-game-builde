@@ -28,9 +28,13 @@ export function tradeoffGear(candidate: Equipment, equipped: Equipment): boolean
 export function findHeroGearOpportunity(
   inventory: readonly InventoryItem[],
   equipped: Partial<Record<Equipment['slot'], Equipment>>,
+  heroLevel: number,
 ): HeroGearOpportunity | null {
   const owned = inventory.filter((item): item is InventoryItem & { equipment: Equipment } =>
-    item.type === 'equipment' && Number.isFinite(item.qty) && item.qty > 0 && !!item.equipment && validSlots.has(item.equipment.slot));
+    item.type === 'equipment' && Number.isFinite(item.qty) && item.qty > 0 && !!item.equipment && validSlots.has(item.equipment.slot)
+    // Match equipItem before ranking so a locked item cannot hide a usable one.
+    // Older inventory entries can lack a level.
+    && (item.equipment.level === undefined || item.equipment.level <= heroLevel));
   // Inventory order is not a measure of combat strength. If several owned
   // items compete for the same slot, prefer one that is at least as strong
   // in EVERY combat stat and strictly stronger in one. Incomparable builds

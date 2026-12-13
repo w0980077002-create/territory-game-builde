@@ -151,53 +151,61 @@ const worn = { id: 'old-sword', slot: 'weapon', name: 'Old sword', attack: 12, d
 const stronger = { id: 'new-sword', slot: 'weapon', name: 'New sword', attack: 14, defense: 4 };
 const tradeoff = { id: 'risky-sword', slot: 'weapon', name: 'Risky sword', attack: 20, defense: 1 };
 const gearItem = (gear, qty = 1) => ({ id: gear.id, type: 'equipment', qty, equipment: gear });
+const locked = gearItem({ ...stronger, id: 'locked', attack: 99, level: 6 });
+const usable = gearItem({ ...stronger, level: 5 });
+for (const equipped of [{}, {weapon:worn}]) {
+  assert.equal(findHeroGearOpportunity([locked], equipped, 5), null);
+  assert.equal(findHeroGearOpportunity([locked, usable], equipped, 5)?.item, usable);
+  assert.equal(findHeroGearOpportunity([usable, locked], equipped, 6)?.item, locked);
+}
+assert.equal(findHeroGearOpportunity([gearItem({...tradeoff,level:6})], {weapon:worn}, 5), null);
 assert.equal(strictlyStrongerGear(stronger, worn), true);
 assert.equal(strictlyStrongerGear(tradeoff, worn), false, 'tradeoffs are not guaranteed upgrades');
 assert.equal(strictlyStrongerGear(worn, worn), false);
-assert.equal(findHeroGearOpportunity([gearItem(stronger)], {weapon:worn})?.kind, 'upgrade');
+assert.equal(findHeroGearOpportunity([gearItem(stronger)], {weapon:worn}, 1)?.kind, 'upgrade');
 assert.equal(tradeoffGear(tradeoff, worn), true, 'mixed combat stats create a choice, not a free upgrade');
-assert.equal(findHeroGearOpportunity([gearItem(tradeoff)], {weapon:worn})?.kind, 'compare',
+assert.equal(findHeroGearOpportunity([gearItem(tradeoff)], {weapon:worn}, 1)?.kind, 'compare',
   'owned mixed-stat gear must be offered for manual comparison');
-assert.equal(findHeroGearOpportunity([gearItem(tradeoff), gearItem(stronger)], {weapon:worn})?.kind, 'upgrade',
+assert.equal(findHeroGearOpportunity([gearItem(tradeoff), gearItem(stronger)], {weapon:worn}, 1)?.kind, 'upgrade',
   'an unequivocal upgrade outranks a trade-off');
 // A real inventory can contain multiple weapons in arbitrary order. Show the
 // strongest Pareto-dominant option, not merely the first item in the bag.
 const strongest = { ...stronger, id: 'best-sword', attack: 19, defense: 5 };
-assert.equal(findHeroGearOpportunity([gearItem(stronger), gearItem(strongest)], {weapon:worn})?.item.equipment.id, 'best-sword',
+assert.equal(findHeroGearOpportunity([gearItem(stronger), gearItem(strongest)], {weapon:worn}, 1)?.item.equipment.id, 'best-sword',
   'the best strictly stronger weapon must win regardless of inventory order');
-assert.equal(findHeroGearOpportunity([gearItem(strongest), gearItem(stronger)], {weapon:worn})?.item.equipment.id, 'best-sword',
+assert.equal(findHeroGearOpportunity([gearItem(strongest), gearItem(stronger)], {weapon:worn}, 1)?.item.equipment.id, 'best-sword',
   'reversing inventory order must not hide a dominating upgrade');
 
 const wornHelmet = { id: 'old-helm', slot: 'helmet', name: 'Old helm', defense: 3 };
 const spareHelmet = { id: 'new-helm', slot: 'helmet', name: 'New helm', defense: 4 };
 const gearWithInterleavedSlots = [gearItem(stronger), gearItem(spareHelmet), gearItem(strongest)];
-assert.equal(findHeroGearOpportunity(gearWithInterleavedSlots, {weapon:worn, helmet:wornHelmet})?.item.equipment.id, 'best-sword',
+assert.equal(findHeroGearOpportunity(gearWithInterleavedSlots, {weapon:worn, helmet:wornHelmet}, 1)?.item.equipment.id, 'best-sword',
   'An interleaved helmet must not hide the strongest owned sword in the first eligible slot');
-assert.equal(findHeroGearOpportunity([gearItem(stronger), gearItem(spareHelmet), gearItem(strongest)], {helmet:wornHelmet})?.item.equipment.id, 'best-sword',
+assert.equal(findHeroGearOpportunity([gearItem(stronger), gearItem(spareHelmet), gearItem(strongest)], {helmet:wornHelmet}, 1)?.item.equipment.id, 'best-sword',
   'An empty weapon slot must select the strongest weapon even if another slot appears between copies');
-assert.equal(findHeroGearOpportunity([gearItem(spareHelmet), gearItem(stronger), gearItem(strongest)], {weapon:worn, helmet:wornHelmet})?.item.equipment.id, 'new-helm',
+assert.equal(findHeroGearOpportunity([gearItem(spareHelmet), gearItem(stronger), gearItem(strongest)], {weapon:worn, helmet:wornHelmet}, 1)?.item.equipment.id, 'new-helm',
   'Different eligible slots preserve the first-slot preference without inventing cross-slot stat weights');
 
 const saferTradeoff = { ...tradeoff, id: 'safer-sword', attack: 22, defense: 2 };
-assert.equal(findHeroGearOpportunity([gearItem(tradeoff), gearItem(saferTradeoff)], {weapon:worn})?.item.equipment.id, 'safer-sword',
+assert.equal(findHeroGearOpportunity([gearItem(tradeoff), gearItem(saferTradeoff)], {weapon:worn}, 1)?.item.equipment.id, 'safer-sword',
   'a dominating trade-off must be offered without calling it a guaranteed upgrade');
-assert.equal(findHeroGearOpportunity([gearItem(tradeoff), gearItem(saferTradeoff)], {weapon:worn})?.kind, 'compare');
+assert.equal(findHeroGearOpportunity([gearItem(tradeoff), gearItem(saferTradeoff)], {weapon:worn}, 1)?.kind, 'compare');
 const differentBuild = { ...tradeoff, id: 'defender-sword', attack: 11, defense: 6 };
-assert.equal(findHeroGearOpportunity([gearItem(tradeoff), gearItem(differentBuild)], {weapon:worn})?.item.equipment.id, 'risky-sword',
+assert.equal(findHeroGearOpportunity([gearItem(tradeoff), gearItem(differentBuild)], {weapon:worn}, 1)?.item.equipment.id, 'risky-sword',
   'incomparable attack/defense builds must not be ranked with invented stat weights');
-assert.equal(findHeroGearOpportunity([gearItem(strongest, 0), gearItem(stronger)], {weapon:worn})?.item.equipment.id, 'new-sword',
+assert.equal(findHeroGearOpportunity([gearItem(strongest, 0), gearItem(stronger)], {weapon:worn}, 1)?.item.equipment.id, 'new-sword',
   'zero-quantity dominant equipment must never be suggested');
-assert.equal(findHeroGearOpportunity([gearItem(tradeoff, 0)], {weapon:worn}), null,
+assert.equal(findHeroGearOpportunity([gearItem(tradeoff, 0)], {weapon:worn}, 1), null,
   'zero-count trade-off cannot be advertised');
-assert.equal(findHeroGearOpportunity([gearItem({ ...tradeoff, id: 'weaker', attack: 10 })], {weapon:worn}), null,
+assert.equal(findHeroGearOpportunity([gearItem({ ...tradeoff, id: 'weaker', attack: 10 })], {weapon:worn}, 1), null,
   'strictly weaker gear is never advertised as a tactical choice');
-assert.equal(findHeroGearOpportunity([gearItem(stronger,0)], {weapon:worn}), null, 'no phantom loot');
-assert.equal(findHeroGearOpportunity([gearItem(stronger)], {})?.kind, 'empty');
-assert.equal(findHeroGearOpportunity([], {weapon:worn}), null);
+assert.equal(findHeroGearOpportunity([gearItem(stronger,0)], {weapon:worn}, 1), null, 'no phantom loot');
+assert.equal(findHeroGearOpportunity([gearItem(stronger)], {}, 1)?.kind, 'empty');
+assert.equal(findHeroGearOpportunity([], {weapon:worn}, 1), null);
 const heroShowcase = readFileSync('src/components/HeroShowcase.tsx', 'utf8');
 assert.match(heroShowcase, /const nextEnemy = bossReady \? chapter\.boss : \(chapter\.enemies\[chapterWins\]/,
   'hero must show actual next encounter, not the boss before it is unlocked');
-assert.match(heroShowcase, /findHeroGearOpportunity\(state\.inventory, player\.equipped\)/,
+assert.match(heroShowcase, /findHeroGearOpportunity\(state\.inventory, player\.equipped, player\.level\)/,
   'upgrade recommendation must be based on saved gear, not fabricated rewards');
 console.log('Hero next-encounter and owned gear-upgrade journey PASS.');
 
@@ -223,7 +231,7 @@ assert.match(fight, /data-testid="pve-real-forge-loot"/,
   'Real material reward must be visible after victory');
 assert.match(fight, /data-testid="pve-prepare-equipment"/,
   'Victory must offer an equipment preparation action');
-assert.match(fight, /outcome\?\.won \? findHeroGearOpportunity\(state\.inventory, state\.player\.equipped\) : null/,
+assert.match(fight, /outcome\?\.won \? findHeroGearOpportunity\(state\.inventory, state\.player\.equipped, state\.player\.level\) : null/,
   'Post-victory suggestion must read only saved inventory and currently equipped items');
 assert.match(fight, /data-testid="pve-owned-gear-opportunity"/,
   'Show an actual owned upgrade or empty-slot opportunity in the victory path');
