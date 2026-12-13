@@ -564,7 +564,7 @@ export function PveFight({ userId, enemy, kind, onExit, onNext, onQuests, onEqui
   const victoryJourney = outcome?.won ? getVictoryJourney(state,kind,levelAtFightStart.current) : null;
   // Only recommend equipment that already exists in the committed save.
   // This is not a claim that the last battle dropped an item.
-  const gearOpportunity = outcome?.won ? findHeroGearOpportunity(state.inventory, state.player.equipped) : null;
+  const gearOpportunity = outcome?.won ? findHeroGearOpportunity(state.inventory, state.player.equipped, state.player.level) : null;
   const equippedGear = gearOpportunity ? state.player.equipped[gearOpportunity.item.equipment.slot] : undefined;
   const hint = busy ? (language === 'en' ? 'Round in progress…' : 'Идёт раунд…')
     : auto ? (language === 'en' ? 'Auto-battle: zones are selected automatically' : 'Автобой: зоны выбираются сами')

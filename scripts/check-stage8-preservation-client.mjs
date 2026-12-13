@@ -24,6 +24,14 @@ const profile=await cloud.loadCloudSave('10000000-0000-4000-8000-000000000001','
 assert.deepEqual(profile.state.inventory[0].equipment,gear,'Real cloud load preserves mirror before old balance migration');
 assert.deepEqual(raw.inventory[0],item);
 assert.strictEqual(actions.equipItem(profile.state,item),profile.state,'Level-1 owner cannot equip level-61 gear');
+const {findHeroGearOpportunity}=await compile('src/game/heroGearOpportunity.ts');
+const {getNextStarterMilestone,getStarterMilestones}=await compile('src/game/starterJourney.ts');
+const firstWin={...profile.state,totalBattlesWon:1};
+assert.equal(findHeroGearOpportunity(firstWin.inventory,firstWin.player.equipped,firstWin.player.level),null,
+  'Do not suggest level-61 equipment to its level-1 owner');
+assert.equal(getNextStarterMilestone(getStarterMilestones(firstWin)).id,'three-fights');
+assert.equal(findHeroGearOpportunity(firstWin.inventory,{},61)?.item,firstWin.inventory[0]);
+assert.deepEqual(raw.inventory,[item]);
 const strong={...profile.state,player:{...profile.state.player,level:100}};
 const lowGear={...gear,level:1,baseLevel:1,upgradeCount:0};
 const lowItem={...item,equipment:lowGear};
@@ -38,6 +46,32 @@ assert.deepEqual(unequipped.inventory[0].equipment,gear);
 const other={...item,id:'ordinary',equipment:{...gear,id:'ordinary',level:1}};
 const replaced=actions.equipItem({...equipped,inventory:[other]},other);
 assert.equal(replaced.inventory[0].id,gear.id,'Replacing equipped gear also preserves UUID');
+// An outer inventory ID is not unique across legacy rows. Equip exactly
+// one owned item and never discard another lot when swapping equipment.
+const material={id:other.id,type:'material',name:'Iron',qty:9};
+const potion={id:other.id,type:'potion',name:'Health',effect:{stat:'hp',value:10},qty:4};
+const collision={...equipped,inventory:[material,other,potion]};
+const original=structuredClone(collision.inventory);
+const swapped=actions.equipItem(collision,structuredClone(other));
+assert.deepEqual(swapped.inventory,[material,potion,replaced.inventory[0]],'Equip must preserve other rows sharing the outer ID');
+assert.deepEqual(swapped.player.equipped,replaced.player.equipped);
+assert.deepEqual(collision.inventory,original);
+globalThis.__stage8Row.game_state=JSON.parse(JSON.stringify(swapped));
+const restored=(await cloud.loadCloudSave('10000000-0000-4000-8000-000000000001','Fixture')).state;
+assert.deepEqual(restored.inventory.filter(row=>row.id===other.id),[material,potion]);
+assert.deepEqual(restored.inventory.find(row=>row.id===gear.id)?.equipment,gear);
+console.log('PASS #136 equip and reload preserve same-ID material, potion and previously worn gear');
+assert.equal(actions.equipItem(collision,{...other,equipment:{...other.equipment,attack:99999}}).player.equipped.weapon.attack,
+  replaced.player.equipped.weapon.attack,'Use saved gear stats');
+for (const qty of [0,2]) {
+  const malformed={...equipped,inventory:[{...other,qty}]};
+  assert.strictEqual(actions.equipItem(malformed,other),malformed);
+}
+const duplicate={...other,equipment:{...other.equipment,id:'different'}};
+for (const inventory of [[other,duplicate],[duplicate,other],[other,other],[material,potion],[duplicate]]) {
+  const ambiguous={...equipped,inventory};
+  assert.strictEqual(actions.equipItem(ambiguous,other),ambiguous,'Ambiguous or missing gear must not change the save');
+}
 const amulet={id:'stage8_70000000-0000-4000-8000-000000000063',slot:'amulet',
   name:'Амулет ворона мастера · мастерская',rarity:'rare',level:3,baseLevel:3,upgradeCount:0,
   baseStats:{attack:9,critChance:5},attack:9,critChance:5,qualityVersion:'mastery-v2',masteryQualityPct:50};
