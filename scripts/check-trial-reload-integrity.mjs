@@ -27,7 +27,7 @@ assert.match(battle,/kind === 'trial'[\s\S]*?\(s\.battleStones >= PVE_STONE_COST
 assert.match(fight,/if \(kind === 'trial'\) \{\s*const paidStrike = spendStones\(useGame\.get\(\), PVE_STONE_COST\)/);
 assert.match(fight,/if \(!paidStrike\) \{\s*finish\(false, 'out_of_stones'\);/);
 assert.match(fight,/waveIndex \+ 1 < trialWaves\.length/,'Intermediate enemy must not award floor');
-assert.match(fight,/\} else finish\(true\);/,'Last guardian must be the win');
+assert.match(fight,/decision === 'won'\) finish\(true\);/,'Last guardian must be the win');
 assert.match(rewards,/const canReserveChest = !!trialChestTier\(floor\) && !\(state\.trialChestClaims \?\? \[\]\)\.includes\(floor\)/);
 assert.match(rewards,/trialLevel: next\.trialLevel \+ 1/);
 assert.match(fight,/stagePveVictoryJournal\(userId, nextState, s\.player\)/);
