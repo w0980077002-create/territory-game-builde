@@ -11,6 +11,7 @@ assert(['postgres:','postgresql:'].includes(url.protocol) && url.hostname==='127
   && url.pathname==='/territory_stage8_ci' && !url.search && !url.hash);
 const fixture=file=>readFileSync('scripts/fixtures/'+file,'utf8');
 const bundle=await build({stdin:{contents:`
+  export { trialRound } from './stage8-trial-round.mjs';
   export { generateTrial,PVE_STONE_COST } from '../../src/game/engine.ts';
   export { buildTrialGauntlet } from '../../src/game/trialGauntlet.ts';
   export { recoverDaily, dailyView, stockView } from './stage8-daily-recovery.mjs';
@@ -19,8 +20,12 @@ const bundle=await build({stdin:{contents:`
   export { refill } from './vip-refill.mjs';
   export { attempts } from './belt-attempt.mjs';
 `,resolveDir:process.cwd()+'/scripts/fixtures'},
-  bundle:true,platform:'node',format:'esm',write:false});
-const {generateTrial,PVE_STONE_COST,buildTrialGauntlet,attempts,transfer,transferOrRefresh,recoverTransfer,refill,recoverDaily,dailyView,stockView}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+  bundle:true,platform:'node',format:'esm',write:false,
+  plugins:[{name:'offline-arena-zones',setup(b){
+    b.onResolve({filter:/^\.\/supabase$/},()=>({path:'offline',namespace:'offline'}));
+    b.onLoad({filter:/.*/,namespace:'offline'},()=>({contents:'export const supabase=null'}));
+  }}]});
+const {trialRound,generateTrial,PVE_STONE_COST,buildTrialGauntlet,attempts,transfer,transferOrRefresh,recoverTransfer,refill,recoverDaily,dailyView,stockView}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const connect=async()=>{
   const db=new Client({connectionString:url.href});
   await db.connect();
@@ -565,6 +570,8 @@ async function trialProof() {
   assert.deepEqual(await strike(second,op,0),same[0]);
   const end=await snapshot(first);
   assert.equal(end.revision,3);
+  await assert.rejects(trialRound(first,id,{fight:fight.id,operation:op,revision:0,
+    attack:'head',blocks:['legs','belly']}),/round_missing/);
   assert.equal(end.remaining,0);
   assert.deepEqual(end.game_state,{...opening,battleStones:0});
   await first.query('BEGIN');
@@ -574,6 +581,94 @@ async function trialProof() {
   } finally { await first.query('ROLLBACK'); }
   assert.deepEqual(await snapshot(second),end);
   console.log('PASS #466 trial strikes: 3 stones, two devices, rollback, stale saves, replay, floor 10 wave 1, empty');
+}
+
+async function roundProof() {
+  const id=uuid();
+  await first.query('INSERT INTO public.players(id,level,game_state) VALUES($1,1,$2)',
+    [id,{...state,trialLevel:10,battleStones:12}]);
+  await first.query('INSERT INTO stock_lab.stock(owner,evidence,belt,bag) VALUES($1,$2,$3,stock_lab.project($4,false))',
+    [id,uuid(),JSON.stringify(belt),JSON.stringify(bag)]);
+  await first.query('INSERT INTO attempt_lab.trial_openings VALUES($1,10,12)',[id]);
+  const session=attempts(first,id,stock);
+  const {id:fight}=await session.start(uuid(),'trial_10');
+  const cmd={fight,operation:uuid(),revision:0,attack:'belly',blocks:['head','chest']};
+  const readRound=()=>one(first,`SELECT t.revision,t.remaining,p.game_state,p.updated_at::text
+    FROM attempt_lab.trial_state t JOIN public.players p ON p.id=t.player WHERE player=$1`,[id]);
+  const start=await readRound();
+  await assert.rejects(trialRound(first,id,{...cmd,hero:{hp:10000}}),/round_invalid/);
+  await assert.rejects(trialRound(first,id,{...cmd,blocks:['head','head']}),/round_invalid/);
+  // Abort the last write, after playRound and the provisional stone debit.
+  await first.query(`CREATE FUNCTION attempt_lab.fail_round() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'test_round_failure'; END $$;
+    CREATE TRIGGER fail_round BEFORE UPDATE ON attempt_lab.strikes FOR EACH ROW
+    WHEN (current_setting('territory.round_fault',true)='on') EXECUTE FUNCTION attempt_lab.fail_round();
+    SET territory.round_fault='on'`);
+  await assert.rejects(trialRound(first,id,cmd),/test_round_failure/);
+  await first.query("SET territory.round_fault='off'");
+  assert.deepEqual(await readRound(),start);
+
+  const random=Math.random;
+  try {
+    // This single-process test fixes rolls only while exercising the fixture.
+    Math.random=()=>0.70;
+    const [a,b]=await Promise.all([trialRound(first,id,cmd),trialRound(second,id,cmd)]);
+    assert.deepEqual(a,b);
+    assert.equal(a.receipt.revision,1);
+    assert.equal(a.outcome.enemy.enemyId,'trial_10_wave_1');
+    assert.ok(a.outcome.enemy.hp<a.outcome.enemy.maxHp);
+    const after=await readRound();
+    assert.equal(after.remaining,11);
+    assert.deepEqual(after.game_state,{...start.game_state,battleStones:11});
+    Math.random=()=>{throw Error('unexpected repeat roll');};
+    assert.deepEqual(await trialRound(second,id,cmd),a);
+    await assert.rejects(trialRound(second,id,{...cmd,attack:'legs'}),/round_choice_changed/);
+    await assert.rejects(trialRound(second,id,{...cmd,blocks:['legs','head']}),/round_choice_changed/);
+    await assert.rejects(trialRound(first,id,{...cmd,operation:uuid()}),/trial_revision/);
+    await assert.rejects(trialRound(first,id,{...cmd,fight:uuid()}),/trial_operation_reused/);
+    await assert.rejects(trialRound(first,other,cmd),/trial_unverified/);
+    assert.deepEqual(await readRound(),after);
+
+    Math.random=()=>0.70;
+    const next={...cmd,revision:1,operation:uuid()};
+    const competing={...next,operation:uuid()};
+    const race=await Promise.allSettled([trialRound(first,id,next),trialRound(second,id,competing)]);
+    assert.equal(race.filter(x=>x.status==='fulfilled').length,1);
+    assert.match(race.find(x=>x.status==='rejected').reason.message,/trial_revision/);
+    const paid=race.find(x=>x.status==='fulfilled').value;
+    assert.ok(paid.outcome.enemy.hp<a.outcome.enemy.hp);
+    assert.equal((await readRound()).remaining,10);
+    const last={...cmd,revision:2,operation:uuid()};
+    Math.random=random;
+    assert.equal(execFileSync(process.execPath,[process.argv[1],'--round-child'],{
+      input:JSON.stringify({id,last}),encoding:'utf8',timeout:30000
+    }),'');
+    const saved=await one(first,'SELECT outcome FROM attempt_lab.strikes WHERE player=$1 AND operation=$2',
+      [id,last.operation]);
+    assert.equal((await readRound()).remaining,9);
+    Math.random=()=>{throw Error('unexpected repeat roll');};
+    const retry=await trialRound(second,id,last);
+    assert.deepEqual(retry.outcome,saved.outcome);
+    assert.equal(retry.receipt.revision,3);
+    assert.deepEqual(await trialRound(first,id,cmd),a);
+    await assert.rejects(first.query('UPDATE attempt_lab.strikes SET choice=NULL,outcome=NULL WHERE player=$1',[id]),
+      /round_sealed/);
+    await assert.rejects(first.query('DELETE FROM attempt_lab.strikes WHERE player=$1',[id]),/round_sealed/);
+
+    Math.random=()=>0.70;
+    let terminal=retry;
+    while (terminal.outcome.hero.hp>0 && terminal.outcome.enemy.hp>0) {
+      terminal=await trialRound(first,id,{...cmd,revision:terminal.receipt.revision,operation:uuid()});
+    }
+    const end=await readRound();
+    assert.ok(end.remaining>0);
+    await assert.rejects(trialRound(second,id,{...cmd,revision:end.revision,operation:uuid()}),/round_terminal/);
+    await session.abandon(fight);
+    Math.random=()=>{throw Error('unexpected repeat roll');};
+    assert.deepEqual(await trialRound(first,id,cmd),a);
+    assert.deepEqual(await readRound(),end);
+  } finally { Math.random=random; }
+  console.log('PASS #466 trial round: atomic payment + playRound, two devices, rollback, lost response, replay without RNG');
 }
 
 async function scenario() {
@@ -738,6 +833,7 @@ async function scenario() {
   await restartProof('before');
   await restartProof('after');
   await trialProof();
+  await roundProof();
   console.log('PASS #125/#466 restart: process exit before/after COMMIT, receipt 1 with stock 2, no automatic retry');
   // End of this disposable scenario. Matching mirrors alone are not proof.
   await first.query('UPDATE stock_lab.openings SET revoked_at=now() WHERE owner=$1',[owner]);
@@ -748,7 +844,12 @@ async function scenario() {
 }
 try {
   if (process.argv[2]==='--restart-child') await restartChild(process.argv[3],process.argv[4]);
-  else if (process.argv[2]==='--strike-child') {
+  else if (process.argv[2]==='--round-child') {
+    await first.query("SET territory.trial_lab='synthetic'");
+    const {id,last}=JSON.parse(readFileSync(0,'utf8'));
+    await trialRound(first,id,last);
+    process.exit(0);
+  } else if (process.argv[2]==='--strike-child') {
     await first.query("SET territory.trial_lab='synthetic'");
     await first.query('SELECT attempt_lab.strike($1,$2,$3,$4)',JSON.parse(readFileSync(0,'utf8')));
     process.exit(0);
