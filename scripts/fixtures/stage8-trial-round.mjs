@@ -45,7 +45,7 @@ async function currentTrial(db,owner) {
       AND p.game_state->'trialLevel'=to_jsonb(t.floor_no)
       AND p.game_state->'battleStones'=to_jsonb(t.remaining)
       AND stock_lab.reconcile(t.player,p.game_state)='matched'
-      AND (s.outcome IS NOT NULL OR (s.operation IS NULL AND t.revision=coalesce(f.restart_revision,0)))`,[owner]);
+      AND (s.outcome IS NOT NULL OR (s.operation IS NULL AND t.revision=f.opening_revision))`,[owner]);
   if (!state) return null;
   const {fight,revision,outcome}=state;
   const hero=await afterDrinks(db,owner,fight,revision,outcome?.hero ?? initialHero());

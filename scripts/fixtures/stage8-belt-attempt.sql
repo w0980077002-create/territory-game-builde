@@ -17,9 +17,10 @@ CREATE TABLE attempt_lab.fights(
   opening jsonb NOT NULL CHECK (jsonb_typeof(opening)='array' AND jsonb_array_length(opening)=7),
   wins integer NOT NULL CHECK(wins>=0),
   restarted_from uuid UNIQUE REFERENCES attempt_lab.fights(id),
-  restart_revision integer CHECK (restart_revision>=0),
+  opening_revision integer CHECK (opening_revision>=0),
   quota_root uuid REFERENCES attempt_lab.fights(id),
-  CHECK (num_nonnulls(restarted_from,restart_revision,quota_root) IN (0,3)),
+  CHECK ((restarted_from IS NULL)=(quota_root IS NULL)),
+  CHECK ((encounter LIKE 'trial\_%')=(opening_revision IS NOT NULL)),
   finished boolean NOT NULL DEFAULT false,
   abandoned boolean NOT NULL DEFAULT false CHECK (NOT abandoned OR finished)
 );

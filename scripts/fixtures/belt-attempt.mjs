@@ -50,9 +50,20 @@ export function attempts(db, owner, stock) {
         }
         const active = await one('SELECT * FROM attempt_lab.fights WHERE player=$1 AND NOT finished',[owner]);
         if (active && active.encounter !== encounter) throw Error('attempt_active');
-        const session = active ?? await one(`INSERT INTO attempt_lab.fights(id,player,encounter,opening,wins)
-          VALUES(gen_random_uuid(),$1,$2,$3,$4) RETURNING *`,
-          [owner,encounter,JSON.stringify(await stock.read(db,owner)),player.arena_wins]);
+        // Explicit abandon + start has no predecessor link. Pin the global
+        // strike revision under the same owner lock as the belt snapshot.
+        let openingRevision=null;
+        if (!active && encounter.startsWith('trial_')) {
+          const trial=await one(`SELECT revision FROM attempt_lab.trial_state
+            WHERE player=$1 AND 'trial_'||floor_no=$2 AND won_by IS NULL AND remaining>0
+              AND current_database()='territory_stage8_ci'
+              AND current_setting('territory.trial_lab',true)='synthetic'`,[owner,encounter]);
+          if (!trial) throw Error('trial_unavailable');
+          openingRevision=trial.revision;
+        }
+        const session = active ?? await one(`INSERT INTO attempt_lab.fights(id,player,encounter,opening,wins,opening_revision)
+          VALUES(gen_random_uuid(),$1,$2,$3,$4,$5) RETURNING *`,
+          [owner,encounter,JSON.stringify(await stock.read(db,owner)),player.arena_wins,openingRevision]);
         await db.query('INSERT INTO attempt_lab.starts(player,operation,fight) VALUES($1,$2,$3)',[owner,id,session.id]);
         return session;
       });
@@ -67,10 +78,10 @@ export function attempts(db, owner, stock) {
           AND current_database()='territory_stage8_ci'
           AND current_setting('territory.trial_lab',true)='synthetic'`,[owner,id]);
         if (!old) throw Error('restart_missing');
-        const prior=await one(`SELECT id,encounter,finished,restart_revision FROM attempt_lab.fights
+        const prior=await one(`SELECT id,encounter,finished,opening_revision FROM attempt_lab.fights
           WHERE player=$1 AND restarted_from=$2`,[owner,id]);
         if (prior) {
-          if (prior.finished || prior.restart_revision!==strikeRevision ||
+          if (prior.finished || prior.opening_revision!==strikeRevision ||
               old.closing_revision!==String(stockRevision)) throw Error('restart_superseded');
           // No cached wave or balance: the successor may already have advanced.
           return {id:prior.id,encounter:prior.encounter};
@@ -94,7 +105,7 @@ export function attempts(db, owner, stock) {
           [owner,id]);
         // Inherit the initial belt and the same usage budget across reloads.
         const next=await one(`INSERT INTO attempt_lab.fights
-          (id,player,encounter,opening,wins,restarted_from,restart_revision,quota_root)
+          (id,player,encounter,opening,wins,restarted_from,opening_revision,quota_root)
           SELECT gen_random_uuid(),player,encounter,opening,wins,id,$3,coalesce(quota_root,id)
           FROM attempt_lab.fights WHERE player=$1 AND id=$2 AND finished AND abandoned
           RETURNING id,encounter`,[owner,id,strikeRevision]);
@@ -132,16 +143,20 @@ export function attempts(db, owner, stock) {
             !['hp','attack','defense','critChance'].includes(effect?.stat) ||
             !Number.isFinite(effect.value) || effect.value<=0 || effect.value>1000000)
           throw Error('attempt_item');
-        const uses = (await db.query(`SELECT u.slot FROM attempt_lab.uses u
+        // The slot count belongs to this opening belt. The five-dose
+        // budget spans all attempts on the one registered trial floor.
+        const trial=session.encounter.startsWith('trial_');
+        const uses = (await db.query(`SELECT u.slot,f.opening->u.slot AS original,
+            coalesce(f.quota_root,f.id)=$2 AS same_opening FROM attempt_lab.uses u
           JOIN attempt_lab.fights f ON f.id=u.fight AND f.player=u.player
-          WHERE f.player=$1 AND coalesce(f.quota_root,f.id)=$2`,[owner,session.quota_root??id])).rows;
-        const used = uses.filter(row => row.slot===slot).length;
+          WHERE f.player=$1 AND (coalesce(f.quota_root,f.id)=$2 OR f.encounter=$3)`,
+          [owner,session.quota_root??id,trial?session.encounter:null])).rows;
+        const used = uses.filter(row => row.same_opening && row.slot===slot).length;
         if (!canSpendSnapshottedBattleCharge(session.opening,live,slot,used) ||
             !isDeepStrictEqual({...original,qty:original.qty-used},live[slot]))
           throw Error('attempt_changed');
-        if (uses.filter(row => sameBeltKind(original,session.opening[row.slot])).length>=BELT_STACK)
+        if (uses.filter(row => sameBeltKind(original,row.original)).length>=BELT_STACK)
           throw Error('attempt_limit');
-        const trial=session.encounter.startsWith('trial_');
         if (!trial && strikeRevision!==null) throw Error('dose_revision');
         const hero=trial ? await trialDrink(db,owner,session,strikeRevision,original) : null;
         // A failed debit rolls back the reservation along with any stock writes.

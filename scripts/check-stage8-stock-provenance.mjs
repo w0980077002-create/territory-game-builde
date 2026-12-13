@@ -753,10 +753,14 @@ async function reloadProof(id,command,receipt,readState) {
   assert.equal(await check(end.game_state,id),'matched');
   assert.deepEqual(await one(first,`SELECT count(*)::int total,count(*) FILTER (WHERE NOT finished)::int active
     FROM attempt_lab.fights WHERE player=$1`,[id]),{total:3,active:1});
+  await a.abandon(latest.id);
+  const reopened=await b.start(uuid(),'trial_10');
+  await assert.rejects(a.consume(reopened.id,uuid(),5,1,'belt_1',36),/attempt_limit/);
+  assert.deepEqual(await readState(),end);
   await first.query('UPDATE stock_lab.openings SET revoked_at=now() WHERE owner=$1',[id]);
-  await assert.rejects(b.restartTrial(latest.id,36,5),/restart_unverified/);
+  await assert.rejects(b.restartTrial(reopened.id,36,5),/restart_unverified/);
   assert.equal(await b.resumeTrial(),null);
-  assert.deepEqual(await a.active(),latest);
+  assert.equal((await a.active()).id,reopened.id);
   console.log('PASS #466 resume: fresh connection, no operation id, heal, boss, restart, terminal, revoked proof');
   console.log('PASS #466 reload: wave 1 same floor, two devices, rollback, lost response, stale fight, 5 doses across 3 attempts');
 }
@@ -995,6 +999,24 @@ async function doseProof(race=false) {
     (SELECT count(*)::int FROM attempt_lab.uses WHERE player=p.id) doses
     FROM stock_lab.stock s JOIN public.players p ON p.id=s.owner
     JOIN attempt_lab.trial_state t ON t.player=p.id WHERE p.id=$1`,[id]);
+  if (race==='abandon') {
+    await trialRound(first,id,cmd);
+    await a.abandon(fight);
+    const [left,right]=await Promise.all([a.start(uuid(),'trial_10'),b.start(uuid(),'trial_10')]);
+    assert.equal(left.id,right.id);
+    const resumed=await b.resumeTrial();
+    assert.deepEqual([resumed.fight,resumed.revision,resumed.remaining,resumed.wave],[left.id,1,11,1]);
+    assert.equal((await a.start(uuid(),'trial_10')).id,left.id);
+    await assert.rejects(a.consume(left.id,uuid(),0,1,'belt_1',0),/dose_revision/);
+    const paid=await a.consume(left.id,uuid(),0,1,'belt_1',1);
+    assert.equal(paid.hero.attack,25);
+    assert.deepEqual((await b.resumeTrial()).hero,paid.hero);
+    const hit=await trialRound(second,id,{...cmd,fight:left.id,revision:1,operation:uuid()});
+    assert.deepEqual([hit.outcome.wave,hit.outcome.hero.attack],[1,25]);
+    assert.equal((await snapshot()).remaining,10);
+    console.log('PASS #466 abandon + start: two devices, resume before strike, dose, stale revision, no refund');
+    return;
+  }
   if (race) {
     // Different commands on the same initial revision, one player lock.
     const [drink,hit]=await Promise.allSettled([a.consume(...args),trialRound(second,id,cmd)]);
@@ -1248,6 +1270,7 @@ async function scenario() {
   await restartProof('after');
   await trialProof();
   await roundProof();
+  await doseProof('abandon');
   await doseProof(true);
   await doseProof();
   await first.query(`CREATE FUNCTION attempt_lab.fail_chest() RETURNS trigger LANGUAGE plpgsql AS $$
