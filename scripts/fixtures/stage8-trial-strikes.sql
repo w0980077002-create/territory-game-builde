@@ -47,14 +47,31 @@ REVOKE ALL ON FUNCTION attempt_lab.seal_round() FROM PUBLIC,anon,authenticated,s
 CREATE TRIGGER seal_round BEFORE UPDATE OR DELETE ON attempt_lab.strikes
   FOR EACH ROW EXECUTE FUNCTION attempt_lab.seal_round();
 
+-- One verified final operation for this isolated floor. The existing
+-- territory_reserve_trial_chest_v1 trigger alone creates the sealed chest.
+CREATE TABLE attempt_lab.trial_wins (
+  player uuid NOT NULL,
+  floor_no integer NOT NULL CHECK (floor_no BETWEEN 1 AND 10000),
+  operation uuid NOT NULL,
+  PRIMARY KEY(player,floor_no),
+  FOREIGN KEY(player,operation) REFERENCES attempt_lab.strikes(player,operation),
+  FOREIGN KEY(player,floor_no) REFERENCES territory_private.trial_chest_v1(player_id,floor)
+    DEFERRABLE INITIALLY DEFERRED
+);
+ALTER TABLE attempt_lab.trial_wins ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON attempt_lab.trial_wins FROM PUBLIC,anon,authenticated,service_role;
+
 -- No second mutable counter. One contiguous receipt per paid strike.
 CREATE VIEW attempt_lab.trial_state WITH (security_invoker=true) AS
-  SELECT t.player,t.floor_no,count(s.operation)::int AS revision,
+  SELECT t.player,t.floor_no,w.operation AS won_by,
+    t.floor_no+CASE WHEN w.operation IS NULL THEN 0 ELSE 1 END AS saved_floor,
+    count(s.operation)::int AS revision,
     t.stones-count(s.operation)::int AS remaining
   FROM attempt_lab.trial_openings t
+  LEFT JOIN attempt_lab.trial_wins w USING(player,floor_no)
   LEFT JOIN attempt_lab.strikes s ON s.player=t.player
   LEFT JOIN attempt_lab.fights f ON f.id=s.fight
-  GROUP BY t.player
+  GROUP BY t.player,w.operation
   HAVING count(s.operation)=coalesce(max(s.revision),0) AND count(s.operation)<=t.stones
     AND count(s.operation) FILTER (WHERE f.player=t.player AND f.encounter='trial_'||t.floor_no)=count(s.operation);
 REVOKE ALL ON attempt_lab.trial_state FROM PUBLIC,anon,authenticated,service_role;
@@ -64,7 +81,11 @@ BEGIN
   IF EXISTS (SELECT FROM attempt_lab.trial_openings WHERE player=NEW.id)
     AND NOT EXISTS (SELECT FROM attempt_lab.trial_state WHERE player=NEW.id
       AND NEW.game_state->'battleStones'=to_jsonb(remaining)
-      AND NEW.game_state->'trialLevel'=to_jsonb(floor_no))
+      AND NEW.game_state->'trialLevel'=to_jsonb(saved_floor)
+      AND (OLD.game_state->'trialLevel' IS DISTINCT FROM NEW.game_state->'trialLevel'
+        OR (OLD.game_state->'trialChestClaims' IS NOT DISTINCT FROM NEW.game_state->'trialChestClaims'
+        AND OLD.game_state->'trialChestUnopenedFloors' IS NOT DISTINCT FROM NEW.game_state->'trialChestUnopenedFloors'
+        AND OLD.game_state->'trialChestOpenedFloors' IS NOT DISTINCT FROM NEW.game_state->'trialChestOpenedFloors')))
   THEN RAISE EXCEPTION 'trial_snapshot_conflict'; END IF;
   RETURN NEW;
 END $$;
@@ -87,14 +108,14 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'trial_unavailable'; END IF;
   SELECT * INTO current_trial FROM attempt_lab.trial_state WHERE player=uid;
   IF NOT FOUND OR snapshot->'battleStones' IS DISTINCT FROM to_jsonb(current_trial.remaining)
-    OR snapshot->'trialLevel' IS DISTINCT FROM to_jsonb(current_trial.floor_no)
+    OR snapshot->'trialLevel' IS DISTINCT FROM to_jsonb(current_trial.saved_floor)
   THEN RAISE EXCEPTION 'trial_unverified'; END IF;
   SELECT * INTO paid FROM attempt_lab.strikes WHERE player=uid AND operation=op;
   IF FOUND THEN
     IF paid.fight IS DISTINCT FROM session_id OR paid.revision-1 IS DISTINCT FROM expected
     THEN RAISE EXCEPTION 'trial_operation_reused'; END IF;
   ELSE
-    IF NOT EXISTS (SELECT FROM attempt_lab.fights WHERE player=uid AND id=session_id
+    IF current_trial.won_by IS NOT NULL OR NOT EXISTS (SELECT FROM attempt_lab.fights WHERE player=uid AND id=session_id
       AND NOT finished AND encounter='trial_'||current_trial.floor_no)
     THEN RAISE EXCEPTION 'trial_inactive'; END IF;
     IF expected IS DISTINCT FROM current_trial.revision THEN RAISE EXCEPTION 'trial_revision'; END IF;
@@ -108,4 +129,60 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION attempt_lab.guard_trial(),attempt_lab.strike(uuid,uuid,uuid,integer)
   FROM PUBLIC,anon,authenticated,service_role;
+-- Reservation only, on a disposable clone. No wallet, draw or prize writes.
+CREATE FUNCTION attempt_lab.reserve_win(uid uuid, op uuid) RETURNS jsonb
+LANGUAGE plpgsql SET search_path='' AS $$
+DECLARE
+  saved jsonb;
+  t attempt_lab.trial_state%ROWTYPE;
+  session_id uuid;
+  claims jsonb;
+  pending jsonb;
+  chest text;
+BEGIN
+  IF current_database()<>'territory_stage8_ci'
+    OR current_setting('territory.trial_lab',true) IS DISTINCT FROM 'synthetic'
+  THEN RAISE EXCEPTION 'trial_lab_only'; END IF;
+  SELECT game_state INTO saved FROM public.players WHERE id=uid AND banned IS NOT TRUE FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'win_unavailable'; END IF;
+  SELECT * INTO t FROM attempt_lab.trial_state WHERE player=uid;
+  IF NOT FOUND OR saved->'battleStones' IS DISTINCT FROM to_jsonb(t.remaining)
+    OR saved->'trialLevel' IS DISTINCT FROM to_jsonb(t.saved_floor)
+    OR stock_lab.reconcile(uid,saved) IS DISTINCT FROM 'matched'
+  THEN RAISE EXCEPTION 'win_unverified'; END IF;
+
+  SELECT s.fight INTO session_id
+    FROM attempt_lab.strikes s JOIN attempt_lab.fights f ON f.id=s.fight AND f.player=s.player
+    WHERE s.player=uid AND s.operation=op AND s.revision=t.revision
+      AND NOT f.abandoned AND f.finished=(t.won_by IS NOT NULL)
+      AND s.outcome->>'decision'='won' AND s.outcome->'enemy'->'isBoss'='true'::jsonb
+      AND s.outcome->'enemy'->'hp'='0'::jsonb
+      AND s.outcome->'enemy'->>'enemyId'='trial_'||t.floor_no||'_wave_'||(s.outcome->>'wave');
+  IF NOT FOUND THEN RAISE EXCEPTION 'win_not_final'; END IF;
+  claims:=coalesce(saved->'trialChestClaims','[]');
+  pending:=coalesce(saved->'trialChestUnopenedFloors','[]');
+  IF jsonb_typeof(claims)<>'array' OR jsonb_typeof(pending)<>'array'
+  THEN RAISE EXCEPTION 'win_history_conflict'; END IF;
+  IF t.won_by IS NULL THEN
+    IF EXISTS (SELECT FROM territory_private.trial_chest_v1 WHERE player_id=uid AND floor=t.floor_no)
+      OR EXISTS (SELECT FROM jsonb_array_elements_text(claims || pending ||
+        coalesce(saved->'trialChestOpenedFloors','[]')) x WHERE x.value=t.floor_no::text)
+    THEN RAISE EXCEPTION 'win_history_conflict'; END IF;
+    INSERT INTO attempt_lab.trial_wins VALUES(uid,t.floor_no,op);
+    UPDATE attempt_lab.fights SET finished=true WHERE id=session_id AND player=uid AND NOT finished;
+    IF NOT FOUND THEN RAISE EXCEPTION 'win_not_final'; END IF;
+    UPDATE public.players SET game_state=saved || jsonb_build_object(
+      'trialLevel',t.floor_no+1,'trialChestClaims',claims||to_jsonb(t.floor_no),
+      'trialChestUnopenedFloors',pending||to_jsonb(t.floor_no)),
+      updated_at=greatest(clock_timestamp(),updated_at+interval '1 millisecond')
+      WHERE id=uid;
+    IF NOT FOUND THEN RAISE EXCEPTION 'win_write_failed'; END IF;
+  ELSIF t.won_by<>op OR NOT claims @> jsonb_build_array(t.floor_no)
+    OR NOT pending @> jsonb_build_array(t.floor_no)
+  THEN RAISE EXCEPTION 'win_history_conflict'; END IF;
+  SELECT tier INTO STRICT chest FROM territory_private.trial_chest_v1
+    WHERE player_id=uid AND floor=t.floor_no;
+  RETURN jsonb_build_object('operation',op,'fight',session_id,'floor',t.floor_no,'tier',chest);
+END $$;
+REVOKE ALL ON FUNCTION attempt_lab.reserve_win(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
 COMMIT;

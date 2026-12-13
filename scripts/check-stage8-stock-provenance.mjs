@@ -747,26 +747,89 @@ async function reloadProof(id,command,receipt,readState) {
   console.log('PASS #466 reload: wave 1 same floor, two devices, rollback, lost response, stale fight, 5 doses across 3 attempts');
 }
 
+async function winProof(id,command,round,end,readState,lostReply) {
+  const reserve=async(db,op=command.operation,owner=id)=>(await one(db,
+    'SELECT attempt_lab.reserve_win($1,$2) AS receipt',[owner,op])).receipt;
+  const counts=()=>one(first,`SELECT
+    (SELECT count(*)::int FROM attempt_lab.trial_wins WHERE player=$1) wins,
+    (SELECT count(*)::int FROM territory_private.trial_chest_v1 WHERE player_id=$1) chests`,[id]);
+  const none={wins:0,chests:0};
+  assert.deepEqual(await counts(),none);
+  for (const trialLevel of [10,11]) {
+    const forged={...end.game_state,trialLevel,trialChestClaims:[1,10],trialChestUnopenedFloors:[10]};
+    await assert.rejects(first.query('UPDATE public.players SET game_state=$1 WHERE id=$2',[forged,id]),
+      /trial_snapshot_conflict/);
+    assert.deepEqual(await counts(),none);
+  }
+  await assert.rejects(reserve(first,uuid()),/win_not_final/);
+  await assert.rejects(reserve(first,command.operation,other),/win_unverified/);
+  if (round.outcome.decision!=='won') {
+    await assert.rejects(reserve(second),/win_not_final/);
+    assert.deepEqual(await readState(),end);
+    assert.deepEqual(await counts(),none);
+    return;
+  }
+  const previous=await one(first,'SELECT operation FROM attempt_lab.strikes WHERE player=$1 AND revision=35',[id]);
+  await assert.rejects(reserve(second,previous.operation),/win_not_final/);
+  for (const role of ['anon','authenticated','service_role']) {
+    await second.query('SET ROLE '+role);
+    try { await assert.rejects(reserve(second),/permission denied/); }
+    finally { await second.query('RESET ROLE'); }
+  }
+  // An already reserved floor must not be adopted as a fresh victory.
+  await first.query('BEGIN');
+  try {
+    await first.query("INSERT INTO territory_private.trial_chest_v1 VALUES($1,10,'guardian')",[id]);
+    await assert.rejects(reserve(first),/win_history_conflict/);
+  } finally { await first.query('ROLLBACK'); }
+  await first.query("SET territory.chest_fault='on'");
+  await assert.rejects(reserve(first),/test_chest_failure/);
+  await first.query("SET territory.chest_fault='off'");
+  assert.deepEqual(await counts(),none);
+  assert.deepEqual(await readState(),end);
+  assert.equal((await attempts(second,id,stock).active()).id,command.fight);
+  if (lostReply) {
+    assert.equal(execFileSync(process.execPath,[process.argv[1],'--win-child'],{
+      input:JSON.stringify([id,command.operation]),encoding:'utf8',timeout:30000
+    }),'');
+    assert.deepEqual(await counts(),{wins:1,chests:1});
+  }
+  const [a,b]=await Promise.all([reserve(first),reserve(second)]);
+  assert.deepEqual(a,b);
+  assert.deepEqual(a,{operation:command.operation,fight:command.fight,floor:10,tier:'guardian'});
+  assert.deepEqual(await counts(),{wins:1,chests:1});
+  const after=await readState();
+  assert.deepEqual([after.gold,after.gems,after.remaining],[end.gold,end.gems,end.remaining]);
+  assert.deepEqual(after.game_state,{...end.game_state,trialLevel:11,
+    trialChestClaims:[1,10],trialChestUnopenedFloors:[10]});
+  assert.equal(await attempts(second,id,stock).active(),null);
+  assert.deepEqual(await trialRound(second,id,command),round);
+  assert.deepEqual(await reserve(first),a);
+  await assert.rejects(first.query('UPDATE public.players SET game_state=$1 WHERE id=$2',
+    [end.game_state,id]),/trial_snapshot_conflict/);
+  assert.deepEqual(await readState(),after);
+}
+
 // Fixed rolls and zones make each boundary reproducible. These counts are
 // test vectors for this synthetic hero, never prices or progression rules.
 async function waveProof(stones,expected,reload=false) {
   const id=uuid();
   const slots=reload?[{...potion,id:'belt_0',qty:3},{...potion,id:'belt_1',qty:3},null,null,null,null,null]:belt;
   await first.query('INSERT INTO public.players(id,level,game_state,arena_wins) VALUES($1,1,$2,100)',
-    [id,{...state,belt:slots,trialLevel:10,battleStones:stones}]);
+    [id,{...state,belt:slots,trialLevel:10,battleStones:stones,trialChestClaims:[1],trialChestOpenedFloors:[1]}]);
   await first.query('INSERT INTO stock_lab.stock(owner,evidence,belt,bag) VALUES($1,$2,$3,stock_lab.project($4,false))',
     [id,uuid(),JSON.stringify(slots),JSON.stringify(bag)]);
   await first.query('INSERT INTO attempt_lab.trial_openings VALUES($1,10,$2)',[id,stones]);
   await first.query(`INSERT INTO stock_lab.openings(evidence,owner,reviewer,valid_until,belt,bag)
     SELECT evidence,owner,'synthetic',now()+interval '1 hour',belt,bag FROM stock_lab.stock WHERE owner=$1`,[id]);
   const {id:fight}=await attempts(first,id,stock).start(uuid(),'trial_10');
-  const readState=()=>one(second,`SELECT remaining,revision,game_state,updated_at::text
+  const readState=()=>one(second,`SELECT remaining,revision,game_state,gold,gems,updated_at::text
     FROM attempt_lab.trial_state JOIN public.players ON id=player WHERE player=$1`,[id]);
   const before=await readState();
   const random=Math.random;
   try {
     Math.random=()=>0.70;
-    let prior;
+    let prior,finalCommand,finalRound;
     const boundaries=[];
     for (let revision=0;revision<Math.min(stones,49);revision++) {
       const command={fight,operation:uuid(),revision,attack:'belly',blocks:['belly','legs']};
@@ -791,6 +854,8 @@ async function waveProof(stones,expected,reload=false) {
         return await reloadProof(id,command,a,readState);
       }
       prior=outcome;
+      finalCommand=command;
+      finalRound=a;
       if (outcome.decision!=='continue') {
         Math.random=()=>{throw Error('boundary replay rolled again');};
         assert.deepEqual(await trialRound(second,id,command),a);
@@ -807,6 +872,7 @@ async function waveProof(stones,expected,reload=false) {
       attack:'belly',blocks:['belly','legs']}),end.remaining===0?/trial_empty/:/round_terminal/);
     await assert.rejects(attempts(first,id,stock).restartTrial(fight,end.revision,0),/restart_terminal/);
     assert.deepEqual(await readState(),end);
+    await winProof(id,finalCommand,finalRound,end,readState,stones===50);
   } finally { Math.random=random; }
 }
 
@@ -973,8 +1039,13 @@ async function scenario() {
   await restartProof('after');
   await trialProof();
   await roundProof();
+  await first.query(`CREATE FUNCTION attempt_lab.fail_chest() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'test_chest_failure'; END $$;
+    CREATE TRIGGER fail_chest BEFORE INSERT ON territory_private.trial_chest_v1 FOR EACH ROW
+    WHEN (current_setting('territory.chest_fault',true)='on') EXECUTE FUNCTION attempt_lab.fail_chest()`);
   await waveProof(50,null,true);
   for (const n of [35,48,49,50]) await waveProof(n,n>=49?'won':'out_of_stones');
+  console.log('PASS #466 sealed chest: boss proof, last stone, one reservation, two devices, rollback, lost reply');
   console.log('PASS #466 waves: 35 intermediate loss, 48 boss alive, 49 last stone win, 50 spare, two devices');
   console.log('PASS #125/#466 restart: process exit before/after COMMIT, receipt 1 with stock 2, no automatic retry');
   // End of this disposable scenario. Matching mirrors alone are not proof.
@@ -986,7 +1057,11 @@ async function scenario() {
 }
 try {
   if (process.argv[2]==='--restart-child') await restartChild(process.argv[3],process.argv[4]);
-  else if (process.argv[2]==='--reload-child') {
+  else if (process.argv[2]==='--win-child') {
+    await first.query("SET territory.trial_lab='synthetic'");
+    await first.query('SELECT attempt_lab.reserve_win($1,$2)',JSON.parse(readFileSync(0,'utf8')));
+    process.exit(0);
+  } else if (process.argv[2]==='--reload-child') {
     await first.query("SET territory.trial_lab='synthetic'");
     const {id,fight}=JSON.parse(readFileSync(0,'utf8'));
     await attempts(first,id,stock).restartTrial(fight,36,2);
