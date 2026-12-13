@@ -10,13 +10,14 @@ assert(['postgres:','postgresql:'].includes(url.protocol) && url.hostname==='127
   && url.pathname==='/territory_stage8_ci' && !url.search && !url.hash);
 const fixture=file=>readFileSync('scripts/fixtures/'+file,'utf8');
 const bundle=await build({stdin:{contents:`
-  export { recoverDaily, dailyView } from './stage8-daily-recovery.mjs';
+  export { recoverDaily, dailyView, stockView } from './stage8-daily-recovery.mjs';
+  export { transferOrRefresh } from './stage8-transfer-refresh.mjs';
   export { transfer } from './belt-transfer.mjs';
   export { refill } from './vip-refill.mjs';
   export { attempts } from './belt-attempt.mjs';
 `,resolveDir:process.cwd()+'/scripts/fixtures'},
   bundle:true,platform:'node',format:'esm',write:false});
-const {attempts,transfer,refill,recoverDaily,dailyView}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const {attempts,transfer,transferOrRefresh,refill,recoverDaily,dailyView,stockView}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const connect=async()=>{
   const db=new Client({connectionString:url.href});
   await db.connect();
@@ -316,8 +317,28 @@ async function exerciseDaily({ticket,lot,day},before) {
   } finally { await first.query('ROLLBACK'); }
   await transfer(first,owner,{action:'return',index:0,revision:after.revision,operation:uuid()});
   const returned=await read();
-  await transfer(second,owner,{action:'equip',index:returned.bag.findIndex(x=>x.id===lot.id),
-    revision:returned.revision,operation:uuid()});
+  // Both devices saw the old bag. The first returned a belt lot, so a
+  // matching external id at the same position can now mean a different lot.
+  const index=after.bag.findIndex((item,i)=>item.id===returned.bag[i]?.id &&
+    item.qty!==returned.bag[i].qty);
+  assert.ok(index>=0,'fixture must change a lot without changing its external id');
+  const stale=Object.freeze({action:'equip',index,revision:after.revision,operation:uuid()});
+  const refresh=await transferOrRefresh(second,owner,stale);
+  assert.deepEqual(refresh,{status:'reselect',stock:{owner,revision:String(returned.revision),
+    bag:returned.bag,belt:returned.belt}});
+  assert.equal((await one(first,'SELECT count(*)::int n FROM stock_lab.receipts WHERE operation=$1',
+    [stale.operation])).n,0);
+  assert.deepEqual(await read(),returned);
+  await assert.rejects(transferOrRefresh(second,owner,{...stale,revision:returned.revision+1}),
+    /transfer_refresh_unverified/);
+  // Explicit new choice with a new operation, never rebase the old index.
+  const selected={action:'equip',index:refresh.stock.bag.findIndex(x=>x.id===lot.id),
+    revision:Number(refresh.stock.revision),operation:uuid()};
+  const confirmed=await transferOrRefresh(second,owner,selected);
+  assert.equal(confirmed.status,'confirmed');
+  assert.equal(confirmed.receipt.operation,selected.operation);
+  await assert.rejects(transferOrRefresh(first,owner,{...stale,operation:selected.operation}),
+    /transfer_operation_reused/);
   const loaded=await read();
   assert.equal(loaded.belt[0].qty,5);
   assert.deepEqual(loaded.belt[0].effect,lot.effect);
@@ -327,6 +348,12 @@ async function exerciseDaily({ticket,lot,day},before) {
   const spent=await battles.consume(...args);
   assert.equal(spent.remaining,4);
   const moved=await read();
+  const staleDebit=uuid();
+  await assert.rejects(attempts(second,owner,stock).consume(fight,staleDebit,loaded.revision,0,loaded.belt[0].id),
+    /stock_revision/);
+  assert.equal((await one(first,'SELECT count(*)::int n FROM attempt_lab.uses WHERE operation=$1',
+    [staleDebit])).n,0);
+  await assert.rejects(transferOrRefresh(second,owner,stale),/transfer_active/);
   assert.equal(moved.belt[0].qty,4);
   assert.equal(moved.bag.some(row=>row.id===lot.id),false);
   const reconnect=await connect();
@@ -343,7 +370,17 @@ async function exerciseDaily({ticket,lot,day},before) {
   assert.deepEqual(await read(),moved);
   assert.equal(await check(moved.game_state),'matched');
   await battles.abandon(fight);
+  assert.deepEqual(await transferOrRefresh(first,owner,selected),confirmed);
+  const back=await transferOrRefresh(second,owner,{action:'return',index:0,
+    revision:loaded.revision,operation:uuid()});
+  assert.equal(back.status,'reselect');
+  const current={owner,revision:String(moved.revision)};
+  assert.equal(stockView(current,refresh.stock),null);
+  assert.equal(stockView({...current,owner:other},back.stock),null);
+  assert.deepEqual(stockView(current,back.stock),back.stock);
+  assert.deepEqual(back.stock.belt,moved.belt);
   assert.deepEqual(await read(),moved);
+  console.log('PASS #125/#466 transfer refresh: same id shifted, no automatic retry, stale debit, receipt replay');
   console.log('PASS #125/#466 daily: 5 granted, 1 spent, 4 left after reconnect and replay, two sessions, rollback, tamper');
 }
 
@@ -506,6 +543,10 @@ async function scenario() {
   assert.equal((await one(first,'SELECT count(*)::int n FROM stock_lab.movements')).n,3);
   await exerciseDaily(daily,equipped);
   await recoveryProof(daily);
+  // End of this disposable scenario. Matching mirrors alone are not proof.
+  await first.query('UPDATE stock_lab.openings SET revoked_at=now() WHERE owner=$1',[owner]);
+  await assert.rejects(transferOrRefresh(second,owner,{...back,operation:uuid()}),
+    /transfer_refresh_unverified/);
   console.log('PASS #466 VIP, return, equip, replay, missing proof, altered lots');
   console.log('PASS #125/#466 read-only: opening, debit, award, concurrent commit, stale snapshot, gaps, revoked evidence, equal-total lot swaps');
 }

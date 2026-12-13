@@ -19,7 +19,12 @@ export async function recoverDaily(db, owner, day) {
 // A reply can race a spend, an account switch or a new daily request.
 // No invocation of claimDaily, even on timeout. No calendar/wallet writes.
 export function dailyView({owner,day,revision}, reply) {
-  if (!reply || reply.owner!==owner || reply.day!==day ||
+  if (!reply || reply.day!==day) return null;
+  return stockView({owner,revision},reply);
+}
+
+export function stockView({owner,revision}, reply) {
+  if (!reply || reply.owner!==owner ||
       !Array.isArray(reply.bag) || !Array.isArray(reply.belt) || reply.belt.length!==7 ||
       ![revision,reply.revision].every(v=>typeof v==='string' && /^(0|[1-9][0-9]*)$/.test(v)) ||
       BigInt(reply.revision)<BigInt(revision)) return null;
