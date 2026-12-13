@@ -65,8 +65,10 @@ export const isSlotOpen = (i: number, c: BeltContext) => BELT_RULES[i].check(c).
 export const canBelt = (item: InventoryItem) =>
   (item.type === 'potion' || item.type === 'elixir' || item.type === 'arena') && !isElixirExpired(item);
 
+type BeltKind = Pick<InventoryItem, 'type' | 'name' | 'rarity' | 'arenaEffect' | 'effect'>;
+
 /** One consumable kind can occupy only one unlocked belt slot. */
-export const sameBeltKind = (a: InventoryItem, b: InventoryItem): boolean =>
+export const sameBeltKind = (a: BeltKind, b: BeltKind): boolean =>
   a.type === b.type && a.name === b.name && a.rarity === b.rarity
   && a.arenaEffect === b.arenaEffect
   && JSON.stringify(a.effect ?? null) === JSON.stringify(b.effect ?? null);

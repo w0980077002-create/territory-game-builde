@@ -13,6 +13,7 @@ const module = { exports: {} };
 vm.runInNewContext(pg.outputText, {
   module, exports: module.exports,
   require: name => {
+    if (name === './belt') return {};
     if (name === './actions') return { grantRewards: () => {}, updateProgress: () => {} };
     if (name === './live') return { useLive: { get: () => ({ goldX2: false }) } };
     if (name === './weeklyQuests') return { calendarDayKey: () => 'today', previousCalendarDayKey: () => 'yesterday' };

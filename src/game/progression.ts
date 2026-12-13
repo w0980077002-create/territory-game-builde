@@ -1,6 +1,7 @@
 import type { GameState, InventoryItem } from './types';
 import { grantRewards, updateProgress } from './actions';
 import type { Enemy } from './types';
+import { sameBeltKind } from './belt';
 import { useLive } from './live';
 import { calendarDayKey, previousCalendarDayKey } from './weeklyQuests';
 import { trialChestTier } from './trialLoot';
@@ -15,7 +16,7 @@ export interface Reward {
   largeHealthPotions?: number;
 }
 
-/** Award the exact same 150-HP potion as the Shop. Stack by type/name, never mint equipment. */
+/** Award the exact same 150-HP potion as the Shop. Stack only with the same belt kind. */
 function addDailyHealthPotions(inventory: InventoryItem[], count: number): InventoryItem[] {
   if (!Number.isSafeInteger(count) || count <= 0) return inventory;
   // Same consumable as generateShopItems(1).shop_potion_hp_large. Keep these
@@ -28,20 +29,16 @@ function addDailyHealthPotions(inventory: InventoryItem[], count: number): Inven
     description: 'Восстанавливает 150 HP мгновенно',
     effect: { stat: 'hp' as const, value: 150, duration: 'instant' as const },
   };
-  const existing = inventory.find((item) => item.type === 'potion' && item.name === potion.name);
-  if (existing) {
-    return inventory.map((item) => item.id === existing.id
-      ? { ...item, qty: item.qty + count } : item);
+  // Legacy lots may share an ID, even across item types. Credit one row.
+  const index = inventory.findIndex(item => sameBeltKind(item, potion) && !item.equipment
+    && Number.isSafeInteger(item.qty) && item.qty > 0 && Number.isSafeInteger(item.qty + count));
+  if (index >= 0) {
+    const next = inventory.slice();
+    next[index] = { ...inventory[index], qty: inventory[index].qty + count };
+    return next;
   }
   return [...inventory, {
-    id: `inv_daily_hp_${Date.now()}_${Math.random().toString(36).slice(2)}`,
-    name: potion.name,
-    icon: potion.icon,
-    type: 'potion',
-    rarity: potion.rarity,
-    qty: count,
-    description: potion.description,
-    effect: potion.effect,
+    ...potion, id: `inv_daily_hp_${Date.now()}_${Math.random().toString(36).slice(2)}`, qty: count,
   }];
 }
 
