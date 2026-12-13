@@ -63,3 +63,18 @@ export function buildTrialGauntlet(guardian: Enemy, hero: PveSide): Enemy[] {
     };
   });
 }
+
+/** Resolve one paid round. A final kill wins even on the last stone.
+ * For a single stage enemy both flags are false. */
+export function resolveWaveEnd(
+  result: { hero: { hp: number }; enemy: { hp: number } },
+  hasNextWave: boolean,
+  stonesExhausted: boolean,
+) {
+  if (result.enemy.hp <= 0) {
+    if (!hasNextWave) return 'won';
+    return stonesExhausted ? 'out_of_stones' : 'advance';
+  }
+  if (result.hero.hp <= 0) return 'defeated';
+  return stonesExhausted ? 'out_of_stones' : 'continue';
+}
