@@ -5,6 +5,7 @@ import { randomUUID as uuid } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { build } from 'esbuild';
 import { Client } from 'pg';
+import { stockRegressions } from './fixtures/belt-regressions.mjs';
 
 const url=new URL(process.env.STAGE8_TEST_DATABASE_URL);
 assert(['postgres:','postgresql:'].includes(url.protocol) && url.hostname==='127.0.0.1'
@@ -585,6 +586,26 @@ async function trialProof() {
   } finally { await first.query('ROLLBACK'); }
   assert.deepEqual(await snapshot(second),end);
   console.log('PASS #466 trial strikes: 3 stones, two devices, rollback, stale saves, replay, floor 10 wave 1, empty');
+  return id;
+}
+
+// Verify ordinary owner saves with every trial and vault trigger installed.
+async function ownerSaveProof(id) {
+  const db=await connect();
+  try {
+    await db.query("SELECT set_config('request.test_uid',$1,false)",[id]);
+    await db.query('SET ROLE authenticated');
+    const save=patch=>db.query('UPDATE public.players SET game_state=game_state || $2::jsonb WHERE id=$1',[id,patch]);
+    assert.equal((await save({})).rowCount,1);
+    await assert.rejects(save({battleStones:3}),/trial_snapshot_conflict/);
+    await assert.rejects(save({trialChestOpenedFloors:[10]}),/trial_snapshot_conflict/);
+    for (const table of ['trial_state','opening_chest','strikes'])
+      await assert.rejects(db.query('SELECT * FROM attempt_lab.'+table),/permission denied/);
+    const {game_state}=await one(db,'SELECT game_state FROM public.players WHERE id=$1',[id]);
+    assert.equal(game_state.battleStones,0);
+    assert.ok(!game_state.trialChestOpenedFloors?.includes(10));
+    console.log('PASS #125/#466 authenticated save: no private access, stale stones and false chest rejected');
+  } finally { await db.end(); }
 }
 
 async function roundProof() {
@@ -1322,10 +1343,14 @@ async function scenario() {
   assert.match((await one(first,'SHOW server_version')).server_version,/^17\./);
   assert.equal((await one(first,`SELECT count(*)::int n FROM pg_trigger
     WHERE tgrelid='public.players'::regclass AND NOT tgisinternal AND tgenabled='O'`)).n,11);
-  await first.query(`SET territory.stock_lab='synthetic'; SET territory.attempt_lab='synthetic';
-    SET territory.vip_lab='synthetic'`);
-  for (const file of ['stage8-consumable-registry.sql','stage8-belt-attempt.sql','stage8-vip-refill.sql'])
-    await first.query(fixture(file));
+  for (const [file,lab] of [['stage8-consumable-registry.sql','stock'],
+    ['stage8-belt-attempt.sql','attempt'],['stage8-vip-refill.sql','vip']]) {
+    const install=fixture(file);
+    await assert.rejects(first.query(install),new RegExp(lab+'_lab_only'));
+    await first.query('ROLLBACK');
+    await first.query(`SET territory.${lab}_lab='synthetic'`);
+    await first.query(install);
+  }
   const sql=fixture('stage8-stock-provenance.sql');
   await assert.rejects(first.query(sql),/provenance_lab_only/);
   await first.query('ROLLBACK');
@@ -1480,7 +1505,7 @@ async function scenario() {
   await recoveryProof(daily);
   await restartProof('before');
   await restartProof('after');
-  await trialProof();
+  const exhausted=await trialProof();
   await roundProof();
   await doseProof('revoke');
   await doseProof('rollback');
@@ -1518,6 +1543,8 @@ async function scenario() {
   await first.query('UPDATE stock_lab.openings SET revoked_at=now() WHERE owner=$1',[owner]);
   await assert.rejects(transferOrRefresh(second,owner,{...back,operation:uuid()}),
     /transfer_refresh_unverified/);
+  await ownerSaveProof(exhausted);
+  await stockRegressions({connect,one,attempts,stock,transfer,refill});
   console.log('PASS #466 VIP, return, equip, replay, missing proof, altered lots');
   console.log('PASS #125/#466 read-only: opening, debit, award, concurrent commit, stale snapshot, gaps, revoked evidence, equal-total lot swaps');
 }
