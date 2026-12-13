@@ -901,13 +901,34 @@ async function defeatProof(id,fight,stones,readState,before) {
     assert.equal(await b.active(),null);
     Math.random=()=>{throw Error('defeat replay rolled again');};
   }
+  // The child exited without delivering a receipt. Recover before any retry,
+  // on another connection without the operation, fight id or cached revisions.
+  const cold=async()=>{
+    const fresh=await connect();
+    try {
+      await fresh.query("SET territory.trial_lab='synthetic'");
+      const reader=trialReader(()=>({owner:id,fight:null,revision:0,stock_revision:'0'}));
+      return await reader.read(()=>attempts(fresh,id,stock).resumeTrial());
+    } finally { await fresh.end(); }
+  };
+  const lost=stones>6 ? await cold() : null;
+  if (stones>6) assert.equal(lost?.status,'defeated');
   const [left,right]=await Promise.all([trialRound(first,id,last),trialRound(second,id,last)]);
   assert.deepEqual(left,right);
   assert.equal(left.outcome.decision,'defeated');
   assert.equal(left.outcome.hero.hp,0);
   assert.equal(await b.active(),null);
-  assert.equal(await b.resumeTrial(),null);
   const end=await readState();
+  const recovered=await cold();
+  assert.ok(recovered);
+  assert.deepEqual([recovered.status,recovered.fight,recovered.revision,recovered.remaining],
+    ['defeated',fight,6,stones-6]);
+  assert.deepEqual(recovered.hero,left.outcome.hero);
+  assert.deepEqual(recovered.enemy,left.outcome.enemy);
+  assert.equal(recovered.wave,left.outcome.wave);
+  assert.equal('operation' in recovered,false);
+  if (lost) assert.deepEqual(recovered,lost);
+  assert.deepEqual(await b.resumeTrial(),recovered);
   assert.deepEqual([end.revision,end.remaining,end.gold,end.gems],[6,stones-6,before.gold,before.gems]);
   assert.deepEqual(end.game_state,{...before.game_state,battleStones:stones-6});
   assert.deepEqual(await a.finish(fight),{id:fight,abandoned:false});
@@ -938,7 +959,12 @@ async function defeatProof(id,fight,stones,readState,before) {
     assert.notEqual(next.id,fight);
     assert.deepEqual(await trialRound(second,id,last),left);
     assert.equal((await b.active()).id,next.id);
-    assert.equal((await b.resumeTrial()).wave,1);
+    const current=await b.resumeTrial();
+    assert.deepEqual([current.fight,current.wave,current.status],[next.id,1,'ready']);
+    const reader=trialReader(()=>current);
+    assert.equal(await reader.read(async()=>recovered),null);
+    await b.abandon(next.id);
+    assert.equal(await cold(),null);
   } else await assert.rejects(a.start(uuid(),'trial_10'),/trial_unavailable/);
   assert.deepEqual(await readState(),end);
 }
@@ -1400,7 +1426,7 @@ async function scenario() {
     WHEN (NEW.finished AND current_setting('territory.defeat_fault',true)='on')
     EXECUTE FUNCTION attempt_lab.fail_defeat()`);
   for (const stones of [6,50]) await waveProof(stones,'defeated');
-  console.log('PASS #466 defeat: atomic close, rollback, replay, two devices, no prize, successor preserved');
+  console.log('PASS #466 defeat: atomic close, rollback, replay, two devices, no prize, successor preserved, cold recovery');
   await waveProof(50,null,true);
   await waveProof(49,'won',false,true);
   for (const n of [35,48,49,50]) await waveProof(n,n>=49?'won':'out_of_stones');

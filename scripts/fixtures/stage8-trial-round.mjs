@@ -32,12 +32,12 @@ async function afterDrinks(db,owner,fight,revision,hero) {
 
 // One snapshot for the registered attempt, current combat interval and
 // verified stock. No operation id, HP or encounter is taken from the client.
-async function currentTrial(db,owner) {
+async function currentTrial(db,owner,includeDefeat=false) {
   const {rows:[state]}=await db.query(`SELECT f.id AS fight,t.floor_no,t.revision,t.remaining,
       b.revision::text AS stock_revision,b.belt,s.outcome
     FROM attempt_lab.trial_state t JOIN public.players p ON p.id=t.player
     JOIN stock_lab.stock b ON b.owner=p.id
-    JOIN attempt_lab.fights f ON f.player=t.player AND NOT f.finished AND NOT f.abandoned
+    JOIN attempt_lab.fights f ON f.player=t.player AND NOT f.abandoned
       AND f.encounter='trial_'||t.floor_no
     LEFT JOIN attempt_lab.strikes s ON s.player=t.player AND s.fight=f.id AND s.revision=t.revision
     WHERE t.player=$1 AND t.won_by IS NULL AND p.banned IS NOT TRUE
@@ -45,7 +45,12 @@ async function currentTrial(db,owner) {
       AND p.game_state->'trialLevel'=to_jsonb(t.floor_no)
       AND p.game_state->'battleStones'=to_jsonb(t.remaining)
       AND stock_lab.reconcile(t.player,p.game_state)='matched'
-      AND (s.outcome IS NOT NULL OR (s.operation IS NULL AND t.revision=f.opening_revision))`,[owner]);
+      AND (s.outcome IS NOT NULL OR (s.operation IS NULL AND t.revision=f.opening_revision))
+      -- Only reads may see a closed loss. A successor can start and even
+      -- abandon without a strike, leaving the same latest paid revision.
+      AND (NOT f.finished OR ($2::boolean AND s.outcome->>'decision'='defeated'
+        AND NOT EXISTS (SELECT FROM attempt_lab.fights newer WHERE newer.player=t.player
+          AND (NOT newer.finished OR newer.opening_revision>=t.revision))))`,[owner,includeDefeat]);
   if (!state) return null;
   const {fight,revision,outcome}=state;
   const hero=await afterDrinks(db,owner,fight,revision,outcome?.hero ?? initialHero());
@@ -64,7 +69,7 @@ function nextOpponent(floor,last) {
 export async function resumeTrial(db,owner) {
   await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
   try {
-    const state=await currentTrial(db,owner);
+    const state=await currentTrial(db,owner,true);
     let view=null;
     if (state) {
       const {outcome,...current}=state;
