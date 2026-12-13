@@ -69,11 +69,13 @@ export function CaveVideo({owner,en,refresh}:{owner:string; en:boolean; refresh:
       if (info.state === 'limit' || info.state === 'pending') return setMode(info.state);
       if (info.state !== 'started' || !info.attempt || !info.zone || !/^[1-9]\d{0,14}$/.test(info.zone))
         throw Error('unavailable');
-      id = info.attempt;
+      const acknowledgedAt = performance.now();
+      const attempt = info.attempt;
+      id = attempt;
       if (!live.current) throw Error('closed');
       const show = await load(info.zone);
       if (!live.current) throw Error('closed');
-      const outcome = await waitForVideo(show({ymid:id}), () => {
+      const outcome = await waitForVideo(acknowledgedAt, () => show({ymid:attempt}), () => {
         if (live.current) setMode('slow');
       });
       if (outcome === 'expired') {
