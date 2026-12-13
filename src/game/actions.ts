@@ -249,8 +249,14 @@ export function buyItem(state: GameState, shopItem: ShopItem, qty: number = 1): 
   return shopItem.priceGold ? updateProgress(next, 'gold_spent', totalGold) : next;
 }
 
-export function equipItem(state: GameState, item: InventoryItem): GameState {
-  if (!item.equipment) return state;
+export function equipItem(state: GameState, selection: InventoryItem): GameState {
+  if (selection.type !== 'equipment' || !selection.equipment?.id || !selection.id) return state;
+  // Legacy saves can reuse a bag ID across item types. Resolve one owned
+  // equipment row and use its current stats, never a stale selection's copy.
+  const matches = state.inventory.filter(row => row.type === 'equipment' && row.id === selection.id);
+  if (matches.length !== 1 || matches[0].qty !== 1) return state;
+  const item = matches[0];
+  if (!item.equipment || item.equipment.id !== selection.equipment.id || item.equipment.slot !== selection.equipment.slot) return state;
   // Never downgrade an expensive traded item when the buyer is under-levelled.
   // The item remains unchanged in the backpack until the hero can equip it.
   if (item.equipment.level > state.player.level) return state;
@@ -259,7 +265,7 @@ export function equipItem(state: GameState, item: InventoryItem): GameState {
   const slot = eq.slot;
   const currentEquipped = state.player.equipped[slot];
 
-  const inventory = state.inventory.filter((i) => i.id !== item.id);
+  const inventory = state.inventory.filter(row => row !== item);
 
   if (currentEquipped) {
     inventory.push({
