@@ -6,6 +6,8 @@ on:
     paths:
       - 'src/game/actions.ts'
       - 'src/game/progression.ts'
+      - 'src/game/engine.ts'
+      - 'src/game/trialGauntlet.ts'
       - 'src/game/belt.ts'
       - 'scripts/fixtures/belt-*.mjs'
       - 'scripts/fixtures/vip-refill.mjs'

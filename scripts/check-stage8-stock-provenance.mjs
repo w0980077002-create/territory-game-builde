@@ -11,6 +11,8 @@ assert(['postgres:','postgresql:'].includes(url.protocol) && url.hostname==='127
   && url.pathname==='/territory_stage8_ci' && !url.search && !url.hash);
 const fixture=file=>readFileSync('scripts/fixtures/'+file,'utf8');
 const bundle=await build({stdin:{contents:`
+  export { generateTrial,PVE_STONE_COST } from '../../src/game/engine.ts';
+  export { buildTrialGauntlet } from '../../src/game/trialGauntlet.ts';
   export { recoverDaily, dailyView, stockView } from './stage8-daily-recovery.mjs';
   export { transferOrRefresh, recoverTransfer } from './stage8-transfer-refresh.mjs';
   export { transfer } from './belt-transfer.mjs';
@@ -18,7 +20,7 @@ const bundle=await build({stdin:{contents:`
   export { attempts } from './belt-attempt.mjs';
 `,resolveDir:process.cwd()+'/scripts/fixtures'},
   bundle:true,platform:'node',format:'esm',write:false});
-const {attempts,transfer,transferOrRefresh,recoverTransfer,refill,recoverDaily,dailyView,stockView}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const {generateTrial,PVE_STONE_COST,buildTrialGauntlet,attempts,transfer,transferOrRefresh,recoverTransfer,refill,recoverDaily,dailyView,stockView}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const connect=async()=>{
   const db=new Client({connectionString:url.href});
   await db.connect();
@@ -469,6 +471,111 @@ async function restartProof(mode) {
   } finally { await first.query('ROLLBACK'); }
 }
 
+async function trialProof() {
+  const sql=fixture('stage8-trial-strikes.sql');
+  await assert.rejects(first.query(sql),/trial_lab_only/);
+  await first.query("ROLLBACK; SET territory.trial_lab='synthetic'");
+  await first.query(sql);
+  await second.query("SET territory.trial_lab='synthetic'");
+  assert.equal(PVE_STONE_COST,1);
+  const id=uuid(),floor=10;
+  const seed={...state,trialLevel:floor,battleStones:3};
+  await first.query('INSERT INTO public.players(id,level,game_state) VALUES($1,1,$2)',[id,seed]);
+  await first.query('INSERT INTO stock_lab.stock(owner,evidence,belt,bag) VALUES($1,$2,$3,stock_lab.project($4,false))',
+    [id,uuid(),JSON.stringify(belt),JSON.stringify(bag)]);
+  await first.query('INSERT INTO attempt_lab.trial_openings VALUES($1,10,3)',[id]);
+  const snapshot=db=>one(db,`SELECT p.game_state,p.updated_at::text,t.floor_no,t.revision,t.remaining
+    FROM public.players p JOIN attempt_lab.trial_state t ON t.player=p.id WHERE p.id=$1`,[id]);
+  const a=attempts(first,id,stock),b=attempts(second,id,stock);
+  const [fight,again]=await Promise.all([a.start(uuid(),'trial_10'),b.start(uuid(),'trial_10')]);
+  assert.equal(fight.id,again.id);
+  const before=await snapshot(first);
+  // The clone normalizes equipment and materials on insert.
+  const opening=before.game_state;
+  assert.equal(opening.battleStones,3);
+  assert.equal(opening.trialLevel,floor);
+  assert.equal(before.revision,0);
+  const strike=async(db,op,rev,session=fight.id,who=id)=>(await one(db,
+    'SELECT attempt_lab.strike($1,$2,$3,$4) receipt',[who,session,op,rev])).receipt;
+  await assert.rejects(strike(first,uuid(),0,uuid()),/trial_inactive/);
+  await assert.rejects(strike(first,uuid(),0,fight.id,other),/trial_unverified/);
+  for (const role of ['anon','authenticated','service_role']) {
+    await second.query('SET ROLE '+role);
+    try {
+      await assert.rejects(strike(second,uuid(),0),/permission denied/);
+      await assert.rejects(second.query('SELECT * FROM attempt_lab.strikes'),/permission denied/);
+    } finally { await second.query('RESET ROLE'); }
+  }
+  // Force a failure after the provisional receipt. Neither row may survive.
+  await first.query(`CREATE FUNCTION attempt_lab.fail_strike() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'test_strike_failure'; END $$;
+    CREATE TRIGGER fail_strike AFTER UPDATE ON public.players FOR EACH ROW
+    WHEN (current_setting('territory.strike_fault',true)='on') EXECUTE FUNCTION attempt_lab.fail_strike();
+    SET territory.strike_fault='on'`);
+  const op=uuid();
+  await assert.rejects(strike(first,op,0),/test_strike_failure/);
+  await first.query("SET territory.strike_fault='off'");
+  assert.deepEqual(await snapshot(second),before);
+
+  const same=await Promise.all([strike(first,op,0),strike(second,op,0)]);
+  assert.deepEqual(same[0],{operation:op,fight:fight.id,revision:1});
+  assert.deepEqual(same[1],same[0]);
+  await assert.rejects(strike(first,op,1),/trial_operation_reused/);
+  await assert.rejects(strike(first,op,0,uuid()),/trial_operation_reused/);
+  const after=await snapshot(first);
+  assert.deepEqual(after.game_state,{...opening,battleStones:2});
+  assert.equal(after.remaining,2);
+  for (const stale of [opening,{...after.game_state,trialLevel:1}]) {
+    await assert.rejects(first.query('UPDATE public.players SET game_state=$1 WHERE id=$2',[stale,id]),
+      /trial_snapshot_conflict/);
+  }
+  const race=await Promise.allSettled([strike(first,uuid(),1),strike(second,uuid(),1)]);
+  assert.equal(race.filter(x=>x.status==='fulfilled').length,1);
+  assert.match(race.find(x=>x.status==='rejected').reason.message,/trial_revision/);
+  const winner=race.find(x=>x.status==='fulfilled').value;
+  assert.equal(winner.revision,2);
+
+  // Discard the original device's local fight and wave. Rebuild the existing
+  // gauntlet from the saved server floor, retaining the same active attempt.
+  const fresh=await connect();
+  try {
+    await fresh.query("SET territory.trial_lab='synthetic'");
+    const active=await attempts(fresh,id,stock).active();
+    assert.deepEqual(active,{id:fight.id,encounter:'trial_10'});
+    const current=await snapshot(fresh);
+    assert.equal(current.remaining,1);
+    assert.deepEqual(current.game_state,{...opening,battleStones:1});
+    const waves=buildTrialGauntlet(generateTrial(current.floor_no),current.game_state.player.stats);
+    assert.equal(waves[0].id,'trial_10_wave_1');
+    assert.deepEqual(await strike(fresh,op,0),same[0]);
+    assert.deepEqual(await strike(fresh,winner.operation,1),winner);
+    assert.deepEqual(await snapshot(fresh),current);
+  } finally { await fresh.end(); }
+  const last=uuid();
+  // The submitting process exits with no reply to its caller after the
+  // database confirms the last stone. Another device retries the exact ID.
+  assert.equal(execFileSync(process.execPath,[process.argv[1],'--strike-child'],{
+    input:JSON.stringify([id,fight.id,last,2]),encoding:'utf8',timeout:30000
+  }),'');
+  assert.equal((await snapshot(first)).remaining,0);
+  assert.deepEqual(await strike(second,last,2),{operation:last,fight:fight.id,revision:3});
+  await assert.rejects(strike(second,uuid(),3),/trial_empty/);
+  await a.abandon(fight.id);
+  await assert.rejects(strike(first,uuid(),3),/trial_inactive/);
+  assert.deepEqual(await strike(second,op,0),same[0]);
+  const end=await snapshot(first);
+  assert.equal(end.revision,3);
+  assert.equal(end.remaining,0);
+  assert.deepEqual(end.game_state,{...opening,battleStones:0});
+  await first.query('BEGIN');
+  try {
+    await first.query('DELETE FROM attempt_lab.strikes WHERE player=$1 AND revision=2',[id]);
+    await assert.rejects(strike(first,op,0),/trial_unverified/);
+  } finally { await first.query('ROLLBACK'); }
+  assert.deepEqual(await snapshot(second),end);
+  console.log('PASS #466 trial strikes: 3 stones, two devices, rollback, stale saves, replay, floor 10 wave 1, empty');
+}
+
 async function scenario() {
   assert.match((await one(first,'SHOW server_version')).server_version,/^17\./);
   assert.equal((await one(first,`SELECT count(*)::int n FROM pg_trigger
@@ -630,6 +737,7 @@ async function scenario() {
   await recoveryProof(daily);
   await restartProof('before');
   await restartProof('after');
+  await trialProof();
   console.log('PASS #125/#466 restart: process exit before/after COMMIT, receipt 1 with stock 2, no automatic retry');
   // End of this disposable scenario. Matching mirrors alone are not proof.
   await first.query('UPDATE stock_lab.openings SET revoked_at=now() WHERE owner=$1',[owner]);
@@ -640,5 +748,9 @@ async function scenario() {
 }
 try {
   if (process.argv[2]==='--restart-child') await restartChild(process.argv[3],process.argv[4]);
-  else await scenario();
+  else if (process.argv[2]==='--strike-child') {
+    await first.query("SET territory.trial_lab='synthetic'");
+    await first.query('SELECT attempt_lab.strike($1,$2,$3,$4)',JSON.parse(readFileSync(0,'utf8')));
+    process.exit(0);
+  } else await scenario();
 } finally { await first.end(); await second.end(); }
