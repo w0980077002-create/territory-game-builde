@@ -1,0 +1,857 @@
+// #125 and #466. Disposable PG17 only. Reconcile in read-only transactions.
+import { execFileSync } from 'node:child_process';
+import assert from 'node:assert/strict';
+import { randomUUID as uuid } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { build } from 'esbuild';
+import { Client } from 'pg';
+
+const url=new URL(process.env.STAGE8_TEST_DATABASE_URL);
+assert(['postgres:','postgresql:'].includes(url.protocol) && url.hostname==='127.0.0.1'
+  && url.pathname==='/territory_stage8_ci' && !url.search && !url.hash);
+const fixture=file=>readFileSync('scripts/fixtures/'+file,'utf8');
+const bundle=await build({stdin:{contents:`
+  export { trialRound } from './stage8-trial-round.mjs';
+  export { generateTrial,PVE_STONE_COST } from '../../src/game/engine.ts';
+  export { buildTrialGauntlet } from '../../src/game/trialGauntlet.ts';
+  export { recoverDaily, dailyView, stockView } from './stage8-daily-recovery.mjs';
+  export { transferOrRefresh, recoverTransfer } from './stage8-transfer-refresh.mjs';
+  export { transfer } from './belt-transfer.mjs';
+  export { refill } from './vip-refill.mjs';
+  export { attempts } from './belt-attempt.mjs';
+`,resolveDir:process.cwd()+'/scripts/fixtures'},
+  bundle:true,platform:'node',format:'esm',write:false,
+  plugins:[{name:'offline-arena-zones',setup(b){
+    b.onResolve({filter:/^\.\/supabase$/},()=>({path:'offline',namespace:'offline'}));
+    b.onLoad({filter:/.*/,namespace:'offline'},()=>({contents:'export const supabase=null'}));
+  }}]});
+const {trialRound,generateTrial,PVE_STONE_COST,buildTrialGauntlet,attempts,transfer,transferOrRefresh,recoverTransfer,refill,recoverDaily,dailyView,stockView}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const connect=async()=>{
+  const db=new Client({connectionString:url.href});
+  await db.connect();
+  return db;
+};
+const one=async(db,sql,args)=>(await db.query(sql,args)).rows[0];
+const first=await connect(),second=await connect();
+const owner=uuid(),other=uuid();
+const potion={id:'shared',type:'potion',name:'Health',rarity:'rare',effect:{stat:'hp',value:10},qty:2};
+const material={id:'shared',type:'material',qty:9};
+const elixir={...potion,type:'elixir',name:'Power',effect:{stat:'attack',value:5},qty:4};
+const bag=[potion,{...potion,qty:5},elixir];
+// Optional long runs use separate fresh databases for each bag size.
+const history=process.argv.includes('--history');
+if (history && process.argv.includes('--wide')) {
+  for (let i=0;i<30;i++) bag.push({...elixir,id:uuid(),effect:{stat:'attack',value:i+50}});
+}
+const belt=[{...potion,id:'belt_0',qty:1},{...elixir,id:'belt_1',qty:1},null,null,null,null,null];
+const state={belt,inventory:[material,...bag],vip:10,player:{level:1,gold:100000,gems:17,equipped:{},
+  stats:{attack:10,defense:5,maxHp:100,critChance:0}},forgeMaterials:10000,battleStones:10};
+const read=()=>one(first,`SELECT game_state,updated_at::text,gold,gems,s.belt,s.bag,s.revision::int
+  FROM public.players p JOIN stock_lab.stock s ON p.id=s.owner WHERE p.id=$1`,[owner]);
+const stock={
+  async read(db,id){return (await one(db,'SELECT belt FROM stock_lab.stock WHERE owner=$1 FOR UPDATE',[id])).belt;},
+  async receipt(db,id,op){return (await one(db,'SELECT result FROM stock_lab.receipts WHERE owner=$1 AND operation=$2',[id,op]))?.result;},
+  async debit(db,...args){return (await one(db,'SELECT stock_lab.debit($1,$2,$3,$4,$5) AS result',args)).result;},
+};
+const battles=attempts(first,owner,stock);
+const evidence=uuid();
+const check=async(candidate,uid=owner,db=first)=>{
+  await db.query('BEGIN READ ONLY');
+  try {
+    return (await one(db,'SELECT stock_lab.reconcile($1,$2) AS status',[uid,candidate])).status;
+  } finally { await db.query('ROLLBACK'); }
+};
+// Corrupt only a synthetic proof in a rollback-only test transaction.
+async function fault(sql,args,expected,detail) {
+  await first.query('BEGIN');
+  try {
+    await first.query(sql,args);
+    const result=await one(first,'SELECT * FROM stock_lab.reconcile_detail($1,$2)',[owner,(await read()).game_state]);
+    assert.equal(result.verdict,expected);
+    if (detail) assert.deepEqual(result,{verdict:expected,...detail});
+  } finally { await first.query('ROLLBACK'); }
+}
+async function measureHistory() {
+  let snapshot=await read();
+  const sum=({bag,belt})=>bag.concat(belt).reduce((s,i)=>s+(i?.qty||0),0);
+  const initial=sum(snapshot);
+  for (let i=0;i<1024;i++) {
+    const move={revision:i,operation:uuid(),action:i%2?'equip':'return',
+      index:i%2?snapshot.bag.findIndex(x=>x.type==='potion'):0};
+    const result=await transfer(i%2?second:first,owner,move);
+    snapshot=await read();
+    assert.equal(snapshot.revision,i+1);
+    assert.equal(sum(snapshot),initial);
+    if (![64,256,1024].includes(i+1)) continue;
+    assert.deepEqual(await transfer(first,owner,move),result);
+    const metrics=await one(first,`SELECT count(*)::int AS moves,
+      pg_total_relation_size('stock_lab.movements')::int movement_bytes,
+      pg_total_relation_size('stock_lab.receipts')::int receipt_bytes FROM stock_lab.movements`);
+    assert.equal(metrics.moves,i+1);
+    // Warm up once. Timing is diagnostic only, never a CI threshold.
+    assert.equal(await check(snapshot.game_state),'matched');
+    const times=[];
+    for (let k=0;k<5;k++) {
+      const start=performance.now();
+      assert.equal(await check(snapshot.game_state),'matched');
+      times.push(performance.now()-start);
+    }
+    console.log({bag:snapshot.bag.length,...metrics,median_ms:times.sort((a,b)=>a-b)[2].toFixed(1)});
+  }
+  const target=await one(first,'SELECT operation FROM stock_lab.movements WHERE revision=512');
+  await fault("UPDATE stock_lab.movements SET new_bag='[]' WHERE revision=512",[],'unproven_movement',
+    {verified_revision:'511',failed_operation:target.operation});
+  assert.equal(await check(snapshot.game_state),'matched');
+  console.log('PASS #466 long history, replay, corruption at 512 and rollback');
+}
+
+// Only the synthetic issuer reads the existing calendar reward. A client
+// command can neither choose an amount nor provide a replacement save.
+async function dailyProof() {
+  const daily=await build({entryPoints:['src/game/progression.ts'],bundle:true,platform:'node',format:'esm',write:false,
+    plugins:[{name:'offline',setup(b){
+      b.onResolve({filter:/^\.\/(actions|live)$/},()=>({path:'stub',namespace:'offline'}));
+      b.onLoad({filter:/.*/,namespace:'offline'},()=>({contents:'export const grantRewards=null, updateProgress=null, useLive=null'}));
+    }}]});
+  const {claimDaily,dayKey}=await import('data:text/javascript;base64,'+Buffer.from(daily.outputFiles[0].text).toString('base64'));
+  const now=Number((await one(first,'SELECT floor(extract(epoch FROM now())*1000) ms')).ms);
+  const earned=claimDaily({...state,inventory:[],dailyReward:{streak:6,lastDay:dayKey(now-86400000)}},now);
+  assert.equal(earned.inventory.length,1);
+  const claim=(db,date,uid=owner)=>one(db,'SELECT stock_lab.claim_day($1,$2) AS receipt',[uid,date])
+    .then(row=>row.receipt);
+  // Only test setup can insert prior days. The normal command always uses
+  // the server clock, including when the two connections use different zones.
+  const seed=days=>first.query(`INSERT INTO stock_lab.daily_claims(owner,claimed_at)
+    SELECT $1, (($2::date-i)+time '23:59:59.999999') AT TIME ZONE 'UTC'
+    FROM generate_series(1,$3::int) i`,[owner,day,days]);
+  const expected=async streak=>{
+    const result=await claim(first,day);
+    assert.equal(result.streak,streak);
+    assert.equal(result.ticket,streak%7===0?result.receipt:null);
+    return result;
+  };
+  const day=dayKey(now);
+  await assert.rejects(claim(first,day,other),/daily_unavailable/);
+  await assert.rejects(claim(first,null),/daily_wrong_day/);
+  await assert.rejects(claim(first,dayKey(now+86400000)),/daily_wrong_day/);
+  await assert.rejects(claim(first,dayKey(now-86400000)),/daily_wrong_day/);
+  await first.query('BEGIN');
+  try {
+    // A forged streak in the writable snapshot is not an entitlement.
+    await first.query(`UPDATE public.players SET game_state=jsonb_set(game_state,'{dailyReward}',$2)
+      WHERE id=$1`,[owner,{streak:6,lastDay:dayKey(now-86400000)}]);
+    await expected(1);
+    assert.equal((await one(first,'SELECT count(*)::int n FROM stock_lab.daily_awards')).n,0);
+  } finally { await first.query('ROLLBACK'); }
+  await first.query('BEGIN');
+  try {
+    await seed(6);
+    await first.query('DELETE FROM stock_lab.daily_claims WHERE day_utc=$1::date-1',[day]);
+    await expected(1);
+  } finally { await first.query('ROLLBACK'); }
+  await first.query('BEGIN');
+  try {
+    await seed(13);
+    await first.query(`INSERT INTO stock_lab.daily_awards(owner,earned_on,ticket,lot)
+      SELECT owner,day_utc,receipt,stock_lab.daily_lot(receipt)
+      FROM stock_lab.daily_history WHERE streak=7`);
+    await expected(14);
+    const old=await claim(first,dayKey(now-7*86400000));
+    assert.equal(old.streak,7);
+    assert.equal(old.ticket,old.receipt);
+    assert.equal((await one(first,'SELECT count(*)::int n FROM stock_lab.daily_awards')).n,2);
+  } finally { await first.query('ROLLBACK'); }
+
+  await seed(6);
+  // Force the ticket insert to fail after today's attendance insert.
+  await first.query(`CREATE FUNCTION stock_lab.reject_test_day() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'daily_ticket_failure'; END $$;
+    CREATE TRIGGER reject_test_day BEFORE INSERT ON stock_lab.daily_awards FOR EACH ROW
+    WHEN (current_setting('territory.day_fault',true)='on') EXECUTE FUNCTION stock_lab.reject_test_day();
+    SET territory.day_fault='on'`);
+  await assert.rejects(claim(first,day),/daily_ticket_failure/);
+  await first.query("SET territory.day_fault='off'");
+  assert.equal((await one(first,'SELECT count(*)::int n FROM stock_lab.daily_claims')).n,6);
+  const future=uuid();
+  await first.query('BEGIN');
+  try {
+    await first.query(`INSERT INTO stock_lab.daily_awards(owner,ticket,earned_on,lot)
+      VALUES($1,$2,$3::date+2,stock_lab.daily_lot($2))`,[owner,future,day]);
+    await assert.rejects(applyDaily(first,owner,future),/daily_unavailable/);
+  } finally { await first.query('ROLLBACK'); }
+  const snapshot=await read();
+  await first.query("SET TIME ZONE 'Pacific/Kiritimati'");
+  await second.query("SET TIME ZONE 'Pacific/Honolulu'");
+  // Prove the recorded timestamp is sampled after the owner lock, even
+  // when a second device has already started its statement.
+  await first.query('BEGIN');
+  let queued;
+  let fence;
+  try {
+    await first.query('SELECT id FROM public.players WHERE id=$1 FOR UPDATE',[owner]);
+    queued=claim(second,day);
+    const deadline=Date.now()+5000;
+    while (!(await one(first,'SELECT pg_backend_pid()=ANY(pg_blocking_pids($1)) blocked',
+      [second.processID])).blocked) {
+      assert.ok(Date.now()<deadline,'second device did not wait on owner');
+      await new Promise(resolve=>setTimeout(resolve,10));
+    }
+    fence=(await one(first,'SELECT clock_timestamp()::text AS ts')).ts;
+  } finally { await first.query('ROLLBACK'); }
+  const [a,b]=await Promise.all([claim(first,day),queued]);
+  assert.equal((await one(first,'SELECT claimed_at >= $1::timestamptz AS fresh FROM stock_lab.daily_claims WHERE receipt=$2',
+    [fence,a.receipt])).fresh,true);
+  await first.query('RESET TIME ZONE');
+  await second.query('RESET TIME ZONE');
+  assert.deepEqual(a,b);
+  assert.deepEqual(a,{day,streak:7,receipt:a.ticket,ticket:a.ticket});
+  assert.deepEqual(await read(),snapshot);
+  const ticket=a.ticket;
+  const lot={...earned.inventory[0],id:'daily_'+ticket};
+  assert.deepEqual((await one(first,'SELECT lot FROM stock_lab.daily_awards WHERE ticket=$1',[ticket])).lot,lot);
+  await assert.rejects(first.query("UPDATE stock_lab.daily_awards SET lot=jsonb_set(lot,'{qty}','6')"),/check constraint/);
+  await assert.rejects(first.query(`INSERT INTO stock_lab.daily_awards(owner,ticket,earned_on,lot)
+    VALUES($1,$2,$3,stock_lab.daily_lot($2))`,[owner,uuid(),day]),/duplicate key/);
+  const reconnect=await connect();
+  try {
+    await reconnect.query("SET territory.provenance_lab='synthetic'");
+    assert.deepEqual(await claim(reconnect,day),a);
+  } finally { await reconnect.end(); }
+  await first.query('BEGIN');
+  try {
+    await first.query('DELETE FROM stock_lab.daily_claims WHERE day_utc=$1::date-3',[day]);
+    await assert.rejects(applyDaily(first,owner,ticket),/daily_history_conflict/);
+  } finally { await first.query('ROLLBACK'); }
+  console.log('PASS #125 daily entitlement: UTC, gap, day 14, forged save, rollback, two devices, reconnect, missing evidence');
+  return {ticket,lot,day,now,claimDaily};
+}
+
+const applyDaily=async(db,id,ticket)=>(await one(db,
+  'SELECT stock_lab.apply_daily($1,$2) AS result',[id,ticket])).result;
+
+async function recoveryProof({claimDaily,now,day,lot}) {
+  const id=uuid(), proof=uuid();
+  const prior={...lot,id:'existing',qty:3};
+  const opening={...state,inventory:[material,prior],
+    dailyReward:{streak:6,lastDay:new Date(now-86400000).toISOString().slice(0,10)}};
+  const local=claimDaily(structuredClone(opening),now);
+  const quantities=s=>s.inventory.filter(i=>i.type==='potion').map(i=>i.qty);
+  assert.deepEqual(quantities(local),[8]);
+  await first.query('INSERT INTO public.players(id,level,game_state) VALUES($1,1,$2)',[id,opening]);
+  await first.query('INSERT INTO stock_lab.stock(owner,evidence,belt,bag) VALUES($1,$2,$3,$4)',
+    [id,proof,JSON.stringify(belt),JSON.stringify([prior])]);
+  await first.query(`INSERT INTO stock_lab.openings(evidence,owner,reviewer,valid_until,belt,bag)
+    SELECT evidence,owner,'synthetic',now()+interval '1 hour',belt,bag FROM stock_lab.stock WHERE owner=$1`,[id]);
+  await first.query(`INSERT INTO stock_lab.daily_claims(owner,claimed_at)
+    SELECT $1,($2::date-i)::timestamp AT TIME ZONE 'UTC' FROM generate_series(1,6) i`,[id,day]);
+  const context={owner:id,day,revision:'0'};
+  assert.equal(dailyView(context,await recoverDaily(second,id,day)),null);
+  const {ticket}= (await one(first,'SELECT stock_lab.claim_day($1,$2) receipt',[id,day])).receipt;
+  assert.equal(await recoverDaily(second,id,day),null);
+  const writer=await connect();
+  try {
+    await writer.query("SET territory.provenance_lab='synthetic'; BEGIN");
+    await applyDaily(writer,id,ticket);
+    assert.equal(await recoverDaily(second,id,day),null);
+    await writer.query('COMMIT'); // discard the result, persist no ticket on device
+  } finally { await writer.end(); }
+  const saved=async()=> (await one(first,'SELECT game_state FROM public.players WHERE id=$1',[id])).game_state;
+  const server=await saved();
+  assert.deepEqual(quantities(server),[3,5]);
+  assert.equal(await check(local,id),'snapshot_conflict');
+  const twice=claimDaily(structuredClone(server),now);
+  assert.equal(quantities(twice).reduce((a,b)=>a+b),13);
+  assert.equal(await check(twice,id),'snapshot_conflict');
+  const reader=await connect();
+  try {
+    await reader.query("SET territory.provenance_lab='synthetic'; BEGIN READ ONLY");
+    const reply=await recoverDaily(reader,id,day);
+    assert.equal(reply.ticket,ticket);
+    const view=dailyView(context,reply);
+    assert.equal(view.revision,'1');
+    assert.deepEqual(view.belt,belt);
+    assert.deepEqual(view.bag.slice().sort((a,b)=>a.qty-b.qty),[prior,{...lot,id:'daily_'+ticket}]);
+    assert.deepEqual(dailyView({...context,revision:view.revision},await recoverDaily(reader,id,day)),view);
+    assert.equal(dailyView({...context,owner},reply),null);
+    assert.equal(dailyView(context,{...reply,revision:null}),null);
+    assert.equal(dailyView(context,{...reply,belt:[]}),null);
+    assert.equal(dailyView({...context,day:'2000-01-01'},reply),null);
+    assert.equal(await recoverDaily(reader,id,'2000-01-01'),null);
+    await reader.query('COMMIT');
+  } finally { await reader.end(); }
+  await first.query('BEGIN');
+  try {
+    await first.query('DELETE FROM stock_lab.receipts WHERE owner=$1 AND operation=$2',[id,ticket]);
+    assert.equal(await recoverDaily(first,id,day),null);
+  } finally { await first.query('ROLLBACK'); }
+  assert.deepEqual(await saved(),server);
+  console.log('PASS #125/#466 recovery: lost reply, exact [3,5], reject [8] and 13, missing receipt, stale reply after spend');
+}
+
+async function exerciseDaily({ticket,lot,day},before) {
+  const proposed={...before.game_state,inventory:[...before.game_state.inventory,lot]};
+  assert.equal(await check(proposed),'snapshot_conflict');
+  await assert.rejects(first.query('UPDATE public.players SET game_state=$1 WHERE id=$2',
+    [proposed,owner]),/stock_conflict/);
+  await first.query("SET territory.proof_fault='on'");
+  await assert.rejects(applyDaily(first,owner,ticket),/test_receipt_failure/);
+  await first.query("SET territory.proof_fault='off'");
+  assert.deepEqual(await read(),before);
+  assert.equal((await one(first,'SELECT applied_revision FROM stock_lab.daily_awards WHERE ticket=$1',[ticket])).applied_revision,null);
+  const [a,b]=await Promise.all([applyDaily(first,owner,ticket),applyDaily(second,owner,ticket)]);
+  assert.deepEqual(a,b);
+  assert.deepEqual(a,{operation:ticket,revision:before.revision+1});
+  const after=await read();
+  assert.deepEqual(after.game_state,proposed);
+  assert.equal(after.revision,a.revision);
+  const delayed=await recoverDaily(first,owner,day);
+  assert.equal(delayed.ticket,ticket);
+  assert.equal(after.gold,before.gold);
+  assert.equal(after.gems,before.gems);
+  assert.equal(await check(after.game_state),'matched');
+  assert.equal(await check(before.game_state),'snapshot_conflict');
+  await fault("UPDATE stock_lab.receipts SET request=jsonb_set(request,'{lot,qty}','6') WHERE operation=$1",
+    [ticket],'unproven_daily',{verified_revision:String(before.revision),failed_operation:ticket});
+  await fault('DELETE FROM stock_lab.daily_claims WHERE receipt=$1',[ticket],'unproven_daily');
+  await fault('DELETE FROM stock_lab.daily_awards WHERE ticket=$1',[ticket],'unproven_daily');
+  await first.query('BEGIN');
+  try {
+    await first.query('DELETE FROM stock_lab.receipts WHERE operation=$1',[ticket]);
+    await first.query('UPDATE stock_lab.stock SET revision=$1,bag=$2 WHERE owner=$3',
+      [before.revision,JSON.stringify(before.bag),owner]);
+    await first.query('UPDATE public.players SET game_state=$1 WHERE id=$2',[before.game_state,owner]);
+    assert.equal((await one(first,'SELECT stock_lab.reconcile($1,$2) status',[owner,before.game_state])).status,'broken_chain');
+    await assert.rejects(applyDaily(first,owner,ticket),/daily_receipt_conflict/);
+  } finally { await first.query('ROLLBACK'); }
+  await transfer(first,owner,{action:'return',index:0,revision:after.revision,operation:uuid()});
+  const returned=await read();
+  // Both devices saw the old bag. The first returned a belt lot, so a
+  // matching external id at the same position can now mean a different lot.
+  const index=after.bag.findIndex((item,i)=>item.id===returned.bag[i]?.id &&
+    item.qty!==returned.bag[i].qty);
+  assert.ok(index>=0,'fixture must change a lot without changing its external id');
+  const stale=Object.freeze({action:'equip',index,revision:after.revision,operation:uuid()});
+  const refresh=await transferOrRefresh(second,owner,stale);
+  assert.deepEqual(refresh,{status:'reselect',stock:{owner,revision:String(returned.revision),
+    bag:returned.bag,belt:returned.belt}});
+  assert.equal((await one(first,'SELECT count(*)::int n FROM stock_lab.receipts WHERE operation=$1',
+    [stale.operation])).n,0);
+  assert.deepEqual(await read(),returned);
+  await assert.rejects(transferOrRefresh(second,owner,{...stale,revision:returned.revision+1}),
+    /transfer_refresh_unverified/);
+  // Explicit new choice with a new operation, never rebase the old index.
+  const selected={action:'equip',index:refresh.stock.bag.findIndex(x=>x.id===lot.id),
+    revision:Number(refresh.stock.revision),operation:uuid()};
+  const confirmed=await transferOrRefresh(second,owner,selected);
+  assert.equal(confirmed.status,'confirmed');
+  assert.equal(confirmed.receipt.operation,selected.operation);
+  await assert.rejects(transferOrRefresh(first,owner,{...stale,operation:selected.operation}),
+    /transfer_operation_reused/);
+  const loaded=await read();
+  assert.equal(loaded.belt[0].qty,5);
+  assert.deepEqual(loaded.belt[0].effect,lot.effect);
+  const fight=(await battles.start(uuid(),'trial_9')).id;
+  const debit=uuid();
+  const args=[fight,debit,loaded.revision,0,loaded.belt[0].id];
+  const spent=await battles.consume(...args);
+  assert.equal(spent.remaining,4);
+  const moved=await read();
+  const staleDebit=uuid();
+  await assert.rejects(attempts(second,owner,stock).consume(fight,staleDebit,loaded.revision,0,loaded.belt[0].id),
+    /stock_revision/);
+  assert.equal((await one(first,'SELECT count(*)::int n FROM attempt_lab.uses WHERE operation=$1',
+    [staleDebit])).n,0);
+  await assert.rejects(transferOrRefresh(second,owner,stale),/transfer_active/);
+  assert.equal(moved.belt[0].qty,4);
+  assert.equal(moved.bag.some(row=>row.id===lot.id),false);
+  const reconnect=await connect();
+  try {
+    await reconnect.query("SET territory.provenance_lab='synthetic'");
+    const context={owner,day,revision:String(moved.revision)};
+    assert.equal(dailyView(context,delayed),null);
+    const latest=dailyView(context,await recoverDaily(reconnect,owner,day));
+    assert.deepEqual(latest.bag,moved.bag);
+    assert.deepEqual(latest.belt,moved.belt);
+    assert.deepEqual(await applyDaily(reconnect,owner,ticket),a);
+    assert.deepEqual(await attempts(reconnect,owner,stock).consume(...args),spent);
+  } finally { await reconnect.end(); }
+  assert.deepEqual(await read(),moved);
+  assert.equal(await check(moved.game_state),'matched');
+  await battles.abandon(fight);
+  assert.deepEqual(await transferOrRefresh(first,owner,selected),confirmed);
+  const back=await transferOrRefresh(second,owner,{action:'return',index:0,
+    revision:loaded.revision,operation:uuid()});
+  assert.equal(back.status,'reselect');
+  const current={owner,revision:String(moved.revision)};
+  assert.equal(stockView(current,refresh.stock),null);
+  assert.equal(stockView({...current,owner:other},back.stock),null);
+  assert.deepEqual(stockView(current,back.stock),back.stock);
+  assert.deepEqual(back.stock.belt,moved.belt);
+  assert.deepEqual(await read(),moved);
+  console.log('PASS #125/#466 transfer refresh: same id shifted, no automatic retry, stale debit, receipt replay');
+  console.log('PASS #125/#466 daily: 5 granted, 1 spent, 4 left after reconnect and replay, two sessions, rollback, tamper');
+}
+
+// The parent keeps just the serialized intent across process exits. No
+// result or database connection survives from writer to reader.
+async function restartChild(mode,id) {
+  const pending=JSON.parse(readFileSync(0,'utf8'));
+  await first.query("SET territory.transfer_lab='synthetic'; SET territory.provenance_lab='synthetic'");
+  if (mode==='read') {
+    await first.query('BEGIN READ ONLY');
+    const reply=await recoverTransfer(first,id,pending);
+    await first.query('COMMIT');
+    process.stdout.write(JSON.stringify(reply));
+    return;
+  }
+  assert.ok(mode==='before' || mode==='after');
+  assert.equal(pending.owner,id);
+  await second.query("SET territory.transfer_lab='synthetic'; BEGIN READ ONLY");
+  const writer={query:async(sql,args)=>{
+    if (sql!=='COMMIT') return first.query(sql,args);
+    // A reader racing the transaction must not interpret a missing
+    // receipt as a rejection or see the uncommitted stock.
+    assert.deepEqual(await recoverTransfer(second,id,pending),{status:'pending'});
+    await second.query('COMMIT');
+    if (mode==='after') await first.query(sql,args);
+    // Terminate the process before transfer can deliver any result.
+    process.exit(0);
+  }};
+  await transferOrRefresh(writer,id,pending.command);
+  assert.fail('writer unexpectedly returned');
+}
+
+async function restartProof(mode) {
+  const id=uuid();
+  await first.query('INSERT INTO public.players(id,level,game_state) VALUES($1,1,$2)',[id,state]);
+  await first.query('INSERT INTO stock_lab.stock(owner,evidence,belt,bag) VALUES($1,$2,$3,stock_lab.project($4,false))',
+    [id,uuid(),JSON.stringify(belt),JSON.stringify(bag)]);
+  await first.query(`INSERT INTO stock_lab.openings(evidence,owner,reviewer,valid_until,belt,bag)
+    SELECT evidence,owner,'synthetic',now()+interval '1 hour',belt,bag FROM stock_lab.stock WHERE owner=$1`,[id]);
+  const command={action:'return',index:0,revision:0,operation:uuid()};
+  const intent=JSON.stringify({owner:id,command});
+  const launch=step=>execFileSync(process.execPath,[process.argv[1],'--restart-child',step,id],
+    {input:intent,encoding:'utf8',timeout:30000});
+  assert.equal(launch(mode),'');
+  const committed=mode==='after';
+  const initial=JSON.parse(launch('read'));
+  if (committed) {
+    assert.equal(initial.status,'confirmed');
+    assert.equal(initial.receipt.operation,command.operation);
+    assert.equal(initial.stock.revision,'1');
+  } else assert.deepEqual(initial,{status:'pending'});
+
+  // The other device changes a different slot before the next restart.
+  const next=await transferOrRefresh(second,id,{action:'return',index:1,
+    revision:committed?1:0,operation:uuid()});
+  assert.equal(next.status,'confirmed');
+  const snapshot=()=>one(first,`SELECT s.owner,s.revision,s.bag,s.belt,p.game_state,
+    (SELECT count(*)::int FROM stock_lab.receipts WHERE owner=s.owner) AS n
+    FROM stock_lab.stock s JOIN public.players p ON p.id=s.owner WHERE s.owner=$1`,[id]);
+  const before=await snapshot();
+  const result=JSON.parse(launch('read'));
+  assert.equal(result.status,committed?'confirmed':'reselect');
+  assert.equal(before.n,committed?2:1);
+  assert.equal(result.stock.revision,String(before.n));
+  assert.equal(result.stock.belt[1],null);
+  assert.deepEqual(result.stock.belt[0],committed?null:belt[0]);
+  assert.deepEqual(result.stock.bag,before.bag);
+  assert.deepEqual(result.stock.belt,before.belt);
+  if (committed) {
+    assert.deepEqual(result.receipt,initial.receipt);
+    assert.equal(result.receipt.revision,1);
+    assert.equal(stockView(result.stock,initial.stock),null);
+    await assert.rejects(recoverTransfer(second,id,{owner:id,command:{...command,index:1}}),
+      /transfer_operation_reused/);
+  } else assert.equal(result.receipt,undefined);
+  await assert.rejects(recoverTransfer(second,other,JSON.parse(intent)),/transfer_wrong_owner/);
+  await assert.rejects(recoverTransfer(second,id,{owner:id,command:{...command,operation:null}}),
+    /transfer_invalid/);
+  assert.deepEqual(await recoverTransfer(second,id,JSON.parse(intent)),result);
+  assert.deepEqual(await snapshot(),before);
+  await first.query('BEGIN');
+  try {
+    await first.query('DELETE FROM stock_lab.receipts WHERE owner=$1',[id]);
+    await assert.rejects(recoverTransfer(first,id,JSON.parse(intent)),/transfer_refresh_unverified/);
+  } finally { await first.query('ROLLBACK'); }
+}
+
+async function trialProof() {
+  const sql=fixture('stage8-trial-strikes.sql');
+  await assert.rejects(first.query(sql),/trial_lab_only/);
+  await first.query("ROLLBACK; SET territory.trial_lab='synthetic'");
+  await first.query(sql);
+  await second.query("SET territory.trial_lab='synthetic'");
+  assert.equal(PVE_STONE_COST,1);
+  const id=uuid(),floor=10;
+  const seed={...state,trialLevel:floor,battleStones:3};
+  await first.query('INSERT INTO public.players(id,level,game_state) VALUES($1,1,$2)',[id,seed]);
+  await first.query('INSERT INTO stock_lab.stock(owner,evidence,belt,bag) VALUES($1,$2,$3,stock_lab.project($4,false))',
+    [id,uuid(),JSON.stringify(belt),JSON.stringify(bag)]);
+  await first.query('INSERT INTO attempt_lab.trial_openings VALUES($1,10,3)',[id]);
+  const snapshot=db=>one(db,`SELECT p.game_state,p.updated_at::text,t.floor_no,t.revision,t.remaining
+    FROM public.players p JOIN attempt_lab.trial_state t ON t.player=p.id WHERE p.id=$1`,[id]);
+  const a=attempts(first,id,stock),b=attempts(second,id,stock);
+  const [fight,again]=await Promise.all([a.start(uuid(),'trial_10'),b.start(uuid(),'trial_10')]);
+  assert.equal(fight.id,again.id);
+  const before=await snapshot(first);
+  // The clone normalizes equipment and materials on insert.
+  const opening=before.game_state;
+  assert.equal(opening.battleStones,3);
+  assert.equal(opening.trialLevel,floor);
+  assert.equal(before.revision,0);
+  const strike=async(db,op,rev,session=fight.id,who=id)=>(await one(db,
+    'SELECT attempt_lab.strike($1,$2,$3,$4) receipt',[who,session,op,rev])).receipt;
+  await assert.rejects(strike(first,uuid(),0,uuid()),/trial_inactive/);
+  await assert.rejects(strike(first,uuid(),0,fight.id,other),/trial_unverified/);
+  for (const role of ['anon','authenticated','service_role']) {
+    await second.query('SET ROLE '+role);
+    try {
+      await assert.rejects(strike(second,uuid(),0),/permission denied/);
+      await assert.rejects(second.query('SELECT * FROM attempt_lab.strikes'),/permission denied/);
+    } finally { await second.query('RESET ROLE'); }
+  }
+  // Force a failure after the provisional receipt. Neither row may survive.
+  await first.query(`CREATE FUNCTION attempt_lab.fail_strike() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'test_strike_failure'; END $$;
+    CREATE TRIGGER fail_strike AFTER UPDATE ON public.players FOR EACH ROW
+    WHEN (current_setting('territory.strike_fault',true)='on') EXECUTE FUNCTION attempt_lab.fail_strike();
+    SET territory.strike_fault='on'`);
+  const op=uuid();
+  await assert.rejects(strike(first,op,0),/test_strike_failure/);
+  await first.query("SET territory.strike_fault='off'");
+  assert.deepEqual(await snapshot(second),before);
+
+  const same=await Promise.all([strike(first,op,0),strike(second,op,0)]);
+  assert.deepEqual(same[0],{operation:op,fight:fight.id,revision:1});
+  assert.deepEqual(same[1],same[0]);
+  await assert.rejects(strike(first,op,1),/trial_operation_reused/);
+  await assert.rejects(strike(first,op,0,uuid()),/trial_operation_reused/);
+  const after=await snapshot(first);
+  assert.deepEqual(after.game_state,{...opening,battleStones:2});
+  assert.equal(after.remaining,2);
+  for (const stale of [opening,{...after.game_state,trialLevel:1}]) {
+    await assert.rejects(first.query('UPDATE public.players SET game_state=$1 WHERE id=$2',[stale,id]),
+      /trial_snapshot_conflict/);
+  }
+  const race=await Promise.allSettled([strike(first,uuid(),1),strike(second,uuid(),1)]);
+  assert.equal(race.filter(x=>x.status==='fulfilled').length,1);
+  assert.match(race.find(x=>x.status==='rejected').reason.message,/trial_revision/);
+  const winner=race.find(x=>x.status==='fulfilled').value;
+  assert.equal(winner.revision,2);
+
+  // Discard the original device's local fight and wave. Rebuild the existing
+  // gauntlet from the saved server floor, retaining the same active attempt.
+  const fresh=await connect();
+  try {
+    await fresh.query("SET territory.trial_lab='synthetic'");
+    const active=await attempts(fresh,id,stock).active();
+    assert.deepEqual(active,{id:fight.id,encounter:'trial_10'});
+    const current=await snapshot(fresh);
+    assert.equal(current.remaining,1);
+    assert.deepEqual(current.game_state,{...opening,battleStones:1});
+    const waves=buildTrialGauntlet(generateTrial(current.floor_no),current.game_state.player.stats);
+    assert.equal(waves[0].id,'trial_10_wave_1');
+    assert.deepEqual(await strike(fresh,op,0),same[0]);
+    assert.deepEqual(await strike(fresh,winner.operation,1),winner);
+    assert.deepEqual(await snapshot(fresh),current);
+  } finally { await fresh.end(); }
+  const last=uuid();
+  // The submitting process exits with no reply to its caller after the
+  // database confirms the last stone. Another device retries the exact ID.
+  assert.equal(execFileSync(process.execPath,[process.argv[1],'--strike-child'],{
+    input:JSON.stringify([id,fight.id,last,2]),encoding:'utf8',timeout:30000
+  }),'');
+  assert.equal((await snapshot(first)).remaining,0);
+  assert.deepEqual(await strike(second,last,2),{operation:last,fight:fight.id,revision:3});
+  await assert.rejects(strike(second,uuid(),3),/trial_empty/);
+  await a.abandon(fight.id);
+  await assert.rejects(strike(first,uuid(),3),/trial_inactive/);
+  assert.deepEqual(await strike(second,op,0),same[0]);
+  const end=await snapshot(first);
+  assert.equal(end.revision,3);
+  await assert.rejects(trialRound(first,id,{fight:fight.id,operation:op,revision:0,
+    attack:'head',blocks:['legs','belly']}),/round_missing/);
+  assert.equal(end.remaining,0);
+  assert.deepEqual(end.game_state,{...opening,battleStones:0});
+  await first.query('BEGIN');
+  try {
+    await first.query('DELETE FROM attempt_lab.strikes WHERE player=$1 AND revision=2',[id]);
+    await assert.rejects(strike(first,op,0),/trial_unverified/);
+  } finally { await first.query('ROLLBACK'); }
+  assert.deepEqual(await snapshot(second),end);
+  console.log('PASS #466 trial strikes: 3 stones, two devices, rollback, stale saves, replay, floor 10 wave 1, empty');
+}
+
+async function roundProof() {
+  const id=uuid();
+  await first.query('INSERT INTO public.players(id,level,game_state) VALUES($1,1,$2)',
+    [id,{...state,trialLevel:10,battleStones:12}]);
+  await first.query('INSERT INTO stock_lab.stock(owner,evidence,belt,bag) VALUES($1,$2,$3,stock_lab.project($4,false))',
+    [id,uuid(),JSON.stringify(belt),JSON.stringify(bag)]);
+  await first.query('INSERT INTO attempt_lab.trial_openings VALUES($1,10,12)',[id]);
+  const session=attempts(first,id,stock);
+  const {id:fight}=await session.start(uuid(),'trial_10');
+  const cmd={fight,operation:uuid(),revision:0,attack:'belly',blocks:['head','chest']};
+  const readRound=()=>one(first,`SELECT t.revision,t.remaining,p.game_state,p.updated_at::text
+    FROM attempt_lab.trial_state t JOIN public.players p ON p.id=t.player WHERE player=$1`,[id]);
+  const start=await readRound();
+  await assert.rejects(trialRound(first,id,{...cmd,hero:{hp:10000}}),/round_invalid/);
+  await assert.rejects(trialRound(first,id,{...cmd,blocks:['head','head']}),/round_invalid/);
+  // Abort the last write, after playRound and the provisional stone debit.
+  await first.query(`CREATE FUNCTION attempt_lab.fail_round() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'test_round_failure'; END $$;
+    CREATE TRIGGER fail_round BEFORE UPDATE ON attempt_lab.strikes FOR EACH ROW
+    WHEN (current_setting('territory.round_fault',true)='on') EXECUTE FUNCTION attempt_lab.fail_round();
+    SET territory.round_fault='on'`);
+  await assert.rejects(trialRound(first,id,cmd),/test_round_failure/);
+  await first.query("SET territory.round_fault='off'");
+  assert.deepEqual(await readRound(),start);
+
+  const random=Math.random;
+  try {
+    // This single-process test fixes rolls only while exercising the fixture.
+    Math.random=()=>0.70;
+    const [a,b]=await Promise.all([trialRound(first,id,cmd),trialRound(second,id,cmd)]);
+    assert.deepEqual(a,b);
+    assert.equal(a.receipt.revision,1);
+    assert.equal(a.outcome.enemy.enemyId,'trial_10_wave_1');
+    assert.ok(a.outcome.enemy.hp<a.outcome.enemy.maxHp);
+    const after=await readRound();
+    assert.equal(after.remaining,11);
+    assert.deepEqual(after.game_state,{...start.game_state,battleStones:11});
+    Math.random=()=>{throw Error('unexpected repeat roll');};
+    assert.deepEqual(await trialRound(second,id,cmd),a);
+    await assert.rejects(trialRound(second,id,{...cmd,attack:'legs'}),/round_choice_changed/);
+    await assert.rejects(trialRound(second,id,{...cmd,blocks:['legs','head']}),/round_choice_changed/);
+    await assert.rejects(trialRound(first,id,{...cmd,operation:uuid()}),/trial_revision/);
+    await assert.rejects(trialRound(first,id,{...cmd,fight:uuid()}),/trial_operation_reused/);
+    await assert.rejects(trialRound(first,other,cmd),/trial_unverified/);
+    assert.deepEqual(await readRound(),after);
+
+    Math.random=()=>0.70;
+    const next={...cmd,revision:1,operation:uuid()};
+    const competing={...next,operation:uuid()};
+    const race=await Promise.allSettled([trialRound(first,id,next),trialRound(second,id,competing)]);
+    assert.equal(race.filter(x=>x.status==='fulfilled').length,1);
+    assert.match(race.find(x=>x.status==='rejected').reason.message,/trial_revision/);
+    const paid=race.find(x=>x.status==='fulfilled').value;
+    assert.ok(paid.outcome.enemy.hp<a.outcome.enemy.hp);
+    assert.equal((await readRound()).remaining,10);
+    const last={...cmd,revision:2,operation:uuid()};
+    Math.random=random;
+    assert.equal(execFileSync(process.execPath,[process.argv[1],'--round-child'],{
+      input:JSON.stringify({id,last}),encoding:'utf8',timeout:30000
+    }),'');
+    const saved=await one(first,'SELECT outcome FROM attempt_lab.strikes WHERE player=$1 AND operation=$2',
+      [id,last.operation]);
+    assert.equal((await readRound()).remaining,9);
+    Math.random=()=>{throw Error('unexpected repeat roll');};
+    const retry=await trialRound(second,id,last);
+    assert.deepEqual(retry.outcome,saved.outcome);
+    assert.equal(retry.receipt.revision,3);
+    assert.deepEqual(await trialRound(first,id,cmd),a);
+    await assert.rejects(first.query('UPDATE attempt_lab.strikes SET choice=NULL,outcome=NULL WHERE player=$1',[id]),
+      /round_sealed/);
+    await assert.rejects(first.query('DELETE FROM attempt_lab.strikes WHERE player=$1',[id]),/round_sealed/);
+
+    Math.random=()=>0.70;
+    let terminal=retry;
+    while (terminal.outcome.hero.hp>0 && terminal.outcome.enemy.hp>0) {
+      terminal=await trialRound(first,id,{...cmd,revision:terminal.receipt.revision,operation:uuid()});
+    }
+    const end=await readRound();
+    assert.ok(end.remaining>0);
+    await assert.rejects(trialRound(second,id,{...cmd,revision:end.revision,operation:uuid()}),/round_terminal/);
+    await session.abandon(fight);
+    Math.random=()=>{throw Error('unexpected repeat roll');};
+    assert.deepEqual(await trialRound(first,id,cmd),a);
+    assert.deepEqual(await readRound(),end);
+  } finally { Math.random=random; }
+  console.log('PASS #466 trial round: atomic payment + playRound, two devices, rollback, lost response, replay without RNG');
+}
+
+async function scenario() {
+  assert.match((await one(first,'SHOW server_version')).server_version,/^17\./);
+  assert.equal((await one(first,`SELECT count(*)::int n FROM pg_trigger
+    WHERE tgrelid='public.players'::regclass AND NOT tgisinternal AND tgenabled='O'`)).n,11);
+  await first.query(`SET territory.stock_lab='synthetic'; SET territory.attempt_lab='synthetic';
+    SET territory.vip_lab='synthetic'`);
+  for (const file of ['stage8-consumable-registry.sql','stage8-belt-attempt.sql','stage8-vip-refill.sql'])
+    await first.query(fixture(file));
+  const sql=fixture('stage8-stock-provenance.sql');
+  await assert.rejects(first.query(sql),/provenance_lab_only/);
+  await first.query('ROLLBACK');
+  await first.query("SET territory.provenance_lab='synthetic'");
+  await first.query(sql);
+  await second.query("SET territory.provenance_lab='synthetic'; SET territory.vip_lab='synthetic'; SET territory.transfer_lab='synthetic'");
+  await first.query("SET territory.transfer_lab='synthetic'");
+  await first.query('INSERT INTO public.players(id,level,game_state) VALUES($1,1,$3),($2,1,$3)',[owner,other,state]);
+  assert.equal(await check(state),'unregistered');
+  // Fixture records stand in for reviewed sources, never copied from players.
+  await first.query(`INSERT INTO stock_lab.stock(owner,evidence,belt,bag)
+    VALUES($1,$2,$3,stock_lab.project($4,false))`,[owner,evidence,JSON.stringify(belt),JSON.stringify(bag)]);
+  assert.equal(await check(state),'missing_evidence');
+  await first.query(`INSERT INTO stock_lab.openings(evidence,owner,reviewer,valid_until,belt,bag)
+    VALUES($1,$2,'synthetic',now()+interval '1 hour',$3,$4)`,[evidence,owner,JSON.stringify(belt),JSON.stringify(bag)]);
+  assert.equal(await check(state),'matched');
+  assert.equal(await check(state,other),'unregistered');
+  if (history) return measureHistory();
+  const daily=await dailyProof();
+  await assert.rejects(applyDaily(first,other,daily.ticket),/daily_unavailable/);
+  await assert.rejects(applyDaily(first,owner,uuid()),/daily_unavailable/);
+  for (const role of ['anon','authenticated','service_role']) {
+    await second.query('SET ROLE '+role);
+    await assert.rejects(recoverDaily(second,owner,daily.day),/permission denied/);
+    await assert.rejects(check(state,owner,second),/permission denied/);
+    await assert.rejects(second.query('SELECT * FROM stock_lab.openings'),/permission denied/);
+    await assert.rejects(second.query('SELECT * FROM stock_lab.movements'),/permission denied/);
+    await assert.rejects(second.query('SELECT * FROM stock_lab.reconcile_detail($1,$2)',[owner,state]),/permission denied/);
+    await assert.rejects(applyDaily(second,owner,daily.ticket),/permission denied/);
+    await assert.rejects(second.query('SELECT * FROM stock_lab.daily_claims'),/permission denied/);
+    await assert.rejects(second.query('SELECT * FROM stock_lab.daily_history'),/permission denied/);
+    await assert.rejects(second.query('SELECT stock_lab.claim_day($1,current_date)',[owner]),/permission denied/);
+    await assert.rejects(second.query('SELECT * FROM stock_lab.daily_awards'),/permission denied/);
+    await second.query('RESET ROLE');
+  }
+  await fault('UPDATE stock_lab.openings SET owner=$1',[other],'missing_evidence');
+  await fault('UPDATE stock_lab.openings SET revoked_at=now()',[],'revoked_evidence');
+  await fault("UPDATE stock_lab.openings SET valid_until=now()-interval '1 hour'",[],'expired_evidence');
+  await fault("UPDATE stock_lab.openings SET belt=jsonb_set(belt,'{0,qty}','6')",[],'invalid_opening');
+  const fight=(await battles.start(uuid(),'trial_8')).id;
+  await assert.rejects(applyDaily(first,owner,daily.ticket),/daily_fight_pending/);
+  const debit=uuid();
+  await battles.consume(fight,debit,0,0,'belt_0');
+  await battles.finish(fight);
+  const spent=await read();
+  assert.equal(await check(spent.game_state),'matched');
+  const grant=uuid();
+  const lot={...potion,id:'earned',qty:3};
+  await first.query(`INSERT INTO attempt_lab.awards(id,fight,player,vip_tier,lot)
+    VALUES($1,$2,$3,3,$4)`,[grant,fight,owner,lot]);
+  const pay=()=>one(second,'SELECT attempt_lab.pay_award($1,$2) AS receipt',[owner,grant]);
+  // Another connection must see the last committed snapshot while issuance is pending.
+  await second.query('BEGIN');
+  const receipt=await pay();
+  assert.equal(await check(spent.game_state),'matched');
+  await second.query('COMMIT');
+  assert.equal(await check(spent.game_state),'snapshot_conflict');
+  assert.deepEqual(await pay(),receipt);
+  const paid=await read();
+  assert.equal(paid.revision,2);
+  assert.equal(await check(paid.game_state),'matched');
+  assert.equal(await check(state),'snapshot_conflict');
+  assert.equal(await check({...state,inventory:null}),'invalid_snapshot');
+  const reordered=structuredClone(paid.game_state);
+  reordered.inventory.reverse();
+  reordered.inventory[0].expiresAt='2020-01-01';
+  assert.equal(await check(reordered),'matched');
+  for (const change of [
+    s=>{s.inventory[1].qty++;s.inventory[2].qty--;},
+    s=>{s.inventory.at(-1).effect.value++;},
+    s=>s.inventory.push(s.inventory.at(-1)),
+    s=>s.belt.reverse(),
+    s=>{s.inventory.at(-1).id='shared';},
+  ]) {
+    const proposed=structuredClone(paid.game_state);
+    change(proposed);
+    assert.equal(await check(proposed),'snapshot_conflict');
+  }
+  await fault("UPDATE stock_lab.receipts SET result=jsonb_set(result,'{remaining}','4') WHERE operation=$1",
+    [debit],'unproven_debit');
+  await fault("UPDATE stock_lab.receipts SET request=jsonb_set(request,'{lot,qty}','4') WHERE operation=$1",
+    [grant],'unproven_award',{verified_revision:'1',failed_operation:grant});
+  await fault("UPDATE stock_lab.receipts SET result=jsonb_set(result,'{revision}','1') WHERE operation=$1",
+    [grant],'broken_chain');
+  await fault('DELETE FROM stock_lab.receipts WHERE operation=$1',[grant],'broken_chain');
+  // Both mirrors can agree on stale stock. The independently recorded
+  // settlement still proves that the missing award must be investigated.
+  await first.query('BEGIN');
+  try {
+    await first.query('DELETE FROM stock_lab.receipts WHERE operation=$1',[grant]);
+    await first.query('UPDATE stock_lab.stock SET revision=1,bag=$1 WHERE owner=$2',
+      [JSON.stringify(spent.bag),owner]);
+    await first.query('UPDATE public.players SET game_state=$1 WHERE id=$2',[spent.game_state,owner]);
+    const stale=await one(first,'SELECT stock_lab.reconcile($1,$2) AS status',[owner,spent.game_state]);
+    assert.equal(stale.status,'broken_chain');
+  } finally { await first.query('ROLLBACK'); }
+  await fault('DELETE FROM attempt_lab.uses WHERE operation=$1',[debit],'unproven_debit');
+  await fault("UPDATE attempt_lab.awards SET lot=jsonb_set(lot,'{qty}','9') WHERE id=$1",
+    [grant],'unproven_award',{verified_revision:'1',failed_operation:grant});
+  await fault(`UPDATE attempt_lab.settled SET receipt='{"changed":true}' WHERE award_id=$1`,
+    [grant],'unproven_movement');
+  await fault("UPDATE stock_lab.stock SET bag='[]'",[],'registry_conflict');
+  await fault(`UPDATE stock_lab.receipts SET request='{"action":"return"}' WHERE operation=$1`,
+    [debit],'unproven_movement');
+  assert.deepEqual(await read(),paid);
+  assert.equal(await check(paid.game_state),'matched');
+  await assert.rejects(applyDaily(second,owner,daily.ticket),/daily_fight_pending/);
+  const vip=await refill(first,owner,fight);
+  assert.equal(vip.changed,true);
+  assert.match(vip.proof,/^[a-f0-9]{64}$/);
+  const filled=await read();
+  assert.equal(filled.revision,3);
+  assert.equal(await check(filled.game_state),'matched');
+  assert.equal(await check(paid.game_state),'snapshot_conflict');
+  assert.deepEqual(await refill(second,owner,fight),vip);
+  await fault(`UPDATE attempt_lab.settled SET receipt=receipt-'proof' WHERE fight=$1`,
+    [fight],'unproven_movement');
+  await fault(`UPDATE stock_lab.movements SET old_bag='[]' WHERE revision=3`,[],'unproven_movement');
+  const back={action:'return',index:0,revision:3,operation:uuid()};
+  // Receipt insertion is the last write. Its failure must also remove the
+  // captured movement and restore the original belt, bag and revision.
+  await first.query(`CREATE FUNCTION stock_lab.reject_test_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'test_receipt_failure'; END $$;
+    CREATE TRIGGER reject_test_receipt BEFORE INSERT ON stock_lab.receipts FOR EACH ROW
+    WHEN (current_setting('territory.proof_fault',true)='on') EXECUTE FUNCTION stock_lab.reject_test_receipt();
+    SET territory.proof_fault='on'`);
+  await assert.rejects(transfer(first,owner,back),/test_receipt_failure/);
+  await first.query("SET territory.proof_fault='off'");
+  assert.deepEqual(await read(),filled);
+  assert.equal((await one(first,'SELECT count(*)::int n FROM stock_lab.movements')).n,1);
+  const result=await transfer(first,owner,back);
+  const returned=await read();
+  assert.equal(await check(returned.game_state),'matched');
+  assert.equal(returned.belt[0],null);
+  const equip={action:'equip',index:returned.bag.findIndex(i=>i.type==='potion'),revision:4,operation:uuid()};
+  await transfer(second,owner,equip);
+  const equipped=await read();
+  assert.equal(equipped.revision,5);
+  assert.equal(await check(equipped.game_state),'matched');
+  assert.deepEqual(await one(first,'SELECT * FROM stock_lab.reconcile_detail($1,$2)',[owner,equipped.game_state]),
+    {verdict:'matched',verified_revision:'5',failed_operation:null});
+  assert.deepEqual(await transfer(second,owner,back),result);
+  assert.deepEqual(await read(),equipped);
+  await fault(`UPDATE stock_lab.movements SET new_bag=jsonb_set(new_bag,'{0,qty}','999')
+    WHERE revision=4`,[],'unproven_movement',{verified_revision:'3',failed_operation:back.operation});
+  await fault("UPDATE stock_lab.receipts SET result=result-'proof' WHERE operation=$1",
+    [back.operation],'unproven_movement');
+  await fault('DELETE FROM stock_lab.movements WHERE revision=5',[],'unproven_movement');
+  assert.equal((await one(first,'SELECT count(*)::int n FROM stock_lab.movements')).n,3);
+  await exerciseDaily(daily,equipped);
+  await recoveryProof(daily);
+  await restartProof('before');
+  await restartProof('after');
+  await trialProof();
+  await roundProof();
+  console.log('PASS #125/#466 restart: process exit before/after COMMIT, receipt 1 with stock 2, no automatic retry');
+  // End of this disposable scenario. Matching mirrors alone are not proof.
+  await first.query('UPDATE stock_lab.openings SET revoked_at=now() WHERE owner=$1',[owner]);
+  await assert.rejects(transferOrRefresh(second,owner,{...back,operation:uuid()}),
+    /transfer_refresh_unverified/);
+  console.log('PASS #466 VIP, return, equip, replay, missing proof, altered lots');
+  console.log('PASS #125/#466 read-only: opening, debit, award, concurrent commit, stale snapshot, gaps, revoked evidence, equal-total lot swaps');
+}
+try {
+  if (process.argv[2]==='--restart-child') await restartChild(process.argv[3],process.argv[4]);
+  else if (process.argv[2]==='--round-child') {
+    await first.query("SET territory.trial_lab='synthetic'");
+    const {id,last}=JSON.parse(readFileSync(0,'utf8'));
+    await trialRound(first,id,last);
+    process.exit(0);
+  } else if (process.argv[2]==='--strike-child') {
+    await first.query("SET territory.trial_lab='synthetic'");
+    await first.query('SELECT attempt_lab.strike($1,$2,$3,$4)',JSON.parse(readFileSync(0,'utf8')));
+    process.exit(0);
+  } else await scenario();
+} finally { await first.end(); await second.end(); }
