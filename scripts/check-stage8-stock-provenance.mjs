@@ -690,6 +690,9 @@ async function reloadProof(id,command,receipt,readState) {
   const used=await a.consume(fight,dose,0,0,'belt_0',35);
   assert.equal(used.remaining,2);
   assert.equal(used.hero.attack,25);
+  const boss=await b.resumeTrial();
+  assert.deepEqual([boss.fight,boss.revision,boss.wave,boss.enemy.enemyId,boss.hero.attack],
+    [fight,35,6,'trial_10_wave_6',25]);
   const before=await readState();
   assert.equal(before.remaining,15);
   assert.equal(before.revision,35);
@@ -710,8 +713,14 @@ async function reloadProof(id,command,receipt,readState) {
   assert.deepEqual(left,right);
   assert.notEqual(left.id,fight);
   assert.deepEqual(await a.active(),left);
+  const restarted=await b.resumeTrial();
+  assert.deepEqual([restarted.fight,restarted.wave,restarted.hero.attack,restarted.remaining,
+    restarted.revision,restarted.stock_revision,restarted.belt[0].qty],[left.id,1,20,15,35,'1',2]);
   await second.query("SET territory.trial_lab='off'");
-  try { await assert.rejects(b.restartTrial(fight,35,1),/restart_missing/); }
+  try {
+    assert.equal(await b.resumeTrial(),null);
+    await assert.rejects(b.restartTrial(fight,35,1),/restart_missing/);
+  }
   finally { await second.query("SET territory.trial_lab='synthetic'"); }
   assert.deepEqual(await readState(),before);
   assert.deepEqual(await trialRound(first,id,command),receipt);
@@ -746,7 +755,9 @@ async function reloadProof(id,command,receipt,readState) {
     FROM attempt_lab.fights WHERE player=$1`,[id]),{total:3,active:1});
   await first.query('UPDATE stock_lab.openings SET revoked_at=now() WHERE owner=$1',[id]);
   await assert.rejects(b.restartTrial(latest.id,36,5),/restart_unverified/);
+  assert.equal(await b.resumeTrial(),null);
   assert.deepEqual(await a.active(),latest);
+  console.log('PASS #466 resume: fresh connection, no operation id, heal, boss, restart, terminal, revoked proof');
   console.log('PASS #466 reload: wave 1 same floor, two devices, rollback, lost response, stale fight, 5 doses across 3 attempts');
 }
 
@@ -949,6 +960,13 @@ async function waveProof(stones,expected,reload=false,conflict=false) {
     assert.equal(end.revision,Math.min(stones,49));
     assert.equal(end.remaining,stones-end.revision);
     const won=expected==='won';
+    const recovered=await attempts(second,id,stock).resumeTrial();
+    if (won) assert.equal(recovered,null);
+    else {
+      assert.equal(recovered.status,'out_of_stones');
+      assert.equal(recovered.wave,prior.wave);
+      assert.deepEqual(recovered.enemy,prior.enemy);
+    }
     const progress=won?{trialLevel:11,trialChestClaims:[1,10],trialChestUnopenedFloors:[10]}:{};
     assert.deepEqual(end.game_state,{...before.game_state,battleStones:end.remaining,...progress});
     assert.deepEqual([end.gold,end.gems],[before.gold,before.gems]);
@@ -1011,6 +1029,10 @@ async function doseProof(race=false) {
   assert.equal(receipt.remaining,0);
   await assert.rejects(a.consume(...args.slice(0,-1),1),/attempt_operation_reused/);
   const paid=await snapshot();
+  const initial=await b.resumeTrial();
+  assert.deepEqual([initial.fight,initial.wave,initial.hero.attack,initial.remaining,initial.revision,
+    initial.stock_revision,initial.status],[fight,1,25,12,0,'1','ready']);
+  assert.equal(await attempts(second,other,stock).resumeTrial(),null);
   assert.deepEqual([paid.doses,paid.revision,paid.remaining],[1,1,12]);
   const random=Math.random;
   try {
@@ -1023,9 +1045,25 @@ async function doseProof(race=false) {
     assert.equal(execFileSync(process.execPath,[process.argv[1],'--dose-child'],{
       input:JSON.stringify({id,heal}),encoding:'utf8',timeout:30000
     }),'');
+    // Fresh connection with only the trusted owner, no fight or operation id.
+    const fresh=await connect();
+    let resume;
+    try {
+      await fresh.query("SET territory.trial_lab='synthetic'");
+      const savedRandom=Math.random;
+      Math.random=()=>{throw Error('resume rolled combat');};
+      try { resume=await attempts(fresh,id,stock).resumeTrial(); }
+      finally { Math.random=savedRandom; }
+    } finally { await fresh.end(); }
+    assert.deepEqual([resume.fight,resume.revision,resume.stock_revision,resume.remaining],[fight,1,'2',11]);
+    assert.deepEqual(resume.enemy,round.outcome.enemy);
+    assert.deepEqual(resume.belt,[null,null,null,null,null,null,null]);
+    assert.equal(resume.hero.hp,round.outcome.hero.hp+10);
     const healed=await b.consume(...heal);
     assert.equal(healed.hero.hp,round.outcome.hero.hp+10);
     assert.equal(healed.hero.attack,25);
+    assert.deepEqual(resume.hero,healed.hero);
+    assert.deepEqual(await a.resumeTrial(),resume);
     assert.deepEqual(await a.consume(...args),receipt);
     const after=await snapshot();
     assert.deepEqual([after.doses,after.revision,after.remaining],[2,2,11]);
@@ -1037,6 +1075,9 @@ async function doseProof(race=false) {
     assert.equal(result.outcome.hero.hp,healed.hero.hp-(100-round.outcome.hero.hp));
     assert.deepEqual(await b.consume(...heal),healed);
     assert.deepEqual(await trialRound(second,id,next),result);
+    const latest=await b.resumeTrial();
+    assert.deepEqual(latest.hero,result.outcome.hero);
+    assert.equal(latest.revision,2);
     assert.equal((await snapshot()).remaining,10);
     assert.equal(await check((await snapshot()).game_state,id),'matched');
   } finally { Math.random=random; }

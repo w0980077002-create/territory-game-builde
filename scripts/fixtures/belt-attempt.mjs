@@ -1,7 +1,7 @@
 // #466. Test-only trusted coordinator. Each call owns a dedicated PG connection
 // for the transaction. Both stock callbacks must use that same connection.
 // The caller verifies the encounter and owner.
-import { trialDrink } from './stage8-trial-round.mjs';
+import { resumeTrial, trialDrink } from './stage8-trial-round.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { BELT_STACK, BELT_WIN_GOALS, canSpendSnapshottedBattleCharge, sameBeltKind } from '../../src/game/belt.ts';
 
@@ -35,6 +35,7 @@ export function attempts(db, owner, stock) {
   return {
     // Recovery after loss of the local id. The caller must explicitly
     // choose whether to resume this encounter or abandon this exact id.
+    resumeTrial() { return resumeTrial(db,owner); },
     active() {
       return locked(async () => (await one(
         'SELECT id,encounter FROM attempt_lab.fights WHERE player=$1 AND NOT finished',[owner])) ?? null);

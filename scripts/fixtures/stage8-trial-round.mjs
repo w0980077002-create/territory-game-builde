@@ -11,11 +11,6 @@ function initialHero() {
   return {name:'fixture',hp:100,maxHp:100,attack:20,defense:5,critChance:5,critDamage:50};
 }
 
-function opening(floor) {
-  const hero=initialHero();
-  return {hero,waves:buildTrialGauntlet(generateTrial(floor),hero)};
-}
-
 // A drink is a separate action between strikes. A later round includes
 // these effects in its own hero, so only this interval may be folded in.
 async function afterDrinks(db,owner,fight,revision,hero) {
@@ -35,23 +30,66 @@ async function afterDrinks(db,owner,fight,revision,hero) {
   return hero;
 }
 
-// Called only under the attempt coordinator's player lock, before debit.
-export async function trialDrink(db,owner,session,revision,item) {
-  if (!Number.isSafeInteger(revision) || revision<0) throw Error('dose_revision');
-  const {rows:[state]}=await db.query(`SELECT t.revision,t.remaining,s.operation,s.outcome
+// One snapshot for the registered attempt, current combat interval and
+// verified stock. No operation id, HP or encounter is taken from the client.
+async function currentTrial(db,owner) {
+  const {rows:[state]}=await db.query(`SELECT f.id AS fight,t.floor_no,t.revision,t.remaining,
+      b.revision::text AS stock_revision,b.belt,s.outcome
     FROM attempt_lab.trial_state t JOIN public.players p ON p.id=t.player
-    LEFT JOIN attempt_lab.strikes s ON s.player=t.player AND s.fight=$2 AND s.revision=t.revision
-    WHERE t.player=$1 AND 'trial_'||t.floor_no=$3 AND t.won_by IS NULL
+    JOIN stock_lab.stock b ON b.owner=p.id
+    JOIN attempt_lab.fights f ON f.player=t.player AND NOT f.finished AND NOT f.abandoned
+      AND f.encounter='trial_'||t.floor_no
+    LEFT JOIN attempt_lab.strikes s ON s.player=t.player AND s.fight=f.id AND s.revision=t.revision
+    WHERE t.player=$1 AND t.won_by IS NULL AND p.banned IS NOT TRUE
       AND current_database()='territory_stage8_ci' AND current_setting('territory.trial_lab',true)='synthetic'
       AND p.game_state->'trialLevel'=to_jsonb(t.floor_no)
       AND p.game_state->'battleStones'=to_jsonb(t.remaining)
-      AND stock_lab.reconcile(t.player,p.game_state)='matched'`,[owner,session.id,session.encounter]);
-  if (!state) throw Error('dose_unverified');
+      AND stock_lab.reconcile(t.player,p.game_state)='matched'
+      AND (s.outcome IS NOT NULL OR (s.operation IS NULL AND t.revision=coalesce(f.restart_revision,0)))`,[owner]);
+  if (!state) return null;
+  const {fight,revision,outcome}=state;
+  const hero=await afterDrinks(db,owner,fight,revision,outcome?.hero ?? initialHero());
+  return {...state,hero};
+}
+
+function nextOpponent(floor,last) {
+  const wave=last ? last.wave+Number(last.decision==='advance') : 1;
+  const waves=buildTrialGauntlet(generateTrial(floor),initialHero());
+  const enemy=last?.decision==='continue' ? last.enemy : enemySide(waves[wave-1]);
+  return {wave,enemy,hasNext:wave<waves.length};
+}
+
+// A terminal attempt must not be presented as a new wave. A missing
+// snapshot never authorizes a new start, refund or automatic command retry.
+export async function resumeTrial(db,owner) {
+  await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+  try {
+    const state=await currentTrial(db,owner);
+    let view=null;
+    if (state) {
+      const {outcome,...current}=state;
+      const terminal=outcome && !['advance','continue'].includes(outcome.decision);
+      const {wave,enemy}=terminal ? outcome : nextOpponent(current.floor_no,outcome);
+      const status=terminal ? outcome.decision : current.remaining ? 'ready' : 'out_of_stones';
+      view={...current,wave,enemy,status};
+    }
+    await db.query('COMMIT');
+    return view;
+  } catch (error) {
+    await db.query('ROLLBACK');
+    throw error;
+  }
+}
+
+// Called only under the attempt coordinator's player lock, before debit.
+export async function trialDrink(db,owner,session,revision,item) {
+  if (!Number.isSafeInteger(revision) || revision<0) throw Error('dose_revision');
+  const state=await currentTrial(db,owner);
+  if (!state || state.fight!==session.id) throw Error('dose_unverified');
   if (state.revision!==revision) throw Error('dose_revision');
-  if (!state.remaining || (state.operation && !['advance','continue'].includes(state.outcome?.decision)))
+  if (!state.remaining || (state.outcome && !['advance','continue'].includes(state.outcome.decision)))
     throw Error('dose_terminal');
-  const hero=await afterDrinks(db,owner,session.id,revision,state.outcome?.hero ?? initialHero());
-  const applied=applyPotion(hero,item);
+  const applied=applyPotion(state.hero,item);
   if (!applied.ok) throw Error('dose_ineffective');
   return applied.hero;
 }
@@ -91,15 +129,13 @@ export async function trialRound(db,owner,command) {
       const {floor_no,remaining}=await one('SELECT floor_no,remaining FROM attempt_lab.trial_state WHERE player=$1',[owner]);
       const last=previous?.outcome;
       if (last && !['advance','continue'].includes(last.decision)) throw Error('round_terminal');
-      const initial=opening(floor_no);
-      const wave=last ? last.wave + Number(last.decision==='advance') : 1;
-      const hero=await afterDrinks(db,owner,fight,revision,last?.hero ?? initial.hero);
-      const enemy=last?.decision==='continue' ? last.enemy : enemySide(initial.waves[wave-1]);
+      const {wave,enemy,hasNext}=nextOpponent(floor_no,last);
+      const hero=await afterDrinks(db,owner,fight,revision,last?.hero ?? initialHero());
       if (hero.hp<=0 || enemy.hp<=0) throw Error('round_terminal');
       const round=playRound(hero,enemy,choice.attack,choice.blocks,0,'');
       // Preserve the defeated enemy in the receipt. The next paid command
       // consumes the transition once, carrying the same hero HP forward.
-      const decision=resolveWaveEnd(round,wave<initial.waves.length,remaining<PVE_STONE_COST);
+      const decision=resolveWaveEnd(round,hasNext,remaining<PVE_STONE_COST);
       const result={...round,wave,decision};
       const saved=await one(`UPDATE attempt_lab.strikes SET choice=$3,outcome=$4
         WHERE player=$1 AND operation=$2 AND outcome IS NULL RETURNING outcome`,
