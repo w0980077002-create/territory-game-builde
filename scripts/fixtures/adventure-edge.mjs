@@ -30,8 +30,8 @@ export async function adventureEdge(repo, subjects) {
     assert.equal(url, env.get('SUPABASE_URL'));
     if (key === 'fixture-anon') return { auth: {
       async getUser(token) {
-        const id = subjects.get(token);
-        return { data: { user: id ? { id } : null }, error: id ? null : new Error('unknown fixture') };
+        const { id, error } = subjects.get(token) ?? {};
+        return { data: { user: id ? { id } : null }, error: error ?? (id ? null : new Error('unknown fixture')) };
       },
     } };
     assert.equal(key, 'fixture-service');
@@ -66,7 +66,7 @@ export async function adventureEdge(repo, subjects) {
     if (status === 401 || body.error === 'combat_invalid_command') assert.equal(sent.length, 0);
     else {
       assert.ok(sent.length > 0);
-      for (const [, owner] of sent) assert.equal(owner, subjects.get(token));
+      for (const [, owner] of sent) assert.equal(owner, subjects.get(token).id);
     }
     return body;
   };

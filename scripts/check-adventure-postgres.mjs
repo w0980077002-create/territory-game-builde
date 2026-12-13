@@ -200,7 +200,16 @@ assert.equal(profile.ownership.heroLevel,2); assert.equal(profile.stats.attack,1
 // Same operation UUIDs across two accounts. A second token for A models a
 // reconnect. No identity from the command body may reach either service RPC.
 const beforeEdge = await scalar(`SELECT row_to_json(p) FROM public.players p WHERE id=${quote(player)}`);
-const edge = await adventureEdge(repo, new Map([['a', player], ['a2', player], ['b', noLevel]]));
+const edge = await adventureEdge(repo, new Map([
+  ['a', {id:player}], ['a2', {id:player}], ['b', {id:noLevel}],
+  ['rejected', {id:player, error:new Error('synthetic Auth failure')}],
+]));
+// Auth errors must win even if getUser also returns the real fixture owner.
+// Cover both the separate prepare branch and replay of a committed receipt.
+for (const command of [{action:'prepare'}, cmd]) {
+  assert.deepEqual(await edge('rejected', command, 401), {error:'combat_auth_required'});
+}
+console.log('PASS #125 Auth error with non-null user denies prepare and replay before any RPC');
 for (const token of [null, 'unknown']) {
   assert.deepEqual(await edge(token, cmd, 401), {error:'combat_auth_required'});
 }
