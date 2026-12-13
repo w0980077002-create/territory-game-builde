@@ -46,3 +46,10 @@ export const startCavePveRun = (runId: string, floor: number) =>
   call('territory_cave_pve_start_v1', { p_run_id: runId, p_floor: floor });
 export const finishCavePveRun = (runId: string, won: boolean) =>
   call('territory_cave_pve_finish_v1', { p_run_id: runId, p_won: won });
+
+// No credit path in the client. Only the existing Cave status owns the balance.
+export async function caveVideo(owner: string, action: 'status'|'start'|'check'|'done'|'cancel', attempt?: string) {
+  const {data,error} = await supabase.functions.invoke('cave-video', {body:{owner,action,attempt}});
+  if (error || !object(data) || typeof data.state !== 'string') throw Error('video_unavailable');
+  return data as {state:string; attempt?:string; zone?:string; remaining?:number};
+}

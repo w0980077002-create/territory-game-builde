@@ -1,0 +1,87 @@
+// Synthetic only. No Supabase connection, provider calls, player data or SDK.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { PGlite } from '@electric-sql/pglite';
+import { build } from 'esbuild';
+
+const out = await build({entryPoints:['supabase/functions/cave-video/handler.ts'], write:false, format:'esm'});
+const {handleVideo} = await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].contents).toString('base64'));
+const db = new PGlite();
+const owner = randomUUID(), other = randomUUID();
+const query = async (sql,params=[]) => (await db.query(sql,params)).rows[0];
+await db.exec(`
+  CREATE SCHEMA territory_private;
+  CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;
+  CREATE TABLE public.players(id uuid PRIMARY KEY, telegram_id bigint, banned boolean DEFAULT false);
+  INSERT INTO public.players(id,telegram_id) VALUES ('${owner}',1),('${other}',2);
+`);
+const stones = readFileSync('supabase/staged/territory_dark_stones_20261030.sql','utf8');
+await db.exec(stones.slice(0,stones.indexOf('-- The player')));
+await db.exec(`INSERT INTO territory_private.dark_stones_v1(player_id) SELECT id FROM public.players;`);
+await db.exec(readFileSync('supabase/staged/territory_cave_video_v1.sql','utf8'));
+const sql = 'SELECT public.territory_cave_video_v1($1,$2,$3,$4,$5) result';
+for (const role of ['anon','authenticated']) {
+  await db.exec('SET ROLE '+role);
+  await assert.rejects(query(sql,['start',owner,'123',null,null]),/permission denied/);
+  await db.exec('RESET ROLE');
+}
+const api = {
+  enabled:true, zone:'123', secret:randomUUID(),
+  identify:async token => token==='session' ? owner : token==='other' ? other : null,
+  call:async a => (await query(sql,[a.action,a.account,a.zone_id,a.attempt,a.event_type])).result,
+};
+const path='https://example.invalid/functions/v1/cave-video';
+const post=(action,attempt,token='session',uid=owner)=>handleVideo(new Request(path,{
+  method:'POST',headers:{Authorization:'Bearer '+token},body:JSON.stringify({owner:uid,action,attempt}),
+}),api);
+const act=async(...args)=>(await post(...args)).json();
+const callback=(id,event='valued',key=api.secret,zone=api.zone)=>
+  handleVideo(new Request(path+'/postback?'+new URLSearchParams({key,zone,ymid:id,reward:event})),api);
+const balance=async()=> (await query('SELECT balance FROM territory_private.dark_stones_v1 WHERE player_id=$1',[owner])).balance;
+const advance=()=>db.exec("UPDATE territory_private.cave_video_v1 SET started=started-interval '11 seconds'");
+assert.equal((await handleVideo(new Request(path),{...api,enabled:false})).status,503);
+assert.equal((await post('start',null,'invalid')).status,401);
+assert.equal((await post('start',null,'other')).status,403);
+assert.equal((await post('postback')).status,403);
+assert.equal((await act('status')).remaining,3);
+const id=(await act('start')).attempt;
+assert.equal((await act('start')).state,'pending');
+assert.equal((await act('done',id,'other',other)).state,'unavailable');
+assert.equal((await act('done',id)).state,'pending');
+assert.equal((await callback(id,'bad')).status,403);
+assert.equal((await callback(id,'valued','bad')).status,403);
+assert.equal((await callback(id,'valued',api.secret,'999')).status,403);
+assert.equal(await balance(),5);
+assert.equal((await callback(id)).status,200);
+assert.equal((await act('check',id)).state,'paid');
+await callback(id);
+assert.equal((await act('done',id)).state,'paid');
+assert.equal(await balance(),6);
+await advance();
+const cancelled=(await act('start')).attempt;
+await act('cancel',cancelled);
+await callback(cancelled);
+assert.equal((await act('done',cancelled)).state,'expired');
+await advance();
+const expired=(await act('start')).attempt;
+await db.exec("UPDATE territory_private.cave_video_v1 SET started=started-interval '11 minutes'");
+await callback(expired);
+assert.equal((await act('done',expired)).state,'expired');
+for (const reward of ['non_valued','valued']) {
+  await advance();
+  const ad=(await act('start')).attempt;
+  const before=await balance();
+  assert.equal((await callback(ad,reward)).status,200);
+  assert.equal(await balance(),before);
+  assert.equal((await act('done',ad)).state,'paid');
+  assert.equal(await balance(),before+1);
+}
+assert.equal(await balance(),8);
+assert.equal((await act('start')).state,'limit');
+await db.exec("UPDATE territory_private.cave_video_v1 SET paid_day=paid_day-1");
+assert.equal((await act('status')).remaining,3);
+await callback(id);
+assert.equal(await balance(),8);
+await db.close();
+console.log('PASS Cave video: both event orders, owner, roles, disabled, wrong zone/key, expiry, cancel, replay, UTC cap');
