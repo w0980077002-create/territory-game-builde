@@ -54,8 +54,10 @@ export function attempts(db, owner, stock) {
         // strike revision under the same owner lock as the belt snapshot.
         let openingRevision=null;
         if (!active && encounter.startsWith('trial_')) {
-          const trial=await one(`SELECT revision FROM attempt_lab.trial_state
-            WHERE player=$1 AND 'trial_'||floor_no=$2 AND won_by IS NULL AND remaining>0
+          const trial=await one(`SELECT t.revision FROM attempt_lab.trial_state t
+            JOIN public.players p ON p.id=t.player
+            WHERE t.player=$1 AND 'trial_'||t.floor_no=$2 AND t.won_by IS NULL AND t.remaining>0
+              AND stock_lab.reconcile(p.id,p.game_state)='matched'
               AND current_database()='territory_stage8_ci'
               AND current_setting('territory.trial_lab',true)='synthetic'`,[owner,encounter]);
           if (!trial) throw Error('trial_unavailable');
