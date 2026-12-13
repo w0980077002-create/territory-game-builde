@@ -662,13 +662,74 @@ async function roundProof() {
     }
     const end=await readRound();
     assert.ok(end.remaining>0);
-    await assert.rejects(trialRound(second,id,{...cmd,revision:end.revision,operation:uuid()}),/round_terminal/);
+    assert.equal(terminal.outcome.decision,'advance');
+    assert.ok(terminal.outcome.hero.hp<terminal.outcome.hero.maxHp);
+    const advanced=await trialRound(second,id,{...cmd,revision:end.revision,operation:uuid(),blocks:['belly','legs']});
+    assert.equal(advanced.outcome.wave,2);
+    assert.equal(advanced.outcome.hero.hp,terminal.outcome.hero.hp);
+    const afterAdvance=await readRound();
+    assert.equal(afterAdvance.remaining,end.remaining-1);
     await session.abandon(fight);
     Math.random=()=>{throw Error('unexpected repeat roll');};
     assert.deepEqual(await trialRound(first,id,cmd),a);
-    assert.deepEqual(await readRound(),end);
+    assert.deepEqual(await readRound(),afterAdvance);
   } finally { Math.random=random; }
   console.log('PASS #466 trial round: atomic payment + playRound, two devices, rollback, lost response, replay without RNG');
+}
+
+// Fixed rolls and zones make each boundary reproducible. These counts are
+// test vectors for this synthetic hero, never prices or progression rules.
+async function waveProof(stones,expected) {
+  const id=uuid();
+  await first.query('INSERT INTO public.players(id,level,game_state) VALUES($1,1,$2)',
+    [id,{...state,trialLevel:10,battleStones:stones}]);
+  await first.query('INSERT INTO stock_lab.stock(owner,evidence,belt,bag) VALUES($1,$2,$3,stock_lab.project($4,false))',
+    [id,uuid(),JSON.stringify(belt),JSON.stringify(bag)]);
+  await first.query('INSERT INTO attempt_lab.trial_openings VALUES($1,10,$2)',[id,stones]);
+  const {id:fight}=await attempts(first,id,stock).start(uuid(),'trial_10');
+  const readState=()=>one(second,`SELECT remaining,revision,game_state,updated_at::text
+    FROM attempt_lab.trial_state JOIN public.players ON id=player WHERE player=$1`,[id]);
+  const before=await readState();
+  const random=Math.random;
+  try {
+    Math.random=()=>0.70;
+    let prior;
+    const boundaries=[];
+    for (let revision=0;revision<Math.min(stones,49);revision++) {
+      const command={fight,operation:uuid(),revision,attack:'belly',blocks:['belly','legs']};
+      const wave=prior ? prior.wave+Number(prior.decision==='advance') : 1;
+      if (revision===5) {
+        const checkpoint=await readState();
+        await first.query("SET territory.round_fault='on'");
+        await assert.rejects(trialRound(first,id,command),/test_round_failure/);
+        await first.query("SET territory.round_fault='off'");
+        assert.deepEqual(await readState(),checkpoint);
+      }
+      const [a,b]=await Promise.all([trialRound(first,id,command),trialRound(second,id,command)]);
+      assert.deepEqual(a,b);
+      const {receipt,outcome}=a;
+      assert.equal(receipt.revision,revision+1);
+      assert.equal(outcome.wave,wave);
+      assert.equal(outcome.enemy.enemyId,'trial_10_wave_'+wave);
+      assert.equal(outcome.enemy.isBoss,wave===6);
+      if (outcome.enemy.hp<=0) boundaries.push(receipt.revision);
+      prior=outcome;
+      if (outcome.decision!=='continue') {
+        Math.random=()=>{throw Error('boundary replay rolled again');};
+        assert.deepEqual(await trialRound(second,id,command),a);
+        Math.random=()=>0.70;
+      }
+    }
+    assert.deepEqual(boundaries,[5,11,18,26,35,49].filter(n=>n<=stones));
+    assert.equal(prior.decision,expected);
+    const end=await readState();
+    assert.equal(end.revision,Math.min(stones,49));
+    assert.equal(end.remaining,stones-end.revision);
+    assert.deepEqual(end.game_state,{...before.game_state,battleStones:end.remaining});
+    await assert.rejects(trialRound(first,id,{fight,operation:uuid(),revision:end.revision,
+      attack:'belly',blocks:['belly','legs']}),end.remaining===0?/trial_empty/:/round_terminal/);
+    assert.deepEqual(await readState(),end);
+  } finally { Math.random=random; }
 }
 
 async function scenario() {
@@ -834,6 +895,8 @@ async function scenario() {
   await restartProof('after');
   await trialProof();
   await roundProof();
+  for (const n of [35,48,49,50]) await waveProof(n,n>=49?'won':'out_of_stones');
+  console.log('PASS #466 waves: 35 intermediate loss, 48 boss alive, 49 last stone win, 50 spare, two devices');
   console.log('PASS #125/#466 restart: process exit before/after COMMIT, receipt 1 with stock 2, no automatic retry');
   // End of this disposable scenario. Matching mirrors alone are not proof.
   await first.query('UPDATE stock_lab.openings SET revoked_at=now() WHERE owner=$1',[owner]);
@@ -847,6 +910,7 @@ try {
   else if (process.argv[2]==='--round-child') {
     await first.query("SET territory.trial_lab='synthetic'");
     const {id,last}=JSON.parse(readFileSync(0,'utf8'));
+    Math.random=()=>0.70;
     await trialRound(first,id,last);
     process.exit(0);
   } else if (process.argv[2]==='--strike-child') {

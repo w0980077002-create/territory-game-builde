@@ -1,16 +1,15 @@
 // #466. Trusted PG17 lab coordinator, one dedicated connection per call.
-// One synthetic wave without followers, runes, potions or rewards. The
+// Synthetic floor without followers, runes, potions or rewards. The
 // client chooses zones only. Never accept a submitted combat state or RNG.
 import { isDeepStrictEqual } from 'node:util';
 import { ZONES } from '../../src/game/arenaApi.ts';
-import { generateTrial } from '../../src/game/engine.ts';
-import { buildTrialGauntlet } from '../../src/game/trialGauntlet.ts';
+import { generateTrial, PVE_STONE_COST } from '../../src/game/engine.ts';
+import { buildTrialGauntlet, resolveWaveEnd } from '../../src/game/trialGauntlet.ts';
 import { enemySide, playRound } from '../../src/game/pve.ts';
 
 function opening(floor) {
   const hero={name:'fixture',hp:100,maxHp:100,attack:20,defense:5,critChance:5,critDamage:50};
-  const enemy=enemySide(buildTrialGauntlet(generateTrial(floor),hero)[0]);
-  return {hero,enemy};
+  return {hero,waves:buildTrialGauntlet(generateTrial(floor),hero)};
 }
 
 export async function trialRound(db,owner,command) {
@@ -45,10 +44,19 @@ export async function trialRound(db,owner,command) {
         WHERE player=$1 AND fight=$2 AND revision<=$3 ORDER BY revision DESC LIMIT 1`,
         [owner,fight,revision]);
       if (previous && !previous.outcome) throw Error('round_missing');
-      const {floor_no}=await one('SELECT floor_no FROM attempt_lab.trial_openings WHERE player=$1',[owner]);
-      const {hero,enemy}=previous?.outcome ?? opening(floor_no);
+      const {floor_no,remaining}=await one('SELECT floor_no,remaining FROM attempt_lab.trial_state WHERE player=$1',[owner]);
+      const last=previous?.outcome;
+      if (last && !['advance','continue'].includes(last.decision)) throw Error('round_terminal');
+      const initial=opening(floor_no);
+      const wave=last ? last.wave + Number(last.decision==='advance') : 1;
+      const hero=last?.hero ?? initial.hero;
+      const enemy=last?.decision==='continue' ? last.enemy : enemySide(initial.waves[wave-1]);
       if (hero.hp<=0 || enemy.hp<=0) throw Error('round_terminal');
-      const result=playRound(hero,enemy,choice.attack,choice.blocks,0,'');
+      const round=playRound(hero,enemy,choice.attack,choice.blocks,0,'');
+      // Preserve the defeated enemy in the receipt. The next paid command
+      // consumes the transition once, carrying the same hero HP forward.
+      const decision=resolveWaveEnd(round,wave<initial.waves.length,remaining<PVE_STONE_COST);
+      const result={...round,wave,decision};
       const saved=await one(`UPDATE attempt_lab.strikes SET choice=$3,outcome=$4
         WHERE player=$1 AND operation=$2 AND outcome IS NULL RETURNING outcome`,
         [owner,operation,choice,result]);
