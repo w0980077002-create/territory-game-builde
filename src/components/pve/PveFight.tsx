@@ -17,7 +17,7 @@ import { beltContext, canSpendSnapshottedBattleCharge, consumeBelt, refillVipBel
 import { activeVipForBenefits } from '@/game/vipProgram';
 import { blessedGold, consumeBlessing, recordTrialWin, spendStones, trialReward } from '@/game/progression';
 import { selectedFollower, followerCombat } from '@/game/followers';
-import { buildTrialGauntlet } from '@/game/trialGauntlet';
+import { buildTrialGauntlet, resolveWaveEnd } from '@/game/trialGauntlet';
 import { TRIAL_CHEST_ART, trialChestTier } from '@/game/trialLoot';
 import './trialChestReveal.css';
 import './pveCompanionMotion.css';
@@ -455,31 +455,27 @@ export function PveFight({ userId, enemy, kind, onExit, onNext, onQuests, onEqui
     // A lethal strike on the FINAL boss remains a victory, even if it used
     // the last stone. A lethal strike on an intermediate enemy is not enough.
     const stonesExhausted = kind === 'trial' && useGame.get().battleStones < PVE_STONE_COST;
-    if (res.enemy.hp <= 0) {
-      if (kind === 'trial' && waveIndex + 1 < trialWaves.length) {
-        if (stonesExhausted) {
-          finish(false, 'out_of_stones');
-        } else {
-          const nextWave = trialWaves[waveIndex + 1];
-          const nextFoe = enemySide(nextWave);
-          foeRef.current = nextFoe;
-          setFoe(nextFoe);
-          setWaveIndex(waveIndex + 1);
-          setEnemyIntent(randomZones());
-          setAdaptiveGuard(false);
-          setGuardPhase(1);
-          setRiposteReady(false);
-          setStaggerReady(false);
-          setMomentum({ lastZone: null, streak: 0 });
-          recentDistinctHeroAttacks.current = [];
-          setTacticalReport(null);
-          pushLog(language === 'en'
-            ? `Wave ${waveIndex + 2}/${trialWaves.length}: new enemy!`
-            : `Волна ${waveIndex + 2}/${trialWaves.length}: новый противник!`);
-        }
-      } else finish(true);
-    } else if (res.hero.hp <= 0) finish(false);
-    else if (stonesExhausted) finish(false, 'out_of_stones');
+    const decision = resolveWaveEnd(res, kind === 'trial' && waveIndex + 1 < trialWaves.length, stonesExhausted);
+    if (decision === 'advance') {
+      const nextWave = trialWaves[waveIndex + 1];
+      const nextFoe = enemySide(nextWave);
+      foeRef.current = nextFoe;
+      setFoe(nextFoe);
+      setWaveIndex(waveIndex + 1);
+      setEnemyIntent(randomZones());
+      setAdaptiveGuard(false);
+      setGuardPhase(1);
+      setRiposteReady(false);
+      setStaggerReady(false);
+      setMomentum({ lastZone: null, streak: 0 });
+      recentDistinctHeroAttacks.current = [];
+      setTacticalReport(null);
+      pushLog(language === 'en'
+        ? `Wave ${waveIndex + 2}/${trialWaves.length}: new enemy!`
+        : `Волна ${waveIndex + 2}/${trialWaves.length}: новый противник!`);
+    } else if (decision === 'won') finish(true);
+    else if (decision === 'defeated') finish(false);
+    else if (decision === 'out_of_stones') finish(false, 'out_of_stones');
     } finally {
       roundFlight.current = false;
       if (alive.current) setBusy(false);
