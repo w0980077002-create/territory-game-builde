@@ -95,6 +95,95 @@ async function measureHistory() {
   console.log('PASS #466 long history, replay, corruption at 512 and rollback');
 }
 
+// Only the synthetic issuer reads the existing calendar reward. A client
+// command can neither choose an amount nor provide a replacement save.
+async function dailyProof() {
+  const daily=await build({entryPoints:['src/game/progression.ts'],bundle:true,platform:'node',format:'esm',write:false,
+    plugins:[{name:'offline',setup(b){
+      b.onResolve({filter:/^\.\/(actions|live)$/},()=>({path:'stub',namespace:'offline'}));
+      b.onLoad({filter:/.*/,namespace:'offline'},()=>({contents:'export const grantRewards=null, updateProgress=null, useLive=null'}));
+    }}]});
+  const {claimDaily,dayKey}=await import('data:text/javascript;base64,'+Buffer.from(daily.outputFiles[0].text).toString('base64'));
+  const now=Number((await one(first,'SELECT floor(extract(epoch FROM now())*1000) ms')).ms);
+  const earned=claimDaily({...state,inventory:[],dailyReward:{streak:6,lastDay:dayKey(now-86400000)}},now);
+  assert.equal(earned.inventory.length,1);
+  const ticket=uuid();
+  const lot={...earned.inventory[0],id:'daily_'+ticket};
+  const issue=(id,day,amount=lot.qty)=>first.query(`INSERT INTO stock_lab.daily_awards(owner,ticket,earned_on,lot)
+    VALUES($1,$2,$3,$4)`,[owner,id,day,{...lot,id:'daily_'+id,qty:amount}]);
+  const future=uuid();
+  await issue(future,dayKey(now+2*86400000));
+  await assert.rejects(applyDaily(first,owner,future),/daily_unavailable/);
+  const day=dayKey(now);
+  await assert.rejects(issue(ticket,day,6),/check constraint/);
+  await issue(ticket,day);
+  await assert.rejects(issue(uuid(),day),/duplicate key/);
+  return {ticket,lot};
+}
+
+const applyDaily=async(db,id,ticket)=>(await one(db,
+  'SELECT stock_lab.apply_daily($1,$2) AS result',[id,ticket])).result;
+
+async function exerciseDaily({ticket,lot},before) {
+  const proposed={...before.game_state,inventory:[...before.game_state.inventory,lot]};
+  assert.equal(await check(proposed),'snapshot_conflict');
+  await assert.rejects(first.query('UPDATE public.players SET game_state=$1 WHERE id=$2',
+    [proposed,owner]),/stock_conflict/);
+  await first.query("SET territory.proof_fault='on'");
+  await assert.rejects(applyDaily(first,owner,ticket),/test_receipt_failure/);
+  await first.query("SET territory.proof_fault='off'");
+  assert.deepEqual(await read(),before);
+  assert.equal((await one(first,'SELECT applied_revision FROM stock_lab.daily_awards WHERE ticket=$1',[ticket])).applied_revision,null);
+  const [a,b]=await Promise.all([applyDaily(first,owner,ticket),applyDaily(second,owner,ticket)]);
+  assert.deepEqual(a,b);
+  assert.deepEqual(a,{operation:ticket,revision:before.revision+1});
+  const after=await read();
+  assert.deepEqual(after.game_state,proposed);
+  assert.equal(after.revision,a.revision);
+  assert.equal(after.gold,before.gold);
+  assert.equal(after.gems,before.gems);
+  assert.equal(await check(after.game_state),'matched');
+  assert.equal(await check(before.game_state),'snapshot_conflict');
+  await fault("UPDATE stock_lab.receipts SET request=jsonb_set(request,'{lot,qty}','6') WHERE operation=$1",
+    [ticket],'unproven_daily',{verified_revision:String(before.revision),failed_operation:ticket});
+  await fault('DELETE FROM stock_lab.daily_awards WHERE ticket=$1',[ticket],'unproven_daily');
+  await first.query('BEGIN');
+  try {
+    await first.query('DELETE FROM stock_lab.receipts WHERE operation=$1',[ticket]);
+    await first.query('UPDATE stock_lab.stock SET revision=$1,bag=$2 WHERE owner=$3',
+      [before.revision,JSON.stringify(before.bag),owner]);
+    await first.query('UPDATE public.players SET game_state=$1 WHERE id=$2',[before.game_state,owner]);
+    assert.equal((await one(first,'SELECT stock_lab.reconcile($1,$2) status',[owner,before.game_state])).status,'broken_chain');
+    await assert.rejects(applyDaily(first,owner,ticket),/daily_receipt_conflict/);
+  } finally { await first.query('ROLLBACK'); }
+  await transfer(first,owner,{action:'return',index:0,revision:after.revision,operation:uuid()});
+  const returned=await read();
+  await transfer(second,owner,{action:'equip',index:returned.bag.findIndex(x=>x.id===lot.id),
+    revision:returned.revision,operation:uuid()});
+  const loaded=await read();
+  assert.equal(loaded.belt[0].qty,5);
+  assert.deepEqual(loaded.belt[0].effect,lot.effect);
+  const fight=(await battles.start(uuid(),'trial_9')).id;
+  const debit=uuid();
+  const args=[fight,debit,loaded.revision,0,loaded.belt[0].id];
+  const spent=await battles.consume(...args);
+  assert.equal(spent.remaining,4);
+  const moved=await read();
+  assert.equal(moved.belt[0].qty,4);
+  assert.equal(moved.bag.some(row=>row.id===lot.id),false);
+  const reconnect=await connect();
+  try {
+    await reconnect.query("SET territory.provenance_lab='synthetic'");
+    assert.deepEqual(await applyDaily(reconnect,owner,ticket),a);
+    assert.deepEqual(await attempts(reconnect,owner,stock).consume(...args),spent);
+  } finally { await reconnect.end(); }
+  assert.deepEqual(await read(),moved);
+  assert.equal(await check(moved.game_state),'matched');
+  await battles.abandon(fight);
+  assert.deepEqual(await read(),moved);
+  console.log('PASS #125/#466 daily: 5 granted, 1 spent, 4 left after reconnect and replay, two sessions, rollback, tamper');
+}
+
 async function scenario() {
   assert.match((await one(first,'SHOW server_version')).server_version,/^17\./);
   assert.equal((await one(first,`SELECT count(*)::int n FROM pg_trigger
@@ -121,12 +210,17 @@ async function scenario() {
   assert.equal(await check(state),'matched');
   assert.equal(await check(state,other),'unregistered');
   if (history) return measureHistory();
+  const daily=await dailyProof();
+  await assert.rejects(applyDaily(first,other,daily.ticket),/daily_unavailable/);
+  await assert.rejects(applyDaily(first,owner,uuid()),/daily_unavailable/);
   for (const role of ['anon','authenticated','service_role']) {
     await second.query('SET ROLE '+role);
     await assert.rejects(check(state,owner,second),/permission denied/);
     await assert.rejects(second.query('SELECT * FROM stock_lab.openings'),/permission denied/);
     await assert.rejects(second.query('SELECT * FROM stock_lab.movements'),/permission denied/);
     await assert.rejects(second.query('SELECT * FROM stock_lab.reconcile_detail($1,$2)',[owner,state]),/permission denied/);
+    await assert.rejects(applyDaily(second,owner,daily.ticket),/permission denied/);
+    await assert.rejects(second.query('SELECT * FROM stock_lab.daily_awards'),/permission denied/);
     await second.query('RESET ROLE');
   }
   await fault('UPDATE stock_lab.openings SET owner=$1',[other],'missing_evidence');
@@ -134,6 +228,7 @@ async function scenario() {
   await fault("UPDATE stock_lab.openings SET valid_until=now()-interval '1 hour'",[],'expired_evidence');
   await fault("UPDATE stock_lab.openings SET belt=jsonb_set(belt,'{0,qty}','6')",[],'invalid_opening');
   const fight=(await battles.start(uuid(),'trial_8')).id;
+  await assert.rejects(applyDaily(first,owner,daily.ticket),/daily_fight_pending/);
   const debit=uuid();
   await battles.consume(fight,debit,0,0,'belt_0');
   await battles.finish(fight);
@@ -199,6 +294,7 @@ async function scenario() {
     [debit],'unproven_movement');
   assert.deepEqual(await read(),paid);
   assert.equal(await check(paid.game_state),'matched');
+  await assert.rejects(applyDaily(second,owner,daily.ticket),/daily_fight_pending/);
   const vip=await refill(first,owner,fight);
   assert.equal(vip.changed,true);
   assert.match(vip.proof,/^[a-f0-9]{64}$/);
@@ -241,6 +337,7 @@ async function scenario() {
     [back.operation],'unproven_movement');
   await fault('DELETE FROM stock_lab.movements WHERE revision=5',[],'unproven_movement');
   assert.equal((await one(first,'SELECT count(*)::int n FROM stock_lab.movements')).n,3);
+  await exerciseDaily(daily,equipped);
   console.log('PASS #466 VIP, return, equip, replay, missing proof, altered lots');
   console.log('PASS #125/#466 read-only: opening, debit, award, concurrent commit, stale snapshot, gaps, revoked evidence, equal-total lot swaps');
 }

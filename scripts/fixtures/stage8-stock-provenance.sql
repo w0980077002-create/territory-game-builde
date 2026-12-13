@@ -21,6 +21,23 @@ CREATE TABLE stock_lab.openings (
 ALTER TABLE stock_lab.openings ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON stock_lab.openings FROM PUBLIC,anon,authenticated,service_role;
 
+-- A trusted synthetic issuer attests only the potion portion of day seven.
+-- Neither the calendar streak nor currency balances come from a client save.
+CREATE TABLE stock_lab.daily_awards (
+  owner uuid REFERENCES stock_lab.stock(owner),
+  earned_on date NOT NULL CHECK (isfinite(earned_on)),
+  ticket uuid UNIQUE NOT NULL,
+  lot jsonb NOT NULL,
+  applied_revision bigint CHECK (applied_revision > 0),
+  PRIMARY KEY(owner,earned_on),
+  CHECK (lot = jsonb_build_object(
+    'id','daily_'||ticket::text,'type','potion','qty',5,'rarity','rare',
+    'name','Большое зелье здоровья','icon','⚗️','description','Восстанавливает 150 HP мгновенно',
+    'effect',jsonb_build_object('stat','hp','value',150,'duration','instant')))
+);
+ALTER TABLE stock_lab.daily_awards ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON stock_lab.daily_awards FROM PUBLIC,anon,authenticated,service_role;
+
 -- Private companion to the original receipts. Keep both exact projections
 -- (including repeated ids) on this disposable lab only. The public-facing
 -- receipt contains just a digest, never another copy of the inventory.
@@ -151,6 +168,14 @@ BEGIN
           AND op.result=jsonb_build_object('operation',a.id,'revision',step+1);
       IF NOT FOUND THEN verdict:='unproven_award'; RETURN; END IF;
       expected_bag:=stock_lab.project(expected_bag||jsonb_build_array(award_lot),false);
+    ELSIF op.request->>'action'='daily' THEN
+      SELECT a.lot INTO award_lot FROM stock_lab.daily_awards a
+        WHERE a.owner=uid AND a.ticket=op.operation AND a.applied_revision=step+1
+          AND a.earned_on<=(statement_timestamp() AT TIME ZONE 'UTC')::date
+          AND op.request=jsonb_build_object('action','daily','day',a.earned_on,'lot',a.lot)
+          AND op.result=jsonb_build_object('operation',a.ticket,'revision',step+1);
+      IF NOT FOUND THEN verdict:='unproven_daily'; RETURN; END IF;
+      expected_bag:=stock_lab.project(expected_bag||jsonb_build_array(award_lot),false);
     ELSIF op.request->>'action' IN ('equip','return','vip') THEN
       SELECT * INTO movement FROM stock_lab.movements m WHERE m.owner=uid AND m.revision=step+1
         AND m.operation=op.operation AND m.request=op.request;
@@ -188,6 +213,10 @@ BEGIN
     OR (m.request->>'action'<>'vip' AND NOT EXISTS (
       SELECT FROM stock_lab.receipts r WHERE r.owner=uid AND r.operation=m.operation AND r.request=m.request))))
   THEN verdict:='broken_chain'; RETURN; END IF;
+  IF EXISTS (SELECT FROM stock_lab.daily_awards a WHERE a.owner=uid AND a.applied_revision IS NOT NULL
+    AND NOT EXISTS (SELECT FROM stock_lab.receipts r WHERE r.owner=uid AND r.operation=a.ticket
+      AND r.request->>'action'='daily'))
+  THEN verdict:='broken_chain'; RETURN; END IF;
   IF step<>current_stock.revision OR EXISTS (
     SELECT FROM attempt_lab.uses u WHERE u.player=uid AND NOT EXISTS (
       SELECT FROM stock_lab.receipts r WHERE r.owner=uid AND r.operation=u.operation
@@ -220,4 +249,56 @@ RETURNS text LANGUAGE sql STABLE SET search_path='' AS $$
   SELECT verdict FROM stock_lab.reconcile_detail(uid,candidate)
 $$;
 REVOKE ALL ON FUNCTION stock_lab.reconcile_detail(uuid,jsonb),stock_lab.reconcile(uuid,jsonb) FROM PUBLIC,anon,authenticated,service_role;
+-- No external RPC. The coordinator supplies an authenticated owner and a
+-- pre-existing grant ID. Each issuance remains a separate, auditable lot.
+CREATE FUNCTION stock_lab.apply_daily(uid uuid, ticket_id uuid)
+RETURNS jsonb LANGUAGE plpgsql SET search_path='' AS $$
+DECLARE
+  p public.players%ROWTYPE;
+  a stock_lab.daily_awards%ROWTYPE;
+  s stock_lab.stock%ROWTYPE;
+  prior stock_lab.receipts%ROWTYPE;
+  req jsonb;
+  result_body jsonb;
+BEGIN
+  IF current_database()<>'territory_stage8_ci'
+    OR current_setting('territory.provenance_lab',true) IS DISTINCT FROM 'synthetic'
+  THEN RAISE EXCEPTION 'provenance_lab_only'; END IF;
+  SELECT * INTO p FROM public.players WHERE id=uid AND banned IS NOT TRUE FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'daily_unavailable'; END IF;
+  SELECT * INTO a FROM stock_lab.daily_awards WHERE owner=uid AND ticket=ticket_id FOR UPDATE;
+  IF NOT FOUND OR a.earned_on>(statement_timestamp() AT TIME ZONE 'UTC')::date
+  THEN RAISE EXCEPTION 'daily_unavailable'; END IF;
+  req:=jsonb_build_object('action','daily','day',a.earned_on,'lot',a.lot);
+  SELECT * INTO prior FROM stock_lab.receipts WHERE owner=uid AND operation=ticket_id;
+  IF FOUND OR a.applied_revision IS NOT NULL THEN
+    IF a.applied_revision IS NULL OR prior.request IS DISTINCT FROM req
+      OR prior.result IS DISTINCT FROM jsonb_build_object('operation',ticket_id,'revision',a.applied_revision)
+    THEN RAISE EXCEPTION 'daily_receipt_conflict'; END IF;
+    RETURN prior.result;
+  END IF;
+  -- Do not advance the closing revision between a fight and its payout/refill.
+  IF EXISTS (
+    SELECT FROM (SELECT * FROM attempt_lab.fights WHERE player=uid ORDER BY sequence_no DESC LIMIT 1) f
+      LEFT JOIN attempt_lab.settled t ON t.fight=f.id
+      WHERE NOT f.abandoned AND (NOT f.finished OR t.receipt IS NULL)
+  ) THEN RAISE EXCEPTION 'daily_fight_pending'; END IF;
+  SELECT * INTO STRICT s FROM stock_lab.stock WHERE owner=uid FOR UPDATE;
+  IF stock_lab.reconcile(uid,p.game_state) IS DISTINCT FROM 'matched'
+    OR EXISTS (SELECT FROM jsonb_array_elements(p.game_state->'inventory') x WHERE x->>'id'=a.lot->>'id')
+  THEN RAISE EXCEPTION 'daily_stock_conflict'; END IF;
+  UPDATE stock_lab.stock SET revision=s.revision+1,
+    bag=stock_lab.project(s.bag||jsonb_build_array(a.lot),false) WHERE owner=uid;
+  UPDATE public.players SET game_state=jsonb_set(game_state,'{inventory}',
+    (game_state->'inventory')||jsonb_build_array(a.lot)),
+    updated_at=greatest(clock_timestamp(),updated_at+interval '1 millisecond') WHERE id=uid;
+  IF NOT FOUND THEN RAISE EXCEPTION 'daily_write_failed'; END IF;
+  UPDATE stock_lab.daily_awards SET applied_revision=s.revision+1 WHERE ticket=ticket_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'daily_write_failed'; END IF;
+  result_body:=jsonb_build_object('operation',ticket_id,'revision',s.revision+1);
+  INSERT INTO stock_lab.receipts(owner,operation,request,result) VALUES(uid,ticket_id,req,result_body);
+  IF NOT FOUND THEN RAISE EXCEPTION 'daily_write_failed'; END IF;
+  RETURN result_body;
+END $$;
+REVOKE ALL ON FUNCTION stock_lab.apply_daily(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
 COMMIT;
