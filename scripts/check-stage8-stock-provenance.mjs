@@ -350,7 +350,8 @@ async function exerciseDaily({ticket,lot,day},before) {
   const loaded=await read();
   assert.equal(loaded.belt[0].qty,5);
   assert.deepEqual(loaded.belt[0].effect,lot.effect);
-  const fight=(await battles.start(uuid(),'trial_9')).id;
+  // Inventory-only scenario with no Trials opening or combat state.
+  const fight=(await battles.start(uuid(),'stock_only_9')).id;
   const debit=uuid();
   const args=[fight,debit,loaded.revision,0,loaded.belt[0].id];
   const spent=await battles.consume(...args);
@@ -686,8 +687,9 @@ async function reloadProof(id,command,receipt,readState) {
   assert.deepEqual(await b.active(),old);
   assert.equal((await b.start(uuid(),old.encounter)).id,fight);
   const dose=uuid();
-  const used=await a.consume(fight,dose,0,0,'belt_0');
+  const used=await a.consume(fight,dose,0,0,'belt_0',35);
   assert.equal(used.remaining,2);
+  assert.equal(used.hero.attack,25);
   const before=await readState();
   assert.equal(before.remaining,15);
   assert.equal(before.revision,35);
@@ -713,15 +715,16 @@ async function reloadProof(id,command,receipt,readState) {
   finally { await second.query("SET territory.trial_lab='synthetic'"); }
   assert.deepEqual(await readState(),before);
   assert.deepEqual(await trialRound(first,id,command),receipt);
-  assert.deepEqual(await b.consume(fight,dose,0,0,'belt_0'),used);
+  assert.deepEqual(await b.consume(fight,dose,0,0,'belt_0',35),used);
   await assert.rejects(trialRound(second,id,{...command,revision:35,operation:uuid()}),/trial_inactive/);
-  await assert.rejects(a.consume(fight,uuid(),1,0,'belt_0'),/attempt_missing/);
+  await assert.rejects(a.consume(fight,uuid(),1,0,'belt_0',35),/attempt_missing/);
   const resumed=await trialRound(first,id,{...command,fight:left.id,revision:35,operation:uuid()});
+  assert.equal(resumed.outcome.hero.attack,20);
   assert.equal(resumed.outcome.enemy.enemyId,'trial_10_wave_1');
   assert.equal((await readState()).remaining,14);
   assert.deepEqual(await b.restartTrial(fight,35,1),left);
   await assert.rejects(b.restartTrial(fight,36,1),/restart_superseded/);
-  await b.consume(left.id,uuid(),1,0,'belt_0');
+  await b.consume(left.id,uuid(),1,0,'belt_0',36);
   // Commit a second reload and lose the response before the caller sees it.
   assert.equal(execFileSync(process.execPath,[process.argv[1],'--reload-child'],{
     input:JSON.stringify({id,fight:left.id}),encoding:'utf8',timeout:30000
@@ -729,10 +732,10 @@ async function reloadProof(id,command,receipt,readState) {
   const latest=await b.restartTrial(left.id,36,2);
   assert.deepEqual(await a.active(),latest);
   await assert.rejects(a.restartTrial(fight,35,1),/restart_superseded/);
-  await a.consume(latest.id,uuid(),2,0,'belt_0');
-  await b.consume(latest.id,uuid(),3,1,'belt_1');
-  await a.consume(latest.id,uuid(),4,1,'belt_1');
-  await assert.rejects(b.consume(latest.id,uuid(),5,1,'belt_1'),/attempt_limit/);
+  await a.consume(latest.id,uuid(),2,0,'belt_0',36);
+  await b.consume(latest.id,uuid(),3,1,'belt_1',36);
+  await a.consume(latest.id,uuid(),4,1,'belt_1',36);
+  await assert.rejects(b.consume(latest.id,uuid(),5,1,'belt_1',36),/attempt_limit/);
   const end=await readState();
   assert.equal(end.game_state.belt[0],null);
   assert.equal(end.game_state.belt[1].qty,1);
@@ -859,7 +862,7 @@ async function winProof(id,command,round,end,readState,lostReply) {
 // test vectors for this synthetic hero, never prices or progression rules.
 async function waveProof(stones,expected,reload=false,conflict=false) {
   const id=uuid();
-  const slots=reload?[{...potion,id:'belt_0',qty:3},{...potion,id:'belt_1',qty:3},null,null,null,null,null]:belt;
+  const slots=reload?[{...elixir,id:'belt_0',qty:3},{...elixir,id:'belt_1',qty:3},null,null,null,null,null]:belt;
   await first.query('INSERT INTO public.players(id,level,game_state,arena_wins) VALUES($1,1,$2,100)',
     [id,{...state,belt:slots,trialLevel:10,battleStones:stones,trialChestClaims:[1],trialChestOpenedFloors:[1]}]);
   await first.query('INSERT INTO stock_lab.stock(owner,evidence,belt,bag) VALUES($1,$2,$3,stock_lab.project($4,false))',
@@ -957,6 +960,89 @@ async function waveProof(stones,expected,reload=false,conflict=false) {
   } finally { Math.random=random; }
 }
 
+async function doseProof(race=false) {
+  const id=uuid();
+  await first.query('INSERT INTO public.players(id,level,game_state,arena_wins) VALUES($1,1,$2,100)',
+    [id,{...state,trialLevel:10,battleStones:12}]);
+  await first.query('INSERT INTO stock_lab.stock(owner,evidence,belt,bag) VALUES($1,$2,$3,stock_lab.project($4,false))',
+    [id,uuid(),JSON.stringify(belt),JSON.stringify(bag)]);
+  await first.query('INSERT INTO attempt_lab.trial_openings VALUES($1,10,12)',[id]);
+  await first.query(`INSERT INTO stock_lab.openings(evidence,owner,reviewer,valid_until,belt,bag)
+    SELECT evidence,owner,'synthetic',now()+interval '1 hour',belt,bag FROM stock_lab.stock WHERE owner=$1`,[id]);
+  const a=attempts(first,id,stock),b=attempts(second,id,stock);
+  const {id:fight}=await a.start(uuid(),'trial_10');
+  const cmd={fight,operation:uuid(),revision:0,attack:'belly',blocks:['head','chest']};
+  const args=[fight,uuid(),0,1,'belt_1',0];
+  const snapshot=()=>one(second,`SELECT s.revision::int,p.game_state,t.remaining,
+    (SELECT count(*)::int FROM attempt_lab.uses WHERE player=p.id) doses
+    FROM stock_lab.stock s JOIN public.players p ON p.id=s.owner
+    JOIN attempt_lab.trial_state t ON t.player=p.id WHERE p.id=$1`,[id]);
+  if (race) {
+    // Different commands on the same initial revision, one player lock.
+    const [drink,hit]=await Promise.allSettled([a.consume(...args),trialRound(second,id,cmd)]);
+    assert.equal(hit.status,'fulfilled');
+    const end=await snapshot();
+    assert.equal(end.remaining,11);
+    if (drink.status==='fulfilled') {
+      assert.equal(hit.value.outcome.hero.attack,25);
+      assert.equal(end.doses,1);
+      assert.equal(end.game_state.belt[1],null);
+    } else {
+      assert.match(drink.reason.message,/dose_revision/);
+      assert.equal(hit.value.outcome.hero.attack,20);
+      assert.equal(end.doses,0);
+      assert.equal(end.game_state.belt[1].qty,1);
+    }
+    return;
+  }
+  const before=await snapshot();
+  await assert.rejects(a.consume(fight,uuid(),0,0,'belt_0',0),/dose_ineffective/);
+  await assert.rejects(a.consume(...args.slice(0,-1)),/dose_revision/);
+  await assert.rejects(a.consume(...args.slice(0,-1),1),/dose_revision/);
+  await assert.rejects(a.consume(fight,uuid(),1,1,'belt_1',0),/stock_revision/);
+  assert.deepEqual(await snapshot(),before);
+  const [receipt,duplicate]=await Promise.all([a.consume(...args),b.consume(...args)]);
+  assert.deepEqual(receipt,duplicate);
+  await assert.rejects(second.query('UPDATE attempt_lab.uses SET strike_revision=1 WHERE operation=$1',
+    [args[1]]),/dose_sealed/);
+  await assert.rejects(second.query("UPDATE attempt_lab.uses SET hero_after='{}' WHERE operation=$1",
+    [args[1]]),/dose_sealed/);
+  assert.equal(receipt.hero.attack,25);
+  assert.equal(receipt.remaining,0);
+  await assert.rejects(a.consume(...args.slice(0,-1),1),/attempt_operation_reused/);
+  const paid=await snapshot();
+  assert.deepEqual([paid.doses,paid.revision,paid.remaining],[1,1,12]);
+  const random=Math.random;
+  try {
+    Math.random=()=>0.70;
+    const round=await trialRound(second,id,cmd);
+    assert.equal(round.outcome.hero.attack,25);
+    assert.ok(round.outcome.hero.hp<90);
+    await assert.rejects(a.consume(fight,uuid(),1,0,'belt_0',0),/dose_revision/);
+    const heal=[fight,uuid(),1,0,'belt_0',1];
+    assert.equal(execFileSync(process.execPath,[process.argv[1],'--dose-child'],{
+      input:JSON.stringify({id,heal}),encoding:'utf8',timeout:30000
+    }),'');
+    const healed=await b.consume(...heal);
+    assert.equal(healed.hero.hp,round.outcome.hero.hp+10);
+    assert.equal(healed.hero.attack,25);
+    assert.deepEqual(await a.consume(...args),receipt);
+    const after=await snapshot();
+    assert.deepEqual([after.doses,after.revision,after.remaining],[2,2,11]);
+    assert.deepEqual(after.game_state.belt,[null,null,null,null,null,null,null]);
+    assert.deepEqual(await trialRound(first,id,cmd),round);
+    const next={...cmd,operation:uuid(),revision:1};
+    const result=await trialRound(first,id,next);
+    assert.equal(result.outcome.hero.attack,25);
+    assert.equal(result.outcome.hero.hp,healed.hero.hp-(100-round.outcome.hero.hp));
+    assert.deepEqual(await b.consume(...heal),healed);
+    assert.deepEqual(await trialRound(second,id,next),result);
+    assert.equal((await snapshot()).remaining,10);
+    assert.equal(await check((await snapshot()).game_state,id),'matched');
+  } finally { Math.random=random; }
+  console.log('PASS #466 trial doses: attack 20 to 25, heal once, full HP, stale round, rollback, two devices, lost reply');
+}
+
 async function scenario() {
   assert.match((await one(first,'SHOW server_version')).server_version,/^17\./);
   assert.equal((await one(first,`SELECT count(*)::int n FROM pg_trigger
@@ -1004,7 +1090,8 @@ async function scenario() {
   await fault('UPDATE stock_lab.openings SET revoked_at=now()',[],'revoked_evidence');
   await fault("UPDATE stock_lab.openings SET valid_until=now()-interval '1 hour'",[],'expired_evidence');
   await fault("UPDATE stock_lab.openings SET belt=jsonb_set(belt,'{0,qty}','6')",[],'invalid_opening');
-  const fight=(await battles.start(uuid(),'trial_8')).id;
+  // Inventory-only scenario with no Trials opening or combat state.
+  const fight=(await battles.start(uuid(),'stock_only_8')).id;
   await assert.rejects(applyDaily(first,owner,daily.ticket),/daily_fight_pending/);
   const debit=uuid();
   await battles.consume(fight,debit,0,0,'belt_0');
@@ -1120,6 +1207,8 @@ async function scenario() {
   await restartProof('after');
   await trialProof();
   await roundProof();
+  await doseProof(true);
+  await doseProof();
   await first.query(`CREATE FUNCTION attempt_lab.fail_chest() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN RAISE EXCEPTION 'test_chest_failure'; END $$;
     CREATE TRIGGER fail_chest BEFORE INSERT ON territory_private.trial_chest_v1 FOR EACH ROW
@@ -1149,7 +1238,12 @@ async function scenario() {
 }
 try {
   if (process.argv[2]==='--restart-child') await restartChild(process.argv[3],process.argv[4]);
-  else if (process.argv[2]==='--open-child') {
+  else if (process.argv[2]==='--dose-child') {
+    const {id,heal}=JSON.parse(readFileSync(0,'utf8'));
+    await first.query("SET territory.trial_lab='synthetic'");
+    await attempts(first,id,stock).consume(...heal);
+    process.exit(0);
+  } else if (process.argv[2]==='--open-child') {
     const [id,stamp]=JSON.parse(readFileSync(0,'utf8'));
     await first.query("SET territory.trial_lab='synthetic'");
     await first.query("SELECT set_config('request.test_uid',$1,false)",[id]);

@@ -40,8 +40,25 @@ CREATE TABLE attempt_lab.uses(
   slot integer NOT NULL CHECK(slot BETWEEN 0 AND 6),
   item text NOT NULL,
   revision bigint NOT NULL CHECK(revision>=0),
+  strike_revision integer CHECK(strike_revision>=0),
+  hero_after jsonb,
+  CHECK ((strike_revision IS NULL)=(hero_after IS NULL)),
+  CHECK (jsonb_typeof(hero_after)='object'),
   PRIMARY KEY(player,operation)
 );
+-- The interval is part of a paid dose. Reassigning it to a later strike
+-- would either discard the effect or apply it twice.
+CREATE FUNCTION attempt_lab.seal_dose() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
+BEGIN
+  IF OLD.strike_revision IS NOT NULL OR (TG_OP='UPDATE' AND NEW.strike_revision IS NOT NULL)
+  THEN RAISE EXCEPTION 'dose_sealed'; END IF;
+  IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION attempt_lab.seal_dose() FROM PUBLIC,anon,authenticated,service_role;
+CREATE TRIGGER seal_dose BEFORE UPDATE OR DELETE ON attempt_lab.uses
+  FOR EACH ROW EXECUTE FUNCTION attempt_lab.seal_dose();
+
 CREATE INDEX attempt_charges ON attempt_lab.uses(fight,slot);
 ALTER TABLE attempt_lab.fights ENABLE ROW LEVEL SECURITY;
 ALTER TABLE attempt_lab.starts ENABLE ROW LEVEL SECURITY;

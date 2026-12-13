@@ -1,6 +1,7 @@
 // #466. Test-only trusted coordinator. Each call owns a dedicated PG connection
 // for the transaction. Both stock callbacks must use that same connection.
-// The caller verifies the encounter and owner. Combat and HP remain local.
+// The caller verifies the encounter and owner.
+import { trialDrink } from './stage8-trial-round.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { BELT_STACK, BELT_WIN_GOALS, canSpendSnapshottedBattleCharge, sameBeltKind } from '../../src/game/belt.ts';
 
@@ -102,18 +103,18 @@ export function attempts(db, owner, stock) {
     },
     finish(id) { return close(id,false); },
     abandon(id) { return close(id,true); },
-    consume(id, operation, revision, slot, item) {
+    consume(id, operation, revision, slot, item, strikeRevision=null) {
       return locked(async () => {
         if (!Number.isSafeInteger(revision) || revision<0) throw Error('attempt_revision');
-        const prior = await one(`SELECT fight,slot,item,revision::text FROM attempt_lab.uses
+        const prior = await one(`SELECT fight,slot,item,revision::text,strike_revision,hero_after FROM attempt_lab.uses
           WHERE player=$1 AND operation=$2`,[owner,operation]);
         if (prior) {
-          if (prior.fight !== id || prior.slot !== slot || prior.item !== item || prior.revision !== String(revision))
+          if (prior.fight !== id || prior.slot !== slot || prior.item !== item || prior.strike_revision!==strikeRevision || prior.revision !== String(revision))
             throw Error('attempt_operation_reused');
           // Only reread a receipt, even after finish. Never reapply a dose.
           const receipt = await stock.receipt(db,owner,operation);
           if (!receipt) throw Error('attempt_missing_receipt');
-          return receipt;
+          return prior.hero_after ? {...receipt,hero:prior.hero_after} : receipt;
         }
         // An operation already settled outside this attempt must never be
         // imported as a fresh charge. The owner row serializes ledger writes.
@@ -139,10 +140,14 @@ export function attempts(db, owner, stock) {
           throw Error('attempt_changed');
         if (uses.filter(row => sameBeltKind(original,session.opening[row.slot])).length>=BELT_STACK)
           throw Error('attempt_limit');
+        const trial=session.encounter.startsWith('trial_');
+        if (!trial && strikeRevision!==null) throw Error('dose_revision');
+        const hero=trial ? await trialDrink(db,owner,session,strikeRevision,original) : null;
         // A failed debit rolls back the reservation along with any stock writes.
-        await db.query(`INSERT INTO attempt_lab.uses(player,operation,fight,slot,item,revision)
-          VALUES($1,$2,$3,$4,$5,$6)`,[owner,operation,id,slot,item,revision]);
-        return stock.debit(db,owner,operation,revision,slot,item);
+        await db.query(`INSERT INTO attempt_lab.uses(player,operation,fight,slot,item,revision,strike_revision,hero_after)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,[owner,operation,id,slot,item,revision,strikeRevision,hero]);
+        const receipt=await stock.debit(db,owner,operation,revision,slot,item);
+        return trial ? {...receipt,hero} : receipt;
       });
     },
   };

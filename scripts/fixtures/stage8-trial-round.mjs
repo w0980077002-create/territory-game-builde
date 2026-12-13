@@ -1,15 +1,59 @@
 // #466. Trusted PG17 lab coordinator, one dedicated connection per call.
-// Synthetic floor without followers, runes, potions or chest opening. The
+// Synthetic floor without followers, runes or chest opening. The
 // client chooses zones only. Never accept a submitted combat state or RNG.
 import { isDeepStrictEqual } from 'node:util';
 import { ZONES } from '../../src/game/arenaApi.ts';
 import { generateTrial, PVE_STONE_COST } from '../../src/game/engine.ts';
 import { buildTrialGauntlet, resolveWaveEnd } from '../../src/game/trialGauntlet.ts';
-import { enemySide, playRound } from '../../src/game/pve.ts';
+import { applyPotion, enemySide, playRound } from '../../src/game/pve.ts';
+
+function initialHero() {
+  return {name:'fixture',hp:100,maxHp:100,attack:20,defense:5,critChance:5,critDamage:50};
+}
 
 function opening(floor) {
-  const hero={name:'fixture',hp:100,maxHp:100,attack:20,defense:5,critChance:5,critDamage:50};
+  const hero=initialHero();
   return {hero,waves:buildTrialGauntlet(generateTrial(floor),hero)};
+}
+
+// A drink is a separate action between strikes. A later round includes
+// these effects in its own hero, so only this interval may be folded in.
+async function afterDrinks(db,owner,fight,revision,hero) {
+  const {rows}=await db.query(`SELECT u.hero_after,f.opening->u.slot AS item
+    FROM attempt_lab.uses u JOIN attempt_lab.fights f ON f.id=u.fight AND f.player=u.player
+    WHERE u.player=$1 AND u.fight=$2 AND u.strike_revision=$3 ORDER BY u.revision`,[owner,fight,revision]);
+  if (rows.length) {
+    const {rowCount}=await db.query(`SELECT FROM public.players WHERE id=$1
+      AND stock_lab.reconcile(id,game_state)='matched'`,[owner]);
+    if (!rowCount) throw Error('dose_unverified');
+  }
+  for (const row of rows) {
+    const applied=applyPotion(hero,row.item);
+    if (!applied.ok || !isDeepStrictEqual(applied.hero,row.hero_after)) throw Error('dose_unverified');
+    hero=applied.hero;
+  }
+  return hero;
+}
+
+// Called only under the attempt coordinator's player lock, before debit.
+export async function trialDrink(db,owner,session,revision,item) {
+  if (!Number.isSafeInteger(revision) || revision<0) throw Error('dose_revision');
+  const {rows:[state]}=await db.query(`SELECT t.revision,t.remaining,s.operation,s.outcome
+    FROM attempt_lab.trial_state t JOIN public.players p ON p.id=t.player
+    LEFT JOIN attempt_lab.strikes s ON s.player=t.player AND s.fight=$2 AND s.revision=t.revision
+    WHERE t.player=$1 AND 'trial_'||t.floor_no=$3 AND t.won_by IS NULL
+      AND current_database()='territory_stage8_ci' AND current_setting('territory.trial_lab',true)='synthetic'
+      AND p.game_state->'trialLevel'=to_jsonb(t.floor_no)
+      AND p.game_state->'battleStones'=to_jsonb(t.remaining)
+      AND stock_lab.reconcile(t.player,p.game_state)='matched'`,[owner,session.id,session.encounter]);
+  if (!state) throw Error('dose_unverified');
+  if (state.revision!==revision) throw Error('dose_revision');
+  if (!state.remaining || (state.operation && !['advance','continue'].includes(state.outcome?.decision)))
+    throw Error('dose_terminal');
+  const hero=await afterDrinks(db,owner,session.id,revision,state.outcome?.hero ?? initialHero());
+  const applied=applyPotion(hero,item);
+  if (!applied.ok) throw Error('dose_ineffective');
+  return applied.hero;
 }
 
 export async function trialRound(db,owner,command) {
@@ -49,7 +93,7 @@ export async function trialRound(db,owner,command) {
       if (last && !['advance','continue'].includes(last.decision)) throw Error('round_terminal');
       const initial=opening(floor_no);
       const wave=last ? last.wave + Number(last.decision==='advance') : 1;
-      const hero=last?.hero ?? initial.hero;
+      const hero=await afterDrinks(db,owner,fight,revision,last?.hero ?? initial.hero);
       const enemy=last?.decision==='continue' ? last.enemy : enemySide(initial.waves[wave-1]);
       if (hero.hp<=0 || enemy.hp<=0) throw Error('round_terminal');
       const round=playRound(hero,enemy,choice.attack,choice.blocks,0,'');
