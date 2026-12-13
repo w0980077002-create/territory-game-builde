@@ -107,17 +107,112 @@ async function dailyProof() {
   const now=Number((await one(first,'SELECT floor(extract(epoch FROM now())*1000) ms')).ms);
   const earned=claimDaily({...state,inventory:[],dailyReward:{streak:6,lastDay:dayKey(now-86400000)}},now);
   assert.equal(earned.inventory.length,1);
-  const ticket=uuid();
-  const lot={...earned.inventory[0],id:'daily_'+ticket};
-  const issue=(id,day,amount=lot.qty)=>first.query(`INSERT INTO stock_lab.daily_awards(owner,ticket,earned_on,lot)
-    VALUES($1,$2,$3,$4)`,[owner,id,day,{...lot,id:'daily_'+id,qty:amount}]);
-  const future=uuid();
-  await issue(future,dayKey(now+2*86400000));
-  await assert.rejects(applyDaily(first,owner,future),/daily_unavailable/);
+  const claim=(db,date,uid=owner)=>one(db,'SELECT stock_lab.claim_day($1,$2) AS receipt',[uid,date])
+    .then(row=>row.receipt);
+  // Only test setup can insert prior days. The normal command always uses
+  // the server clock, including when the two connections use different zones.
+  const seed=days=>first.query(`INSERT INTO stock_lab.daily_claims(owner,claimed_at)
+    SELECT $1, (($2::date-i)+time '23:59:59.999999') AT TIME ZONE 'UTC'
+    FROM generate_series(1,$3::int) i`,[owner,day,days]);
+  const expected=async streak=>{
+    const result=await claim(first,day);
+    assert.equal(result.streak,streak);
+    assert.equal(result.ticket,streak%7===0?result.receipt:null);
+    return result;
+  };
   const day=dayKey(now);
-  await assert.rejects(issue(ticket,day,6),/check constraint/);
-  await issue(ticket,day);
-  await assert.rejects(issue(uuid(),day),/duplicate key/);
+  await assert.rejects(claim(first,day,other),/daily_unavailable/);
+  await assert.rejects(claim(first,null),/daily_wrong_day/);
+  await assert.rejects(claim(first,dayKey(now+86400000)),/daily_wrong_day/);
+  await assert.rejects(claim(first,dayKey(now-86400000)),/daily_wrong_day/);
+  await first.query('BEGIN');
+  try {
+    // A forged streak in the writable snapshot is not an entitlement.
+    await first.query(`UPDATE public.players SET game_state=jsonb_set(game_state,'{dailyReward}',$2)
+      WHERE id=$1`,[owner,{streak:6,lastDay:dayKey(now-86400000)}]);
+    await expected(1);
+    assert.equal((await one(first,'SELECT count(*)::int n FROM stock_lab.daily_awards')).n,0);
+  } finally { await first.query('ROLLBACK'); }
+  await first.query('BEGIN');
+  try {
+    await seed(6);
+    await first.query('DELETE FROM stock_lab.daily_claims WHERE day_utc=$1::date-1',[day]);
+    await expected(1);
+  } finally { await first.query('ROLLBACK'); }
+  await first.query('BEGIN');
+  try {
+    await seed(13);
+    await first.query(`INSERT INTO stock_lab.daily_awards(owner,earned_on,ticket,lot)
+      SELECT owner,day_utc,receipt,stock_lab.daily_lot(receipt)
+      FROM stock_lab.daily_history WHERE streak=7`);
+    await expected(14);
+    const old=await claim(first,dayKey(now-7*86400000));
+    assert.equal(old.streak,7);
+    assert.equal(old.ticket,old.receipt);
+    assert.equal((await one(first,'SELECT count(*)::int n FROM stock_lab.daily_awards')).n,2);
+  } finally { await first.query('ROLLBACK'); }
+
+  await seed(6);
+  // Force the ticket insert to fail after today's attendance insert.
+  await first.query(`CREATE FUNCTION stock_lab.reject_test_day() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'daily_ticket_failure'; END $$;
+    CREATE TRIGGER reject_test_day BEFORE INSERT ON stock_lab.daily_awards FOR EACH ROW
+    WHEN (current_setting('territory.day_fault',true)='on') EXECUTE FUNCTION stock_lab.reject_test_day();
+    SET territory.day_fault='on'`);
+  await assert.rejects(claim(first,day),/daily_ticket_failure/);
+  await first.query("SET territory.day_fault='off'");
+  assert.equal((await one(first,'SELECT count(*)::int n FROM stock_lab.daily_claims')).n,6);
+  const future=uuid();
+  await first.query('BEGIN');
+  try {
+    await first.query(`INSERT INTO stock_lab.daily_awards(owner,ticket,earned_on,lot)
+      VALUES($1,$2,$3::date+2,stock_lab.daily_lot($2))`,[owner,future,day]);
+    await assert.rejects(applyDaily(first,owner,future),/daily_unavailable/);
+  } finally { await first.query('ROLLBACK'); }
+  const snapshot=await read();
+  await first.query("SET TIME ZONE 'Pacific/Kiritimati'");
+  await second.query("SET TIME ZONE 'Pacific/Honolulu'");
+  // Prove the recorded timestamp is sampled after the owner lock, even
+  // when a second device has already started its statement.
+  await first.query('BEGIN');
+  let queued;
+  let fence;
+  try {
+    await first.query('SELECT id FROM public.players WHERE id=$1 FOR UPDATE',[owner]);
+    queued=claim(second,day);
+    const deadline=Date.now()+5000;
+    while (!(await one(first,'SELECT pg_backend_pid()=ANY(pg_blocking_pids($1)) blocked',
+      [second.processID])).blocked) {
+      assert.ok(Date.now()<deadline,'second device did not wait on owner');
+      await new Promise(resolve=>setTimeout(resolve,10));
+    }
+    fence=(await one(first,'SELECT clock_timestamp()::text AS ts')).ts;
+  } finally { await first.query('ROLLBACK'); }
+  const [a,b]=await Promise.all([claim(first,day),queued]);
+  assert.equal((await one(first,'SELECT claimed_at >= $1::timestamptz AS fresh FROM stock_lab.daily_claims WHERE receipt=$2',
+    [fence,a.receipt])).fresh,true);
+  await first.query('RESET TIME ZONE');
+  await second.query('RESET TIME ZONE');
+  assert.deepEqual(a,b);
+  assert.deepEqual(a,{day,streak:7,receipt:a.ticket,ticket:a.ticket});
+  assert.deepEqual(await read(),snapshot);
+  const ticket=a.ticket;
+  const lot={...earned.inventory[0],id:'daily_'+ticket};
+  assert.deepEqual((await one(first,'SELECT lot FROM stock_lab.daily_awards WHERE ticket=$1',[ticket])).lot,lot);
+  await assert.rejects(first.query("UPDATE stock_lab.daily_awards SET lot=jsonb_set(lot,'{qty}','6')"),/check constraint/);
+  await assert.rejects(first.query(`INSERT INTO stock_lab.daily_awards(owner,ticket,earned_on,lot)
+    VALUES($1,$2,$3,stock_lab.daily_lot($2))`,[owner,uuid(),day]),/duplicate key/);
+  const reconnect=await connect();
+  try {
+    await reconnect.query("SET territory.provenance_lab='synthetic'");
+    assert.deepEqual(await claim(reconnect,day),a);
+  } finally { await reconnect.end(); }
+  await first.query('BEGIN');
+  try {
+    await first.query('DELETE FROM stock_lab.daily_claims WHERE day_utc=$1::date-3',[day]);
+    await assert.rejects(applyDaily(first,owner,ticket),/daily_history_conflict/);
+  } finally { await first.query('ROLLBACK'); }
+  console.log('PASS #125 daily entitlement: UTC, gap, day 14, forged save, rollback, two devices, reconnect, missing evidence');
   return {ticket,lot};
 }
 
@@ -146,6 +241,7 @@ async function exerciseDaily({ticket,lot},before) {
   assert.equal(await check(before.game_state),'snapshot_conflict');
   await fault("UPDATE stock_lab.receipts SET request=jsonb_set(request,'{lot,qty}','6') WHERE operation=$1",
     [ticket],'unproven_daily',{verified_revision:String(before.revision),failed_operation:ticket});
+  await fault('DELETE FROM stock_lab.daily_claims WHERE receipt=$1',[ticket],'unproven_daily');
   await fault('DELETE FROM stock_lab.daily_awards WHERE ticket=$1',[ticket],'unproven_daily');
   await first.query('BEGIN');
   try {
@@ -220,6 +316,9 @@ async function scenario() {
     await assert.rejects(second.query('SELECT * FROM stock_lab.movements'),/permission denied/);
     await assert.rejects(second.query('SELECT * FROM stock_lab.reconcile_detail($1,$2)',[owner,state]),/permission denied/);
     await assert.rejects(applyDaily(second,owner,daily.ticket),/permission denied/);
+    await assert.rejects(second.query('SELECT * FROM stock_lab.daily_claims'),/permission denied/);
+    await assert.rejects(second.query('SELECT * FROM stock_lab.daily_history'),/permission denied/);
+    await assert.rejects(second.query('SELECT stock_lab.claim_day($1,current_date)',[owner]),/permission denied/);
     await assert.rejects(second.query('SELECT * FROM stock_lab.daily_awards'),/permission denied/);
     await second.query('RESET ROLE');
   }
