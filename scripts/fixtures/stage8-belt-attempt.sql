@@ -16,9 +16,14 @@ CREATE TABLE attempt_lab.fights(
   encounter text NOT NULL CHECK (btrim(encounter)<>''),
   opening jsonb NOT NULL CHECK (jsonb_typeof(opening)='array' AND jsonb_array_length(opening)=7),
   wins integer NOT NULL CHECK(wins>=0),
+  restarted_from uuid UNIQUE REFERENCES attempt_lab.fights(id),
+  restart_revision integer CHECK (restart_revision>=0),
+  quota_root uuid REFERENCES attempt_lab.fights(id),
+  CHECK (num_nonnulls(restarted_from,restart_revision,quota_root) IN (0,3)),
   finished boolean NOT NULL DEFAULT false,
   abandoned boolean NOT NULL DEFAULT false CHECK (NOT abandoned OR finished)
 );
+CREATE INDEX attempt_budget ON attempt_lab.fights(player,coalesce(quota_root,id));
 CREATE UNIQUE INDEX one_active_attempt ON attempt_lab.fights(player) WHERE NOT finished;
 -- Remember every successful start key, including a second device that
 -- resumed the first device's attempt. A late retry cannot reopen a fight.

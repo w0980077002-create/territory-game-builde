@@ -55,6 +55,51 @@ export function attempts(db, owner, stock) {
         return session;
       });
     },
+    // A reload names the exact attempt it replaces. Two devices can only
+    // obtain the same successor. Reconnect via active() does not rewind.
+    restartTrial(id, strikeRevision, stockRevision) {
+      return locked(async () => {
+        if (![strikeRevision,stockRevision].every(n=>Number.isSafeInteger(n) && n>=0))
+          throw Error('restart_revision');
+        const old=await one(`SELECT * FROM attempt_lab.fights WHERE player=$1 AND id=$2
+          AND current_database()='territory_stage8_ci'
+          AND current_setting('territory.trial_lab',true)='synthetic'`,[owner,id]);
+        if (!old) throw Error('restart_missing');
+        const prior=await one(`SELECT id,encounter,finished,restart_revision FROM attempt_lab.fights
+          WHERE player=$1 AND restarted_from=$2`,[owner,id]);
+        if (prior) {
+          if (prior.finished || prior.restart_revision!==strikeRevision ||
+              old.closing_revision!==String(stockRevision)) throw Error('restart_superseded');
+          // No cached wave or balance: the successor may already have advanced.
+          return {id:prior.id,encounter:prior.encounter};
+        }
+        if (old.finished) throw Error('restart_closed');
+        const current=await one(`SELECT t.floor_no,t.revision,t.remaining,s.revision AS stock_revision
+          FROM attempt_lab.trial_state t JOIN stock_lab.stock s ON s.owner=t.player
+          JOIN public.players p ON p.id=t.player
+          WHERE p.id=$1
+            AND p.game_state->'battleStones'=to_jsonb(t.remaining)
+            AND p.game_state->'trialLevel'=to_jsonb(t.floor_no)
+            AND stock_lab.reconcile(p.id,p.game_state)='matched'`,[owner]);
+        if (!current || old.encounter!=='trial_'+current.floor_no) throw Error('restart_unverified');
+        if (current.revision!==strikeRevision || current.stock_revision!==String(stockRevision))
+          throw Error('restart_revision');
+        const last=await one(`SELECT outcome->>'decision' AS decision FROM attempt_lab.strikes
+          WHERE player=$1 AND fight=$2 ORDER BY revision DESC LIMIT 1`,[owner,id]);
+        if (!current.remaining || (last && !['advance','continue'].includes(last.decision)))
+          throw Error('restart_terminal');
+        await db.query('UPDATE attempt_lab.fights SET finished=true,abandoned=true WHERE player=$1 AND id=$2',
+          [owner,id]);
+        // Inherit the initial belt and the same usage budget across reloads.
+        const next=await one(`INSERT INTO attempt_lab.fights
+          (id,player,encounter,opening,wins,restarted_from,restart_revision,quota_root)
+          SELECT gen_random_uuid(),player,encounter,opening,wins,id,$3,coalesce(quota_root,id)
+          FROM attempt_lab.fights WHERE player=$1 AND id=$2 AND finished AND abandoned
+          RETURNING id,encounter`,[owner,id,strikeRevision]);
+        if (!next) throw Error('restart_failed');
+        return next;
+      });
+    },
     finish(id) { return close(id,false); },
     abandon(id) { return close(id,true); },
     consume(id, operation, revision, slot, item) {
@@ -85,7 +130,9 @@ export function attempts(db, owner, stock) {
             !['hp','attack','defense','critChance'].includes(effect?.stat) ||
             !Number.isFinite(effect.value) || effect.value<=0 || effect.value>1000000)
           throw Error('attempt_item');
-        const uses = (await db.query('SELECT slot FROM attempt_lab.uses WHERE fight=$1',[id])).rows;
+        const uses = (await db.query(`SELECT u.slot FROM attempt_lab.uses u
+          JOIN attempt_lab.fights f ON f.id=u.fight AND f.player=u.player
+          WHERE f.player=$1 AND coalesce(f.quota_root,f.id)=$2`,[owner,session.quota_root??id])).rows;
         const used = uses.filter(row => row.slot===slot).length;
         if (!canSpendSnapshottedBattleCharge(session.opening,live,slot,used) ||
             !isDeepStrictEqual({...original,qty:original.qty-used},live[slot]))

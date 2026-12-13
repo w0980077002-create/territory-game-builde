@@ -677,15 +677,88 @@ async function roundProof() {
   console.log('PASS #466 trial round: atomic payment + playRound, two devices, rollback, lost response, replay without RNG');
 }
 
+// After the fifth wave reconnect keeps the boss pending. Explicit reload
+// replaces that attempt but preserves both stone and belt debits.
+async function reloadProof(id,command,receipt,readState) {
+  const {fight}=command;
+  const a=attempts(first,id,stock), b=attempts(second,id,stock);
+  const old={id:fight,encounter:'trial_10'};
+  assert.deepEqual(await b.active(),old);
+  assert.equal((await b.start(uuid(),old.encounter)).id,fight);
+  const dose=uuid();
+  const used=await a.consume(fight,dose,0,0,'belt_0');
+  assert.equal(used.remaining,2);
+  const before=await readState();
+  assert.equal(before.remaining,15);
+  assert.equal(before.revision,35);
+  await assert.rejects(b.restartTrial(fight,34,1),/restart_revision/);
+  await assert.rejects(b.restartTrial(fight,35,0),/restart_revision/);
+  await assert.rejects(attempts(second,other,stock).restartTrial(fight,35,1),/restart_missing/);
+  // Fail between closing the old attempt and admitting the new one.
+  await first.query(`CREATE FUNCTION attempt_lab.fail_restart() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'test_restart_failure'; END $$;
+    CREATE TRIGGER fail_restart BEFORE INSERT ON attempt_lab.fights FOR EACH ROW
+    WHEN (current_setting('territory.restart_fault',true)='on') EXECUTE FUNCTION attempt_lab.fail_restart();
+    SET territory.restart_fault='on'`);
+  await assert.rejects(a.restartTrial(fight,35,1),/test_restart_failure/);
+  await first.query("SET territory.restart_fault='off'");
+  assert.deepEqual(await b.active(),old);
+  assert.deepEqual(await readState(),before);
+  const [left,right]=await Promise.all([a.restartTrial(fight,35,1),b.restartTrial(fight,35,1)]);
+  assert.deepEqual(left,right);
+  assert.notEqual(left.id,fight);
+  assert.deepEqual(await a.active(),left);
+  await second.query("SET territory.trial_lab='off'");
+  try { await assert.rejects(b.restartTrial(fight,35,1),/restart_missing/); }
+  finally { await second.query("SET territory.trial_lab='synthetic'"); }
+  assert.deepEqual(await readState(),before);
+  assert.deepEqual(await trialRound(first,id,command),receipt);
+  assert.deepEqual(await b.consume(fight,dose,0,0,'belt_0'),used);
+  await assert.rejects(trialRound(second,id,{...command,revision:35,operation:uuid()}),/trial_inactive/);
+  await assert.rejects(a.consume(fight,uuid(),1,0,'belt_0'),/attempt_missing/);
+  const resumed=await trialRound(first,id,{...command,fight:left.id,revision:35,operation:uuid()});
+  assert.equal(resumed.outcome.enemy.enemyId,'trial_10_wave_1');
+  assert.equal((await readState()).remaining,14);
+  assert.deepEqual(await b.restartTrial(fight,35,1),left);
+  await assert.rejects(b.restartTrial(fight,36,1),/restart_superseded/);
+  await b.consume(left.id,uuid(),1,0,'belt_0');
+  // Commit a second reload and lose the response before the caller sees it.
+  assert.equal(execFileSync(process.execPath,[process.argv[1],'--reload-child'],{
+    input:JSON.stringify({id,fight:left.id}),encoding:'utf8',timeout:30000
+  }),'');
+  const latest=await b.restartTrial(left.id,36,2);
+  assert.deepEqual(await a.active(),latest);
+  await assert.rejects(a.restartTrial(fight,35,1),/restart_superseded/);
+  await a.consume(latest.id,uuid(),2,0,'belt_0');
+  await b.consume(latest.id,uuid(),3,1,'belt_1');
+  await a.consume(latest.id,uuid(),4,1,'belt_1');
+  await assert.rejects(b.consume(latest.id,uuid(),5,1,'belt_1'),/attempt_limit/);
+  const end=await readState();
+  assert.equal(end.game_state.belt[0],null);
+  assert.equal(end.game_state.belt[1].qty,1);
+  assert.equal(end.remaining,14);
+  assert.equal(end.game_state.trialLevel,10);
+  assert.equal(await check(end.game_state,id),'matched');
+  assert.deepEqual(await one(first,`SELECT count(*)::int total,count(*) FILTER (WHERE NOT finished)::int active
+    FROM attempt_lab.fights WHERE player=$1`,[id]),{total:3,active:1});
+  await first.query('UPDATE stock_lab.openings SET revoked_at=now() WHERE owner=$1',[id]);
+  await assert.rejects(b.restartTrial(latest.id,36,5),/restart_unverified/);
+  assert.deepEqual(await a.active(),latest);
+  console.log('PASS #466 reload: wave 1 same floor, two devices, rollback, lost response, stale fight, 5 doses across 3 attempts');
+}
+
 // Fixed rolls and zones make each boundary reproducible. These counts are
 // test vectors for this synthetic hero, never prices or progression rules.
-async function waveProof(stones,expected) {
+async function waveProof(stones,expected,reload=false) {
   const id=uuid();
-  await first.query('INSERT INTO public.players(id,level,game_state) VALUES($1,1,$2)',
-    [id,{...state,trialLevel:10,battleStones:stones}]);
+  const slots=reload?[{...potion,id:'belt_0',qty:3},{...potion,id:'belt_1',qty:3},null,null,null,null,null]:belt;
+  await first.query('INSERT INTO public.players(id,level,game_state,arena_wins) VALUES($1,1,$2,100)',
+    [id,{...state,belt:slots,trialLevel:10,battleStones:stones}]);
   await first.query('INSERT INTO stock_lab.stock(owner,evidence,belt,bag) VALUES($1,$2,$3,stock_lab.project($4,false))',
-    [id,uuid(),JSON.stringify(belt),JSON.stringify(bag)]);
+    [id,uuid(),JSON.stringify(slots),JSON.stringify(bag)]);
   await first.query('INSERT INTO attempt_lab.trial_openings VALUES($1,10,$2)',[id,stones]);
+  await first.query(`INSERT INTO stock_lab.openings(evidence,owner,reviewer,valid_until,belt,bag)
+    SELECT evidence,owner,'synthetic',now()+interval '1 hour',belt,bag FROM stock_lab.stock WHERE owner=$1`,[id]);
   const {id:fight}=await attempts(first,id,stock).start(uuid(),'trial_10');
   const readState=()=>one(second,`SELECT remaining,revision,game_state,updated_at::text
     FROM attempt_lab.trial_state JOIN public.players ON id=player WHERE player=$1`,[id]);
@@ -713,6 +786,10 @@ async function waveProof(stones,expected) {
       assert.equal(outcome.enemy.enemyId,'trial_10_wave_'+wave);
       assert.equal(outcome.enemy.isBoss,wave===6);
       if (outcome.enemy.hp<=0) boundaries.push(receipt.revision);
+      if (reload && receipt.revision===35) {
+        assert.equal(outcome.decision,'advance');
+        return await reloadProof(id,command,a,readState);
+      }
       prior=outcome;
       if (outcome.decision!=='continue') {
         Math.random=()=>{throw Error('boundary replay rolled again');};
@@ -728,6 +805,7 @@ async function waveProof(stones,expected) {
     assert.deepEqual(end.game_state,{...before.game_state,battleStones:end.remaining});
     await assert.rejects(trialRound(first,id,{fight,operation:uuid(),revision:end.revision,
       attack:'belly',blocks:['belly','legs']}),end.remaining===0?/trial_empty/:/round_terminal/);
+    await assert.rejects(attempts(first,id,stock).restartTrial(fight,end.revision,0),/restart_terminal/);
     assert.deepEqual(await readState(),end);
   } finally { Math.random=random; }
 }
@@ -895,6 +973,7 @@ async function scenario() {
   await restartProof('after');
   await trialProof();
   await roundProof();
+  await waveProof(50,null,true);
   for (const n of [35,48,49,50]) await waveProof(n,n>=49?'won':'out_of_stones');
   console.log('PASS #466 waves: 35 intermediate loss, 48 boss alive, 49 last stone win, 50 spare, two devices');
   console.log('PASS #125/#466 restart: process exit before/after COMMIT, receipt 1 with stock 2, no automatic retry');
@@ -907,7 +986,12 @@ async function scenario() {
 }
 try {
   if (process.argv[2]==='--restart-child') await restartChild(process.argv[3],process.argv[4]);
-  else if (process.argv[2]==='--round-child') {
+  else if (process.argv[2]==='--reload-child') {
+    await first.query("SET territory.trial_lab='synthetic'");
+    const {id,fight}=JSON.parse(readFileSync(0,'utf8'));
+    await attempts(first,id,stock).restartTrial(fight,36,2);
+    process.exit(0);
+  } else if (process.argv[2]==='--round-child') {
     await first.query("SET territory.trial_lab='synthetic'");
     const {id,last}=JSON.parse(readFileSync(0,'utf8'));
     Math.random=()=>0.70;
