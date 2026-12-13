@@ -10,12 +10,13 @@ assert(['postgres:','postgresql:'].includes(url.protocol) && url.hostname==='127
   && url.pathname==='/territory_stage8_ci' && !url.search && !url.hash);
 const fixture=file=>readFileSync('scripts/fixtures/'+file,'utf8');
 const bundle=await build({stdin:{contents:`
+  export { recoverDaily, dailyView } from './stage8-daily-recovery.mjs';
   export { transfer } from './belt-transfer.mjs';
   export { refill } from './vip-refill.mjs';
   export { attempts } from './belt-attempt.mjs';
 `,resolveDir:process.cwd()+'/scripts/fixtures'},
   bundle:true,platform:'node',format:'esm',write:false});
-const {attempts,transfer,refill}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const {attempts,transfer,refill,recoverDaily,dailyView}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const connect=async()=>{
   const db=new Client({connectionString:url.href});
   await db.connect();
@@ -213,13 +214,72 @@ async function dailyProof() {
     await assert.rejects(applyDaily(first,owner,ticket),/daily_history_conflict/);
   } finally { await first.query('ROLLBACK'); }
   console.log('PASS #125 daily entitlement: UTC, gap, day 14, forged save, rollback, two devices, reconnect, missing evidence');
-  return {ticket,lot};
+  return {ticket,lot,day,now,claimDaily};
 }
 
 const applyDaily=async(db,id,ticket)=>(await one(db,
   'SELECT stock_lab.apply_daily($1,$2) AS result',[id,ticket])).result;
 
-async function exerciseDaily({ticket,lot},before) {
+async function recoveryProof({claimDaily,now,day,lot}) {
+  const id=uuid(), proof=uuid();
+  const prior={...lot,id:'existing',qty:3};
+  const opening={...state,inventory:[material,prior],
+    dailyReward:{streak:6,lastDay:new Date(now-86400000).toISOString().slice(0,10)}};
+  const local=claimDaily(structuredClone(opening),now);
+  const quantities=s=>s.inventory.filter(i=>i.type==='potion').map(i=>i.qty);
+  assert.deepEqual(quantities(local),[8]);
+  await first.query('INSERT INTO public.players(id,level,game_state) VALUES($1,1,$2)',[id,opening]);
+  await first.query('INSERT INTO stock_lab.stock(owner,evidence,belt,bag) VALUES($1,$2,$3,$4)',
+    [id,proof,JSON.stringify(belt),JSON.stringify([prior])]);
+  await first.query(`INSERT INTO stock_lab.openings(evidence,owner,reviewer,valid_until,belt,bag)
+    SELECT evidence,owner,'synthetic',now()+interval '1 hour',belt,bag FROM stock_lab.stock WHERE owner=$1`,[id]);
+  await first.query(`INSERT INTO stock_lab.daily_claims(owner,claimed_at)
+    SELECT $1,($2::date-i)::timestamp AT TIME ZONE 'UTC' FROM generate_series(1,6) i`,[id,day]);
+  const context={owner:id,day,revision:'0'};
+  assert.equal(dailyView(context,await recoverDaily(second,id,day)),null);
+  const {ticket}= (await one(first,'SELECT stock_lab.claim_day($1,$2) receipt',[id,day])).receipt;
+  assert.equal(await recoverDaily(second,id,day),null);
+  const writer=await connect();
+  try {
+    await writer.query("SET territory.provenance_lab='synthetic'; BEGIN");
+    await applyDaily(writer,id,ticket);
+    assert.equal(await recoverDaily(second,id,day),null);
+    await writer.query('COMMIT'); // discard the result, persist no ticket on device
+  } finally { await writer.end(); }
+  const saved=async()=> (await one(first,'SELECT game_state FROM public.players WHERE id=$1',[id])).game_state;
+  const server=await saved();
+  assert.deepEqual(quantities(server),[3,5]);
+  assert.equal(await check(local,id),'snapshot_conflict');
+  const twice=claimDaily(structuredClone(server),now);
+  assert.equal(quantities(twice).reduce((a,b)=>a+b),13);
+  assert.equal(await check(twice,id),'snapshot_conflict');
+  const reader=await connect();
+  try {
+    await reader.query("SET territory.provenance_lab='synthetic'; BEGIN READ ONLY");
+    const reply=await recoverDaily(reader,id,day);
+    assert.equal(reply.ticket,ticket);
+    const view=dailyView(context,reply);
+    assert.equal(view.revision,'1');
+    assert.deepEqual(view.belt,belt);
+    assert.deepEqual(view.bag.slice().sort((a,b)=>a.qty-b.qty),[prior,{...lot,id:'daily_'+ticket}]);
+    assert.deepEqual(dailyView({...context,revision:view.revision},await recoverDaily(reader,id,day)),view);
+    assert.equal(dailyView({...context,owner},reply),null);
+    assert.equal(dailyView(context,{...reply,revision:null}),null);
+    assert.equal(dailyView(context,{...reply,belt:[]}),null);
+    assert.equal(dailyView({...context,day:'2000-01-01'},reply),null);
+    assert.equal(await recoverDaily(reader,id,'2000-01-01'),null);
+    await reader.query('COMMIT');
+  } finally { await reader.end(); }
+  await first.query('BEGIN');
+  try {
+    await first.query('DELETE FROM stock_lab.receipts WHERE owner=$1 AND operation=$2',[id,ticket]);
+    assert.equal(await recoverDaily(first,id,day),null);
+  } finally { await first.query('ROLLBACK'); }
+  assert.deepEqual(await saved(),server);
+  console.log('PASS #125/#466 recovery: lost reply, exact [3,5], reject [8] and 13, missing receipt, stale reply after spend');
+}
+
+async function exerciseDaily({ticket,lot,day},before) {
   const proposed={...before.game_state,inventory:[...before.game_state.inventory,lot]};
   assert.equal(await check(proposed),'snapshot_conflict');
   await assert.rejects(first.query('UPDATE public.players SET game_state=$1 WHERE id=$2',
@@ -235,6 +295,8 @@ async function exerciseDaily({ticket,lot},before) {
   const after=await read();
   assert.deepEqual(after.game_state,proposed);
   assert.equal(after.revision,a.revision);
+  const delayed=await recoverDaily(first,owner,day);
+  assert.equal(delayed.ticket,ticket);
   assert.equal(after.gold,before.gold);
   assert.equal(after.gems,before.gems);
   assert.equal(await check(after.game_state),'matched');
@@ -270,6 +332,11 @@ async function exerciseDaily({ticket,lot},before) {
   const reconnect=await connect();
   try {
     await reconnect.query("SET territory.provenance_lab='synthetic'");
+    const context={owner,day,revision:String(moved.revision)};
+    assert.equal(dailyView(context,delayed),null);
+    const latest=dailyView(context,await recoverDaily(reconnect,owner,day));
+    assert.deepEqual(latest.bag,moved.bag);
+    assert.deepEqual(latest.belt,moved.belt);
     assert.deepEqual(await applyDaily(reconnect,owner,ticket),a);
     assert.deepEqual(await attempts(reconnect,owner,stock).consume(...args),spent);
   } finally { await reconnect.end(); }
@@ -311,6 +378,7 @@ async function scenario() {
   await assert.rejects(applyDaily(first,owner,uuid()),/daily_unavailable/);
   for (const role of ['anon','authenticated','service_role']) {
     await second.query('SET ROLE '+role);
+    await assert.rejects(recoverDaily(second,owner,daily.day),/permission denied/);
     await assert.rejects(check(state,owner,second),/permission denied/);
     await assert.rejects(second.query('SELECT * FROM stock_lab.openings'),/permission denied/);
     await assert.rejects(second.query('SELECT * FROM stock_lab.movements'),/permission denied/);
@@ -437,6 +505,7 @@ async function scenario() {
   await fault('DELETE FROM stock_lab.movements WHERE revision=5',[],'unproven_movement');
   assert.equal((await one(first,'SELECT count(*)::int n FROM stock_lab.movements')).n,3);
   await exerciseDaily(daily,equipped);
+  await recoveryProof(daily);
   console.log('PASS #466 VIP, return, equip, replay, missing proof, altered lots');
   console.log('PASS #125/#466 read-only: opening, debit, award, concurrent commit, stale snapshot, gaps, revoked evidence, equal-total lot swaps');
 }
