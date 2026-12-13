@@ -9,6 +9,21 @@ BEGIN
   THEN RAISE EXCEPTION 'provenance_lab_only'; END IF;
 END $$;
 
+-- Complete the reduced vault stub used by the 11-trigger snapshot.
+ALTER TABLE territory_private.trial_chest_v1 ADD COLUMN opened_at timestamptz,
+  ADD COLUMN receipt jsonb, ADD CHECK ((opened_at IS NULL)=(receipt IS NULL));
+CREATE TABLE stock_lab.chest_awards (
+  owner uuid NOT NULL REFERENCES stock_lab.stock(owner),
+  floor_no integer NOT NULL,
+  operation uuid NOT NULL,
+  loot jsonb NOT NULL,
+  lots jsonb NOT NULL CHECK (jsonb_typeof(lots)='array'),
+  PRIMARY KEY(owner,floor_no), UNIQUE(owner,operation),
+  FOREIGN KEY(owner,floor_no) REFERENCES territory_private.trial_chest_v1(player_id,floor)
+);
+ALTER TABLE stock_lab.chest_awards ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON stock_lab.chest_awards FROM PUBLIC,anon,authenticated,service_role;
+
 CREATE TABLE stock_lab.openings (
   evidence uuid PRIMARY KEY,
   owner uuid NOT NULL REFERENCES public.players(id),
@@ -247,6 +262,15 @@ BEGIN
           AND op.result=jsonb_build_object('operation',a.id,'revision',step+1);
       IF NOT FOUND THEN verdict:='unproven_award'; RETURN; END IF;
       expected_bag:=stock_lab.project(expected_bag||jsonb_build_array(award_lot),false);
+    ELSIF op.request->>'action'='chest' THEN
+      SELECT a.lots INTO award_lot FROM stock_lab.chest_awards a
+        JOIN territory_private.trial_chest_v1 v ON v.player_id=a.owner AND v.floor=a.floor_no
+        WHERE a.owner=uid AND a.operation=op.operation AND a.lots<>'[]'
+          AND v.opened_at IS NOT NULL AND v.receipt=a.loot
+          AND op.request=jsonb_build_object('action','chest','floor',a.floor_no,'lots',a.lots)
+          AND op.result=jsonb_build_object('operation',a.operation,'revision',step+1);
+      IF NOT FOUND THEN verdict:='unproven_chest'; RETURN; END IF;
+      expected_bag:=stock_lab.project(expected_bag||award_lot,false);
     ELSIF op.request->>'action'='daily' THEN
       SELECT a.lot INTO award_lot FROM stock_lab.daily_awards a
         WHERE a.owner=uid AND a.ticket=op.operation AND a.applied_revision=step+1
@@ -295,6 +319,10 @@ BEGIN
   IF EXISTS (SELECT FROM stock_lab.daily_awards a WHERE a.owner=uid AND a.applied_revision IS NOT NULL
     AND NOT EXISTS (SELECT FROM stock_lab.receipts r WHERE r.owner=uid AND r.operation=a.ticket
       AND r.request->>'action'='daily'))
+  THEN verdict:='broken_chain'; RETURN; END IF;
+  IF EXISTS (SELECT FROM stock_lab.chest_awards a WHERE a.owner=uid AND a.lots<>'[]'
+    AND NOT EXISTS (SELECT FROM stock_lab.receipts r WHERE r.owner=uid AND r.operation=a.operation
+      AND r.request->>'action'='chest'))
   THEN verdict:='broken_chain'; RETURN; END IF;
   IF step<>current_stock.revision OR EXISTS (
     SELECT FROM attempt_lab.uses u WHERE u.player=uid AND NOT EXISTS (

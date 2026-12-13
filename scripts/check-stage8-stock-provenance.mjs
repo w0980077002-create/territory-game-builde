@@ -747,6 +747,70 @@ async function reloadProof(id,command,receipt,readState) {
   console.log('PASS #466 reload: wave 1 same floor, two devices, rollback, lost response, stale fight, 5 doses across 3 attempts');
 }
 
+async function openProof(id,after,readState,lostReply) {
+  const identify=(db,uid)=>db.query("SELECT set_config('request.test_uid',$1,false)",[uid]);
+  const open=async(db,stamp=after.updated_at)=>(await one(db,
+    'SELECT attempt_lab.open_chest(10,$1) AS result',[stamp])).result;
+  const proof=()=>one(second,`SELECT s.revision::int,v.receipt,v.opened_at IS NOT NULL AS opened,
+    stock_lab.reconcile(p.id,p.game_state) verdict,
+    (SELECT count(*)::int FROM stock_lab.chest_awards WHERE owner=p.id) awards,
+    (SELECT count(*)::int FROM attempt_lab.opening_chest WHERE player=p.id) pending
+    FROM public.players p JOIN stock_lab.stock s ON s.owner=p.id
+    JOIN territory_private.trial_chest_v1 v ON v.player_id=p.id AND v.floor=10 WHERE p.id=$1`,[id]);
+  await identify(first,id);
+  await identify(second,other);
+  await assert.rejects(open(second),/chest_unavailable/);
+  await identify(second,id);
+  for (const role of ['anon','authenticated','service_role']) {
+    await second.query('SET ROLE '+role);
+    try { await assert.rejects(open(second),/permission denied/); }
+    finally { await second.query('RESET ROLE'); }
+  }
+  const sealed=await proof();
+  await assert.rejects(open(first,'2000-01-01'),/trial_chest_reload_required/);
+  await assert.rejects(first.query('SELECT public.territory_trial_chest_open_v1(10,$1)',[after.updated_at]),
+    /stock_conflict/);
+  await first.query("SET territory.chest_fault='on'");
+  await assert.rejects(open(first),/test_chest_failure/);
+  await first.query("SET territory.chest_fault='off'");
+  assert.deepEqual(await readState(),after);
+  assert.deepEqual(await proof(),sealed);
+  if (lostReply) {
+    assert.equal(execFileSync(process.execPath,[process.argv[1],'--open-child'],{
+      input:JSON.stringify([id,after.updated_at]),encoding:'utf8',timeout:30000
+    }),'');
+  }
+  const replies=await Promise.all([open(first),open(second)]);
+  assert.equal(replies.filter(r=>!r.already_opened).length,lostReply?0:1);
+  const loot=replies[0].receipt;
+  assert.deepEqual(replies[1].receipt,loot);
+  assert.deepEqual(await proof(),{revision:sealed.revision+1,receipt:loot,opened:true,
+    verdict:'matched',awards:1,pending:0});
+  const paid=await readState();
+  assert.deepEqual([paid.gold,paid.gems,paid.remaining],[after.gold+loot.gold,after.gems+loot.gems,after.remaining]);
+  assert.deepEqual(paid.game_state.trialChestOpenedFloors,[1,10]);
+  assert.deepEqual(paid.game_state.trialChestUnopenedFloors,[]);
+  assert.deepEqual(paid.game_state.inventory.filter(i=>i.id==='trial_elixir_10').map(i=>i.qty),[loot.elixirs]);
+  await assert.rejects(first.query('UPDATE public.players SET game_state=$1 WHERE id=$2',
+    [{...paid.game_state,trialChestOpenedFloors:[1],trialChestUnopenedFloors:[10]},id]),/trial_snapshot_conflict/);
+  await first.query('BEGIN');
+  try {
+    await first.query("UPDATE territory_private.trial_chest_v1 SET receipt='{}' WHERE player_id=$1",[id]);
+    await assert.rejects(open(first),/win_unverified/);
+  } finally { await first.query('ROLLBACK'); }
+  assert.deepEqual((await open(second)).receipt,loot);
+  assert.deepEqual(await readState(),paid);
+  await transfer(first,id,{action:'return',index:0,revision:sealed.revision+1,operation:uuid()});
+  const {bag,revision}=await one(first,'SELECT bag,revision::int FROM stock_lab.stock WHERE owner=$1',[id]);
+  await transfer(first,id,{action:'equip',index:bag.findIndex(i=>i.id==='trial_elixir_10'),revision,operation:uuid()});
+  const equipped=await readState();
+  assert.equal(equipped.game_state.belt[0].qty,loot.elixirs);
+  assert.deepEqual(equipped.game_state.belt[0].effect,bag.find(i=>i.id==='trial_elixir_10').effect);
+  assert.deepEqual((await open(second)).receipt,loot);
+  assert.deepEqual(await readState(),equipped);
+  assert.equal((await proof()).verdict,'matched');
+}
+
 async function winProof(id,command,round,end,readState,lostReply) {
   const reserve=async(db,op=command.operation,owner=id)=>(await one(db,
     'SELECT attempt_lab.reserve_win($1,$2) AS receipt',[owner,op])).receipt;
@@ -808,6 +872,9 @@ async function winProof(id,command,round,end,readState,lostReply) {
   await assert.rejects(first.query('UPDATE public.players SET game_state=$1 WHERE id=$2',
     [end.game_state,id]),/trial_snapshot_conflict/);
   assert.deepEqual(await readState(),after);
+  await openProof(id,after,readState,lostReply);
+  assert.deepEqual(await reserve(second),a);
+  assert.deepEqual(await counts(),{wins:1,chests:1});
 }
 
 // Fixed rolls and zones make each boundary reproducible. These counts are
@@ -1043,8 +1110,17 @@ async function scenario() {
     BEGIN RAISE EXCEPTION 'test_chest_failure'; END $$;
     CREATE TRIGGER fail_chest BEFORE INSERT ON territory_private.trial_chest_v1 FOR EACH ROW
     WHEN (current_setting('territory.chest_fault',true)='on') EXECUTE FUNCTION attempt_lab.fail_chest()`);
+  const vault=readFileSync('supabase/migrations/20261109224945_trial_chest_vault_v1.sql','utf8');
+  const start=vault.indexOf('CREATE OR REPLACE FUNCTION territory_private.roll_trial_chest_v1');
+  const stop=vault.indexOf('REVOKE ALL ON FUNCTION public.territory_trial_chest_open_v1',start);
+  assert.ok(start>0 && stop>start);
+  await first.query(vault.slice(start,stop));
+  await first.query(fixture('stage8-trial-open.sql'));
+  await first.query(`CREATE TRIGGER fail_open BEFORE UPDATE ON territory_private.trial_chest_v1 FOR EACH ROW
+    WHEN (current_setting('territory.chest_fault',true)='on') EXECUTE FUNCTION attempt_lab.fail_chest()`);
   await waveProof(50,null,true);
   for (const n of [35,48,49,50]) await waveProof(n,n>=49?'won':'out_of_stones');
+  console.log('PASS #466 vault: one opening, two devices, lost response, rollback, late win, receipt tamper, equip');
   console.log('PASS #466 sealed chest: boss proof, last stone, one reservation, two devices, rollback, lost reply');
   console.log('PASS #466 waves: 35 intermediate loss, 48 boss alive, 49 last stone win, 50 spare, two devices');
   console.log('PASS #125/#466 restart: process exit before/after COMMIT, receipt 1 with stock 2, no automatic retry');
@@ -1057,7 +1133,13 @@ async function scenario() {
 }
 try {
   if (process.argv[2]==='--restart-child') await restartChild(process.argv[3],process.argv[4]);
-  else if (process.argv[2]==='--win-child') {
+  else if (process.argv[2]==='--open-child') {
+    const [id,stamp]=JSON.parse(readFileSync(0,'utf8'));
+    await first.query("SET territory.trial_lab='synthetic'");
+    await first.query("SELECT set_config('request.test_uid',$1,false)",[id]);
+    await first.query('SELECT attempt_lab.open_chest(10,$1)',[stamp]);
+    process.exit(0);
+  } else if (process.argv[2]==='--win-child') {
     await first.query("SET territory.trial_lab='synthetic'");
     await first.query('SELECT attempt_lab.reserve_win($1,$2)',JSON.parse(readFileSync(0,'utf8')));
     process.exit(0);

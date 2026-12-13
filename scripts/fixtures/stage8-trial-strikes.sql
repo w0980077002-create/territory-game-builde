@@ -76,6 +76,14 @@ CREATE VIEW attempt_lab.trial_state WITH (security_invoker=true) AS
     AND count(s.operation) FILTER (WHERE f.player=t.player AND f.encounter='trial_'||t.floor_no)=count(s.operation);
 REVOKE ALL ON attempt_lab.trial_state FROM PUBLIC,anon,authenticated,service_role;
 
+-- Exists only during the nested vault call under the player's row lock.
+CREATE TABLE attempt_lab.opening_chest (
+  player uuid PRIMARY KEY, floor_no integer NOT NULL,
+  FOREIGN KEY(player,floor_no) REFERENCES attempt_lab.trial_wins(player,floor_no)
+);
+REVOKE ALL ON attempt_lab.opening_chest FROM PUBLIC,anon,authenticated,service_role;
+ALTER TABLE attempt_lab.opening_chest ENABLE ROW LEVEL SECURITY;
+
 CREATE FUNCTION attempt_lab.guard_trial() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
 BEGIN
   IF EXISTS (SELECT FROM attempt_lab.trial_openings WHERE player=NEW.id)
@@ -83,6 +91,7 @@ BEGIN
       AND NEW.game_state->'battleStones'=to_jsonb(remaining)
       AND NEW.game_state->'trialLevel'=to_jsonb(saved_floor)
       AND (OLD.game_state->'trialLevel' IS DISTINCT FROM NEW.game_state->'trialLevel'
+        OR EXISTS (SELECT FROM attempt_lab.opening_chest o WHERE o.player=NEW.id)
         OR (OLD.game_state->'trialChestClaims' IS NOT DISTINCT FROM NEW.game_state->'trialChestClaims'
         AND OLD.game_state->'trialChestUnopenedFloors' IS NOT DISTINCT FROM NEW.game_state->'trialChestUnopenedFloors'
         AND OLD.game_state->'trialChestOpenedFloors' IS NOT DISTINCT FROM NEW.game_state->'trialChestOpenedFloors')))
@@ -178,7 +187,13 @@ BEGIN
       WHERE id=uid;
     IF NOT FOUND THEN RAISE EXCEPTION 'win_write_failed'; END IF;
   ELSIF t.won_by<>op OR NOT claims @> jsonb_build_array(t.floor_no)
-    OR NOT pending @> jsonb_build_array(t.floor_no)
+    OR NOT EXISTS (
+      SELECT FROM territory_private.trial_chest_v1 v
+      LEFT JOIN stock_lab.chest_awards a ON a.owner=v.player_id AND a.floor_no=v.floor
+      WHERE v.player_id=uid AND v.floor=t.floor_no
+        AND (pending @> jsonb_build_array(t.floor_no))=(v.opened_at IS NULL)
+        AND (coalesce(saved->'trialChestOpenedFloors','[]') @> jsonb_build_array(t.floor_no))=(v.opened_at IS NOT NULL)
+        AND ((v.opened_at IS NULL AND a.owner IS NULL) OR (a.operation=op AND a.loot=v.receipt)))
   THEN RAISE EXCEPTION 'win_history_conflict'; END IF;
   SELECT tier INTO STRICT chest FROM territory_private.trial_chest_v1
     WHERE player_id=uid AND floor=t.floor_no;
