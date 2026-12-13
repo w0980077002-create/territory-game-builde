@@ -1,5 +1,5 @@
 // #466. Trusted PG17 lab coordinator, one dedicated connection per call.
-// Synthetic floor without followers, runes, potions or rewards. The
+// Synthetic floor without followers, runes, potions or chest opening. The
 // client chooses zones only. Never accept a submitted combat state or RNG.
 import { isDeepStrictEqual } from 'node:util';
 import { ZONES } from '../../src/game/arenaApi.ts';
@@ -63,6 +63,10 @@ export async function trialRound(db,owner,command) {
       if (!saved) throw Error('round_write_failed');
       outcome=saved.outcome;
     }
+    // A second connection must never see a paid win that can still be
+    // abandoned. Reuse the winning strike id, including on lost replies.
+    if (outcome.decision==='won')
+      await db.query('SELECT attempt_lab.reserve_win($1,$2)',[owner,operation]);
     await db.query('COMMIT');
     return {receipt,outcome};
   } catch (error) {

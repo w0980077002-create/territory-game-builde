@@ -817,14 +817,9 @@ async function winProof(id,command,round,end,readState,lostReply) {
   const counts=()=>one(first,`SELECT
     (SELECT count(*)::int FROM attempt_lab.trial_wins WHERE player=$1) wins,
     (SELECT count(*)::int FROM territory_private.trial_chest_v1 WHERE player_id=$1) chests`,[id]);
+  const won=round.outcome.decision==='won';
   const none={wins:0,chests:0};
-  assert.deepEqual(await counts(),none);
-  for (const trialLevel of [10,11]) {
-    const forged={...end.game_state,trialLevel,trialChestClaims:[1,10],trialChestUnopenedFloors:[10]};
-    await assert.rejects(first.query('UPDATE public.players SET game_state=$1 WHERE id=$2',[forged,id]),
-      /trial_snapshot_conflict/);
-    assert.deepEqual(await counts(),none);
-  }
+  assert.deepEqual(await counts(),won?{wins:1,chests:1}:none);
   await assert.rejects(reserve(first,uuid()),/win_not_final/);
   await assert.rejects(reserve(first,command.operation,other),/win_unverified/);
   if (round.outcome.decision!=='won') {
@@ -840,37 +835,20 @@ async function winProof(id,command,round,end,readState,lostReply) {
     try { await assert.rejects(reserve(second),/permission denied/); }
     finally { await second.query('RESET ROLE'); }
   }
-  // An already reserved floor must not be adopted as a fresh victory.
-  await first.query('BEGIN');
-  try {
-    await first.query("INSERT INTO territory_private.trial_chest_v1 VALUES($1,10,'guardian')",[id]);
-    await assert.rejects(reserve(first),/win_history_conflict/);
-  } finally { await first.query('ROLLBACK'); }
-  await first.query("SET territory.chest_fault='on'");
-  await assert.rejects(reserve(first),/test_chest_failure/);
-  await first.query("SET territory.chest_fault='off'");
-  assert.deepEqual(await counts(),none);
-  assert.deepEqual(await readState(),end);
-  assert.equal((await attempts(second,id,stock).active()).id,command.fight);
-  if (lostReply) {
-    assert.equal(execFileSync(process.execPath,[process.argv[1],'--win-child'],{
-      input:JSON.stringify([id,command.operation]),encoding:'utf8',timeout:30000
-    }),'');
-    assert.deepEqual(await counts(),{wins:1,chests:1});
-  }
+  await assert.rejects(attempts(second,id,stock).abandon(command.fight),/attempt_already_closed/);
+  assert.deepEqual(await attempts(second,id,stock).finish(command.fight),{id:command.fight,abandoned:false});
   const [a,b]=await Promise.all([reserve(first),reserve(second)]);
   assert.deepEqual(a,b);
   assert.deepEqual(a,{operation:command.operation,fight:command.fight,floor:10,tier:'guardian'});
   assert.deepEqual(await counts(),{wins:1,chests:1});
   const after=await readState();
   assert.deepEqual([after.gold,after.gems,after.remaining],[end.gold,end.gems,end.remaining]);
-  assert.deepEqual(after.game_state,{...end.game_state,trialLevel:11,
-    trialChestClaims:[1,10],trialChestUnopenedFloors:[10]});
+  assert.deepEqual(after,end);
   assert.equal(await attempts(second,id,stock).active(),null);
   assert.deepEqual(await trialRound(second,id,command),round);
   assert.deepEqual(await reserve(first),a);
   await assert.rejects(first.query('UPDATE public.players SET game_state=$1 WHERE id=$2',
-    [end.game_state,id]),/trial_snapshot_conflict/);
+    [{...end.game_state,trialLevel:10},id]),/trial_snapshot_conflict/);
   assert.deepEqual(await readState(),after);
   await openProof(id,after,readState,lostReply);
   assert.deepEqual(await reserve(second),a);
@@ -879,7 +857,7 @@ async function winProof(id,command,round,end,readState,lostReply) {
 
 // Fixed rolls and zones make each boundary reproducible. These counts are
 // test vectors for this synthetic hero, never prices or progression rules.
-async function waveProof(stones,expected,reload=false) {
+async function waveProof(stones,expected,reload=false,conflict=false) {
   const id=uuid();
   const slots=reload?[{...potion,id:'belt_0',qty:3},{...potion,id:'belt_1',qty:3},null,null,null,null,null]:belt;
   await first.query('INSERT INTO public.players(id,level,game_state,arena_wins) VALUES($1,1,$2,100)',
@@ -908,6 +886,39 @@ async function waveProof(stones,expected,reload=false) {
         await first.query("SET territory.round_fault='off'");
         assert.deepEqual(await readState(),checkpoint);
       }
+      if (revision===48) {
+        const checkpoint=await readState();
+        for (const trialLevel of [10,11]) {
+          const forged={...checkpoint.game_state,trialLevel,trialChestClaims:[1,10],trialChestUnopenedFloors:[10]};
+          await assert.rejects(first.query('UPDATE public.players SET game_state=$1 WHERE id=$2',[forged,id]),
+            /trial_snapshot_conflict/);
+        }
+        if (conflict) {
+          // Independent synthetic player with a pre-existing reservation.
+          await first.query("INSERT INTO territory_private.trial_chest_v1 VALUES($1,10,'guardian')",[id]);
+          await assert.rejects(trialRound(second,id,command),/win_history_conflict/);
+          assert.deepEqual(await readState(),checkpoint);
+          return;
+        }
+        await first.query("SET territory.chest_fault='on'");
+        try { await assert.rejects(trialRound(first,id,command),/test_chest_failure/); }
+        finally { await first.query("SET territory.chest_fault='off'"); }
+        assert.deepEqual(await readState(),checkpoint);
+        assert.equal((await attempts(second,id,stock).active()).id,fight);
+        assert.equal((await one(second,`SELECT count(*)::int n FROM territory_private.trial_chest_v1
+          WHERE player_id=$1`,[id])).n,0);
+        if (stones===50) {
+          assert.equal(execFileSync(process.execPath,[process.argv[1],'--round-child'],{
+            input:JSON.stringify({id,last:command}),encoding:'utf8',timeout:30000
+          }),'');
+          // No local operation id or replay is needed to protect the award.
+          assert.equal((await readState()).game_state.trialLevel,11);
+          await assert.rejects(attempts(second,id,stock).abandon(fight),/attempt_already_closed/);
+          assert.equal((await one(second,`SELECT count(*)::int n FROM territory_private.trial_chest_v1
+            WHERE player_id=$1 AND floor=10 AND opened_at IS NULL`,[id])).n,1);
+          Math.random=()=>{throw Error('winning retry rolled again');};
+        }
+      }
       const [a,b]=await Promise.all([trialRound(first,id,command),trialRound(second,id,command)]);
       assert.deepEqual(a,b);
       const {receipt,outcome}=a;
@@ -934,10 +945,13 @@ async function waveProof(stones,expected,reload=false) {
     const end=await readState();
     assert.equal(end.revision,Math.min(stones,49));
     assert.equal(end.remaining,stones-end.revision);
-    assert.deepEqual(end.game_state,{...before.game_state,battleStones:end.remaining});
+    const won=expected==='won';
+    const progress=won?{trialLevel:11,trialChestClaims:[1,10],trialChestUnopenedFloors:[10]}:{};
+    assert.deepEqual(end.game_state,{...before.game_state,battleStones:end.remaining,...progress});
+    assert.deepEqual([end.gold,end.gems],[before.gold,before.gems]);
     await assert.rejects(trialRound(first,id,{fight,operation:uuid(),revision:end.revision,
-      attack:'belly',blocks:['belly','legs']}),end.remaining===0?/trial_empty/:/round_terminal/);
-    await assert.rejects(attempts(first,id,stock).restartTrial(fight,end.revision,0),/restart_terminal/);
+      attack:'belly',blocks:['belly','legs']}),won?/trial_inactive/:/trial_empty/);
+    await assert.rejects(attempts(first,id,stock).restartTrial(fight,end.revision,0),won?/restart_closed/:/restart_terminal/);
     assert.deepEqual(await readState(),end);
     await winProof(id,finalCommand,finalRound,end,readState,stones===50);
   } finally { Math.random=random; }
@@ -1119,7 +1133,9 @@ async function scenario() {
   await first.query(`CREATE TRIGGER fail_open BEFORE UPDATE ON territory_private.trial_chest_v1 FOR EACH ROW
     WHEN (current_setting('territory.chest_fault',true)='on') EXECUTE FUNCTION attempt_lab.fail_chest()`);
   await waveProof(50,null,true);
+  await waveProof(49,'won',false,true);
   for (const n of [35,48,49,50]) await waveProof(n,n>=49?'won':'out_of_stones');
+  console.log('PASS #466 atomic win: final debit, reservation rollback, lost process, abandon and finish');
   console.log('PASS #466 vault: one opening, two devices, lost response, rollback, late win, receipt tamper, equip');
   console.log('PASS #466 sealed chest: boss proof, last stone, one reservation, two devices, rollback, lost reply');
   console.log('PASS #466 waves: 35 intermediate loss, 48 boss alive, 49 last stone win, 50 spare, two devices');
@@ -1138,10 +1154,6 @@ try {
     await first.query("SET territory.trial_lab='synthetic'");
     await first.query("SELECT set_config('request.test_uid',$1,false)",[id]);
     await first.query('SELECT attempt_lab.open_chest(10,$1)',[stamp]);
-    process.exit(0);
-  } else if (process.argv[2]==='--win-child') {
-    await first.query("SET territory.trial_lab='synthetic'");
-    await first.query('SELECT attempt_lab.reserve_win($1,$2)',JSON.parse(readFileSync(0,'utf8')));
     process.exit(0);
   } else if (process.argv[2]==='--reload-child') {
     await first.query("SET territory.trial_lab='synthetic'");
