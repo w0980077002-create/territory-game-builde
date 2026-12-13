@@ -18,12 +18,13 @@ DECLARE
   rev bigint;
   pending jsonb;
 BEGIN
-  -- Only the private vault call can have an opening in this transaction.
-  -- Ordinary saves still pass through the independent trial and stock guards.
-  IF NOT pg_catalog.has_schema_privilege(current_user,'attempt_lab','USAGE') THEN RETURN NEW; END IF;
+  -- The local setting only routes this trigger. A caller can set a custom
+  -- GUC, so the private opening and winning operation remain authoritative.
+  IF nullif(current_setting('territory.vault_call',true),'') IS NULL THEN RETURN NEW; END IF;
   SELECT o.floor_no,w.operation INTO n,op FROM attempt_lab.opening_chest o
     JOIN attempt_lab.trial_wins w USING(player,floor_no) WHERE o.player=NEW.id;
-  IF NOT FOUND THEN RETURN NEW; END IF;
+  IF NOT FOUND OR current_setting('territory.vault_call',true) IS DISTINCT FROM op::text
+    THEN RAISE EXCEPTION 'chest_context_mismatch'; END IF;
   SELECT coalesce(jsonb_agg(value ORDER BY ordinality),'[]') INTO pending
     FROM jsonb_array_elements(OLD.game_state->'trialChestUnopenedFloors') WITH ORDINALITY
     WHERE value<>to_jsonb(n);
@@ -52,7 +53,8 @@ CREATE TRIGGER capture_chest AFTER UPDATE OF game_state ON public.players
   FOR EACH ROW EXECUTE FUNCTION attempt_lab.capture_chest();
 
 CREATE FUNCTION attempt_lab.open_chest(n integer, expected timestamptz) RETURNS jsonb
-LANGUAGE plpgsql SET search_path='' AS $$
+-- SET scopes the local marker to this function, including nested calls.
+LANGUAGE plpgsql SET search_path='' SET territory.vault_call='' AS $$
 DECLARE
   uid uuid:=auth.uid();
   op uuid;
@@ -68,6 +70,7 @@ BEGIN
   -- and stock both before and after the existing idempotent RPC.
   PERFORM attempt_lab.reserve_win(uid,op);
   INSERT INTO attempt_lab.opening_chest VALUES(uid,n);
+  PERFORM set_config('territory.vault_call',op::text,true);
   result:=public.territory_trial_chest_open_v1(n,expected);
   DELETE FROM attempt_lab.opening_chest WHERE player=uid;
   PERFORM attempt_lab.reserve_win(uid,op);

@@ -604,6 +604,22 @@ async function ownerSaveProof(id) {
     const {game_state}=await one(db,'SELECT game_state FROM public.players WHERE id=$1',[id]);
     assert.equal(game_state.battleStones,0);
     assert.ok(!game_state.trialChestOpenedFloors?.includes(10));
+    // Schema visibility alone does not make this caller a vault writer.
+    // Keep the synthetic privilege change inside a rolled-back transaction.
+    await db.query('RESET ROLE');
+    await db.query('BEGIN');
+    try {
+      await db.query('GRANT USAGE ON SCHEMA attempt_lab TO authenticated');
+      await db.query('SET LOCAL ROLE authenticated');
+      assert.equal((await save({})).rowCount,1);
+      await db.query('SAVEPOINT denied');
+      await assert.rejects(db.query('SELECT * FROM attempt_lab.opening_chest'),/permission denied/);
+      await db.query('ROLLBACK TO denied');
+      await assert.rejects(save({trialChestOpenedFloors:[10]}),/trial_snapshot_conflict/);
+      await db.query('ROLLBACK TO denied');
+      await db.query("SELECT set_config('territory.vault_call',$1,true)",[uuid()]);
+      await assert.rejects(save({}),/permission denied/);
+    } finally { await db.query('ROLLBACK'); }
     console.log('PASS #125/#466 authenticated save: no private access, stale stones and false chest rejected');
   } finally { await db.end(); }
 }
@@ -816,6 +832,20 @@ async function openProof(id,after,readState,lostReply) {
     finally { await second.query('RESET ROLE'); }
   }
   const sealed=await proof();
+  // Even on the trusted connection, a marker cannot replace a private
+  // opening or be reused with another operation. No player write survives.
+  await first.query('BEGIN');
+  try {
+    const fake=uuid();
+    await first.query("SELECT set_config('territory.vault_call',$1,true)",[fake]);
+    const write=()=>first.query('UPDATE public.players SET game_state=game_state WHERE id=$1',[id]);
+    await first.query('SAVEPOINT no_opening');
+    await assert.rejects(write(),/chest_context_mismatch/);
+    await first.query('ROLLBACK TO no_opening');
+    await first.query('INSERT INTO attempt_lab.opening_chest VALUES($1,10)',[id]);
+    await assert.rejects(write(),/chest_context_mismatch/);
+  } finally { await first.query('ROLLBACK'); }
+  assert.deepEqual(await proof(),sealed);
   await assert.rejects(open(first,'2000-01-01'),/trial_chest_reload_required/);
   await assert.rejects(first.query('SELECT public.territory_trial_chest_open_v1(10,$1)',[after.updated_at]),
     /stock_conflict/);
@@ -847,8 +877,16 @@ async function openProof(id,after,readState,lostReply) {
     await first.query("UPDATE territory_private.trial_chest_v1 SET receipt='{}' WHERE player_id=$1",[id]);
     await assert.rejects(open(first),/win_unverified/);
   } finally { await first.query('ROLLBACK'); }
-  assert.deepEqual((await open(second)).receipt,loot);
+  // A completed call must restore the caller's context before COMMIT.
+  await second.query('BEGIN');
+  try {
+    const prior=uuid();
+    await second.query("SELECT set_config('territory.vault_call',$1,true)",[prior]);
+    assert.deepEqual((await open(second)).receipt,loot);
+    assert.equal((await one(second,"SELECT current_setting('territory.vault_call') marker")).marker,prior);
+  } finally { await second.query('ROLLBACK'); }
   assert.deepEqual(await readState(),paid);
+  console.log('PASS #466 vault context: forged and mismatched markers rejected, caller context restored');
   await transfer(first,id,{action:'return',index:0,revision:sealed.revision+1,operation:uuid()});
   const {bag,revision}=await one(first,'SELECT bag,revision::int FROM stock_lab.stock WHERE owner=$1',[id]);
   await transfer(first,id,{action:'equip',index:bag.findIndex(i=>i.id==='trial_elixir_10'),revision,operation:uuid()});
