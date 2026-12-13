@@ -18,6 +18,9 @@ DECLARE
   rev bigint;
   pending jsonb;
 BEGIN
+  -- Only the private vault call can have an opening in this transaction.
+  -- Ordinary saves still pass through the independent trial and stock guards.
+  IF NOT pg_catalog.has_schema_privilege(current_user,'attempt_lab','USAGE') THEN RETURN NEW; END IF;
   SELECT o.floor_no,w.operation INTO n,op FROM attempt_lab.opening_chest o
     JOIN attempt_lab.trial_wins w USING(player,floor_no) WHERE o.player=NEW.id;
   IF NOT FOUND THEN RETURN NEW; END IF;

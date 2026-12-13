@@ -102,7 +102,9 @@ CREATE TABLE attempt_lab.opening_chest (
 REVOKE ALL ON attempt_lab.opening_chest FROM PUBLIC,anon,authenticated,service_role;
 ALTER TABLE attempt_lab.opening_chest ENABLE ROW LEVEL SECURITY;
 
-CREATE FUNCTION attempt_lab.guard_trial() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
+-- Like stock_lab.guard, this read-only check must see the private ledger
+-- even for an authenticated save. Its caller receives no table privileges.
+CREATE FUNCTION attempt_lab.guard_trial() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 BEGIN
   IF EXISTS (SELECT FROM attempt_lab.trial_openings WHERE player=NEW.id)
     AND NOT EXISTS (SELECT FROM attempt_lab.trial_state WHERE player=NEW.id
