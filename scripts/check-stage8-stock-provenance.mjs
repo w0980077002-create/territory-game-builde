@@ -17,7 +17,7 @@ const bundle=await build({stdin:{contents:`
   export { generateTrial,PVE_STONE_COST } from '../../src/game/engine.ts';
   export { buildTrialGauntlet } from '../../src/game/trialGauntlet.ts';
   export { recoverDaily, dailyView, stockView } from './stage8-daily-recovery.mjs';
-  export { transferOrRefresh, recoverTransfer } from './stage8-transfer-refresh.mjs';
+  export { transferOrRefresh, recoverTransfer, transferReader } from './stage8-transfer-refresh.mjs';
   export { transfer } from './belt-transfer.mjs';
   export { refill } from './vip-refill.mjs';
   export { attempts } from './belt-attempt.mjs';
@@ -27,7 +27,7 @@ const bundle=await build({stdin:{contents:`
     b.onResolve({filter:/^\.\/supabase$/},()=>({path:'offline',namespace:'offline'}));
     b.onLoad({filter:/.*/,namespace:'offline'},()=>({contents:'export const supabase=null'}));
   }}]});
-const {trialReader,trialRound,generateTrial,PVE_STONE_COST,buildTrialGauntlet,attempts,transfer,transferOrRefresh,recoverTransfer,refill,recoverDaily,dailyView,stockView}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const {trialReader,trialRound,generateTrial,PVE_STONE_COST,buildTrialGauntlet,attempts,transfer,transferOrRefresh,recoverTransfer,transferReader,refill,recoverDaily,dailyView,stockView}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const connect=async()=>{
   const db=new Client({connectionString:url.href});
   await db.connect();
@@ -424,6 +424,22 @@ async function restartChild(mode,id) {
   assert.fail('writer unexpectedly returned');
 }
 
+// Delay delivery after PostgreSQL has produced its snapshot. The second
+// device is free to commit while the first device still has no response.
+async function holdTransfer(read,db) {
+  let release,ready;
+  const gate=new Promise(resolve=>{release=resolve;});
+  const captured=new Promise(resolve=>{ready=resolve;});
+  const reply=read({query:async(...args)=>{
+    const result=await db.query(...args);
+    ready();
+    await gate;
+    return result;
+  }});
+  await Promise.race([captured,reply.then(()=>assert.fail('expected a recovery query'))]);
+  return {reply,release};
+}
+
 async function restartProof(mode) {
   const id=uuid();
   await first.query('INSERT INTO public.players(id,level,game_state) VALUES($1,1,$2)',[id,state]);
@@ -444,6 +460,19 @@ async function restartProof(mode) {
     assert.equal(initial.stock.revision,'1');
   } else assert.deepEqual(initial,{status:'pending'});
 
+  const login=()=>({owner:id,session:{},revision:'0',pending:JSON.parse(intent)});
+  let screen=login();
+  const read=transferReader(()=>screen);
+  assert.deepEqual(await read(first),initial);
+  // The initial read can still be pending if the process exited before COMMIT.
+  // Neither that status nor an older receipt may overwrite a newer stock view.
+  const oldRevision=await holdTransfer(read,first);
+  screen.revision='2';
+  oldRevision.release();
+  assert.equal(await oldRevision.reply,null);
+  screen=login();
+  const delayed=await holdTransfer(read,first);
+
   // The other device changes a different slot before the next restart.
   const next=await transferOrRefresh(second,id,{action:'return',index:1,
     revision:committed?1:0,operation:uuid()});
@@ -453,6 +482,40 @@ async function restartProof(mode) {
     FROM stock_lab.stock s JOIN public.players p ON p.id=s.owner WHERE s.owner=$1`,[id]);
   const before=await snapshot();
   const result=JSON.parse(launch('read'));
+  screen={owner:other,session:{},revision:'0',pending:JSON.parse(intent)};
+  screen=login();
+  delayed.release();
+  assert.equal(await delayed.reply,null,'a previous login cannot restore a stale belt or pending status');
+  assert.deepEqual(await read(first),result);
+  const switched=await holdTransfer(read,first);
+  screen.owner=other;
+  switched.release();
+  assert.equal(await switched.reply,null);
+  assert.equal(await read({query:()=>assert.fail('wrong account queried')}),null);
+  screen=login();
+  const earlier=await holdTransfer(read,first);
+  assert.deepEqual(await read(second),result);
+  earlier.release();
+  assert.equal(await earlier.reply,null);
+  const changed=await holdTransfer(read,first);
+  screen.pending.command.operation=uuid();
+  changed.release();
+  assert.equal(await changed.reply,null);
+  screen=login();
+  screen.revision=String(before.n+1);
+  const stale=await holdTransfer(read,first);
+  screen.revision='0';
+  stale.release();
+  assert.equal(await stale.reply,null);
+  screen=login();
+  const failure={query:async()=>{throw Error('response_lost');}};
+  const oldError=read(failure);
+  screen=null;
+  assert.equal(await oldError,null);
+  screen=login();
+  await assert.rejects(read(failure),/response_lost/);
+  assert.deepEqual(await read(second),result);
+  console.log('PASS #466 transfer session: account switch, relogin, reordered receipts, stale error',mode);
   assert.equal(result.status,committed?'confirmed':'reselect');
   assert.equal(before.n,committed?2:1);
   assert.equal(result.stock.revision,String(before.n));
