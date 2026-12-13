@@ -48,12 +48,12 @@ assert.match(fight, /if \(!paidStrike\) \{\s*finish\(false, 'out_of_stones'\)/,
   'Fail instead of granting an unpaid strike');
 assert.match(fight, /const stonesExhausted = kind === 'trial' && useGame\.get\(\)\.battleStones < PVE_STONE_COST/,
   'End a live Trial when its last stone has been spent');
-assert.match(fight, /if \(res\.enemy\.hp <= 0\) \{[\s\S]*?waveIndex \+ 1 < trialWaves\.length\)[\s\S]*?if \(stonesExhausted\) \{\s*finish\(false, 'out_of_stones'\)/,
-  'Defeating a normal opponent on the last stone still loses before the boss');
-assert.match(fight, /\} else finish\(true\);/,
-  'Defeating the final boss on the last paid strike still wins');
-assert.match(fight, /else if \(stonesExhausted\) finish\(false, 'out_of_stones'\)/,
-  'Unfinished boss battle loses immediately on zero stones');
+assert.match(fight, /resolveWaveEnd\(res, kind === 'trial' && waveIndex \+ 1 < trialWaves\.length, stonesExhausted\)/,
+  'Use the tested wave rule with the post-strike balance and actual wave count');
+assert.match(fight, /decision === 'advance'[\s\S]*?setWaveIndex\(waveIndex \+ 1\)/);
+assert.match(fight, /decision === 'won'\) finish\(true\);/);
+assert.match(fight, /decision === 'defeated'\) finish\(false\);/);
+assert.match(fight, /decision === 'out_of_stones'\) finish\(false, 'out_of_stones'\)/);
 assert.match(fight, /kind !== 'trial' && !auto && \(guardedZone \|\| showThreatTell\)/,
   'Never reveal exact enemy attack/guard in the Trial arena');
 assert.match(fight, /kind !== 'trial' && !auto && !busy && tacticalReport/,

@@ -4,7 +4,7 @@ import { transform } from 'esbuild';
 
 const source = readFileSync('src/game/trialGauntlet.ts', 'utf8');
 const js = await transform(source, { loader: 'ts', format: 'esm' });
-const { buildTrialGauntlet, TRIAL_REGULAR_ENEMIES, TRIAL_ENCOUNTERS_PER_FLOOR } =
+const { resolveWaveEnd, buildTrialGauntlet, TRIAL_REGULAR_ENEMIES, TRIAL_ENCOUNTERS_PER_FLOOR } =
   await import('data:text/javascript;base64,' + Buffer.from(js.code).toString('base64'));
 
 assert.equal(TRIAL_REGULAR_ENEMIES, 5);
@@ -33,10 +33,21 @@ for (const floor of [1, 2, 9, 10, 11, 100, 649, 3000]) {
     `floor ${floor}: no extra per-enemy rewards`);
   assert.ok(waves.every(w => w.id.startsWith(`trial_${floor}_wave_`)));
 }
+// Cover all combinations, including single-stage fights and simultaneous KOs.
+for (const [hero,enemy,expected] of [
+  [1,1,['continue','out_of_stones','continue','out_of_stones']],
+  [0,1,['defeated','defeated','defeated','defeated']],
+  [1,0,['won','won','advance','out_of_stones']],
+  [0,0,['won','won','advance','out_of_stones']],
+]) {
+  const result={hero:{hp:hero},enemy:{hp:enemy}};
+  assert.deepEqual([false,true].flatMap(next=>[false,true].map(empty=>
+    resolveWaveEnd(result,next,empty))),expected);
+}
 const code = readFileSync('src/components/pve/PveFight.tsx', 'utf8');
 assert.match(code, /kind === 'trial' && waveIndex \+ 1 < trialWaves\.length/,
   'Normal enemies must advance within one fight, not advance the floor');
-assert.match(code, /else finish\(true\);/,
+assert.match(code, /decision === 'won'\) finish\(true\);/,
   'Only final wave can award floor victory');
 assert.match(code, /kind === 'trial' \? 1 : useGame\.get\(\)\.settings\.speed/,
   'Trials runs normal speed without changing shared settings');
