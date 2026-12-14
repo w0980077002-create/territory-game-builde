@@ -285,19 +285,20 @@ export function saveCloudSave(userId: string, state: GameState): Promise<boolean
       }
       return writeNow(columns, generation);
     });
-    const writeNow = async (columns: PendingSave['columns'], generation: number): Promise<boolean> => {
+    const writeNow = async (request: PendingSave['columns'], generation: number): Promise<boolean> => {
       const expected = saveTokens.get(userId);
       const wallet = walletVersions.get(userId);
       if (!validSaveToken(expected) || !wallet) return false;
       const token = nextSaveTimestamp(expected);
       const writeId = newSaveWriteId();
+      const columns = { ...request, game_state: { ...request.game_state, saveWriteId: writeId } };
       // Guard server-side currency changes that may not bump updated_at.
       // Example: profession RPC spends gems independently of this browser.
       let data: { updated_at?: unknown; gold?: unknown; gems?: unknown } | null = null;
       let error: { message: string } | null = null;
       try {
         ({ data, error } = await supabase.from('players')
-          .update({ ...columns, game_state: { ...columns.game_state, saveWriteId: writeId }, updated_at: token })
+          .update({ ...columns, updated_at: token })
           .eq('id', userId)
           .eq('updated_at', expected)
           .eq('gold', wallet.gold)
