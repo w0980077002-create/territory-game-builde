@@ -32,3 +32,45 @@ export function stockView({owner,revision}, reply) {
       BigInt(reply.revision)<BigInt(revision)) return null;
   return {owner,revision:reply.revision,bag:reply.bag,belt:reply.belt};
 }
+
+// One reader per screen. Each login must supply a fresh session object,
+// even when returning to the same owner. A null result authorizes no write.
+export function stockReader(current,prepare) {
+  let latest;
+  return async function read(db) {
+    const request={};
+    latest=request;
+    const context=current();
+    const {session,owner,revision}=context ?? {};
+    if (!session || typeof session!=='object' || !owner || !validStockRevision(revision)) return null;
+    const plan=prepare(context);
+    if (!plan) return null;
+    function active() {
+      const now=current();
+      if (latest!==request || now?.session!==session || now.owner!==owner ||
+          !validStockRevision(now.revision) || !plan.matches(now)) return null;
+      return now;
+    }
+    let reply;
+    try { reply=await plan.read(db); }
+    catch (error) {
+      if (!active()) return null;
+      throw error;
+    }
+    const now=active();
+    if (!now) return null;
+    const floor=BigInt(revision)>BigInt(now.revision) ? revision : now.revision;
+    return plan.view(reply,floor);
+  };
+}
+
+export function dailyReader(current) {
+  return stockReader(current,({owner,day})=>{
+    if (typeof day!=='string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+    return {
+      matches:now=>now.day===day,
+      read:db=>recoverDaily(db,owner,day),
+      view:(reply,revision)=>dailyView({owner,day,revision},reply),
+    };
+  });
+}

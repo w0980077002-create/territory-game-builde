@@ -2,7 +2,7 @@
 // Only a confirmed revision conflict invalidates the selection here. Unknown
 // outcomes must keep the original operation for receipt lookup.
 import { transfer, validateTransfer } from './belt-transfer.mjs';
-import { stockView, validStockRevision } from './stage8-daily-recovery.mjs';
+import { stockView, stockReader } from './stage8-daily-recovery.mjs';
 
 export async function transferOrRefresh(db, owner, command) {
   const submitted={...command};
@@ -50,34 +50,19 @@ export async function recoverTransfer(db,owner,pending) {
 // revision and the pending intent. Never persist the session with the intent.
 // A discarded response must not clear the intent or trigger another debit.
 export function transferReader(current) {
-  let latest;
-  return async function read(db) {
-    const request={};
-    latest=request;
-    const {session,owner,revision,pending}=current() ?? {};
-    if (!session || typeof session!=='object' || !owner ||
-        pending?.owner!==owner || !validStockRevision(revision)) return null;
+  return stockReader(current,({owner,pending})=>{
+    if (pending?.owner!==owner) return null;
     validateTransfer(pending.command);
     const command={...pending.command};
-    function active() {
-      const now=current();
-      const intent=now?.pending;
-      if (latest!==request || now?.session!==session || now.owner!==owner ||
-          intent?.owner!==owner || !validStockRevision(now.revision) ||
-          !Object.keys(command).every(key=>intent.command?.[key]===command[key])) return null;
-      return now;
-    }
-    let reply;
-    try { reply=await recoverTransfer(db,owner,{owner,command}); }
-    catch (error) {
-      if (!active()) return null;
-      throw error;
-    }
-    const now=active();
-    if (!now) return null;
-    // Even a delayed "pending" cannot displace a newer confirmation.
-    const floor=BigInt(revision)>BigInt(now.revision) ? revision : now.revision;
-    if (reply.status==='pending') return BigInt(floor)<=BigInt(command.revision) ? reply : null;
-    return stockView({owner,revision:floor},reply.stock) ? reply : null;
-  };
+    return {
+      matches:now=>now.pending?.owner===owner &&
+        Object.keys(command).every(key=>now.pending.command?.[key]===command[key]),
+      read:db=>recoverTransfer(db,owner,{owner,command}),
+      view(reply,revision) {
+        // Even a delayed "pending" cannot displace a newer confirmation.
+        if (reply.status==='pending') return BigInt(revision)<=BigInt(command.revision) ? reply : null;
+        return stockView({owner,revision},reply.stock) ? reply : null;
+      },
+    };
+  });
 }
