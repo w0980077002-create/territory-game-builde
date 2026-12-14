@@ -9,7 +9,9 @@ const bundle = await build({
     contents: `
       export * from './src/game/cloud';
       export * from './src/game/pveVictoryRecovery';
-      export {createInitialGame} from './src/game/engine';
+      export {createInitialGame, generateChapter, PVE_STONE_COST} from './src/game/engine';
+      export {spendStones, blessedGold, consumeBlessing} from './src/game/progression';
+      export {recordBattleResult} from './src/game/actions';
     `,
     resolveDir: process.cwd(),
   },
@@ -22,7 +24,7 @@ const bundle = await build({
     }));
   }}],
 });
-const instantiate = new Function('module','localStorage','transport',bundle.outputFiles[0].text);
+const instantiate = new Function('module','localStorage','transport','Math',bundle.outputFiles[0].text);
 const storage = () => {
   const values = new Map();
   return {
@@ -31,13 +33,48 @@ const storage = () => {
     removeItem: key => values.delete(key),
   };
 };
-function boot(disk, transport) {
+function boot(disk, transport, math = Math) {
   const module = {exports:{}};
-  instantiate(module,disk,transport);
+  instantiate(module,disk,transport,math);
   return module.exports;
 }
 
-for (const change of ['revision','gold','gems','lostAck','legacy','legacyAck','unchanged','inflight','reload','inflightPurchase','inflightMismatch','inflightExternal','inflightRefresh']) {
+// Start from the standard new hero. Only the fight outcome and the material
+// roll are fixed. Keep the real campaign reward, save, journal and load paths.
+const campaignCases = ['confirmed', 'beforeWrite', 'replyLost', 'xpConflict'].flatMap(point =>
+  [false, true].map(material => ({change: point, material})));
+
+function campaignWin(game, state, material) {
+  const initial = structuredClone(state);
+  const chapter = game.generateChapter(state.currentChapter);
+  const enemy = chapter.enemies[state.chapterWins];
+  const paid = game.spendStones(state, game.PVE_STONE_COST);
+  assert.ok(paid);
+  const gold = game.blessedGold(paid, enemy.rewardGold);
+  const victory = game.recordBattleResult(game.consumeBlessing(paid), enemy, {gold, xp: enemy.rewardXp});
+  const check = saved => {
+    assert.equal(saved.battleStones, initial.battleStones - game.PVE_STONE_COST);
+    assert.equal(saved.player.gold, initial.player.gold + enemy.rewardGold);
+    assert.equal(saved.player.xp, initial.player.xp + enemy.rewardXp);
+    assert.equal(saved.player.gems, initial.player.gems);
+    assert.equal(saved.forgeMaterials, initial.forgeMaterials + Number(material));
+    assert.equal(saved.totalBattlesWon, 1);
+    assert.equal(saved.chapterWins, 1);
+    assert.equal(saved.quests.find(q => q.id === 'q_daily_1').current, 1);
+    assert.equal(game.generateChapter(saved.currentChapter).enemies[saved.chapterWins].id, chapter.enemies[1].id);
+    assert.deepEqual(saved.inventory, initial.inventory);
+  };
+  check(victory);
+  assert.ok(game.stagePveVictoryJournal(playerId, victory, paid.player));
+  return {victory, check};
+}
+
+const conflictCases = [
+  'revision', 'gold', 'gems', 'lostAck', 'legacy', 'legacyAck', 'unchanged',
+  'inflight', 'reload', 'inflightPurchase', 'inflightMismatch', 'inflightExternal', 'inflightRefresh',
+].map(change => ({change}));
+
+for (const {change, material} of [...conflictCases, ...campaignCases]) {
   const disk = storage();
   let attempts = 0;
   let release;
@@ -61,7 +98,7 @@ for (const change of ['revision','gold','gems','lostAck','legacy','legacyAck','u
             assert.deepEqual(Object.keys(filters).sort(),['gems','gold','id','updated_at']);
             if (Object.entries(filters).some(([key,value])=>row[key]!==value)) return {data:null};
             Object.assign(row,columns);
-            if (change==='lostAck' || change==='legacyAck') return {error:{message:'simulated reply loss'}};
+            if (['replyLost', 'xpConflict', 'lostAck', 'legacyAck'].includes(change)) return {error:{message:'simulated reply loss'}};
           }
           return {data:structuredClone(row)};
         },
@@ -69,12 +106,63 @@ for (const change of ['revision','gold','gems','lostAck','legacy','legacyAck','u
     },
   };
   const first = boot(storage(),transport);
-  const second = boot(disk,transport);
+  const math = Object.create(Math);
+  const second = boot(disk,transport,math);
   const initial = first.createInitialGame();
   const row = {id:playerId, game_state:initial, updated_at:'2026-11-01T00:00:00.000Z',
     gold:initial.player.gold, gems:initial.player.gems};
   const load = client => client.loadCloudSave(playerId,'Fixture');
   const [a,b] = await Promise.all([load(first),load(second)]);
+  const key = 'territory:pve-victory-wal:v1:'+playerId;
+  if (material !== undefined) {
+    // Only this device's module uses deterministic randomness.
+    math.random = () => material ? 0.1 : 0.9;
+    const {victory, check} = campaignWin(second, b.state, material);
+    if (change !== 'beforeWrite') {
+      assert.equal(await second.persistPveVictoryJournal(playerId, victory), change === 'confirmed');
+    }
+    assert.equal(attempts, change === 'beforeWrite' ? 0 : 1);
+    assert.equal(second.pendingPveVictoryJournal(playerId), change !== 'confirmed');
+
+    if (change === 'xpConflict') {
+      // Same wallet and reward counters, but a different persisted XP total.
+      // A lost reply cannot justify clearing the journal or overwriting that row.
+      row.game_state.player.xp++;
+      row.xp++;
+      const saved = structuredClone(row);
+      const journal = disk.getItem(key);
+      assert.ok(journal);
+      const fresh = boot(disk, transport);
+      assert.equal(await fresh.recoverPveVictoryOnBoot(playerId, await load(fresh)), null);
+      assert.equal(await fresh.retryPveVictoryJournal(playerId), false);
+      assert.equal(attempts, 1);
+      assert.deepEqual(row, saved);
+      assert.equal(disk.getItem(key), journal);
+      console.log('PASS #136 preserved conflicting XP and campaign journal', {material});
+      continue;
+    }
+
+    // Discard all in-memory state twice. The second restart must be a plain load.
+    for (const pass of [1, 2]) {
+      const fresh = boot(disk, transport);
+      const result = await fresh.recoverPveVictoryOnBoot(playerId, await load(fresh));
+      assert.equal(result?.recovered, pass === 1 && change !== 'confirmed');
+      assert.equal(fresh.pendingPveVictoryJournal(playerId), false);
+      check(result.state);
+      check(row.game_state);
+      assert.equal(row.gold, victory.player.gold);
+      assert.equal(row.gems, victory.player.gems);
+      assert.equal(row.xp, victory.player.xp);
+      assert.equal(row.forge_materials, victory.forgeMaterials);
+      assert.equal(row.chapter_wins, 1);
+      assert.equal(row.total_battles_won, 1);
+      assert.equal(attempts, 1);
+    }
+    check((await load(first)).state);
+    assert.equal(attempts, 1);
+    console.log('PASS #136 campaign restart', change, {material});
+    continue;
+  }
   let sending;
   if (change.startsWith('inflight')) {
     pending=new Promise(resolve=>{release=resolve;});
@@ -93,7 +181,6 @@ for (const change of ['revision','gold','gems','lostAck','legacy','legacyAck','u
   victory.inventory.push({id:'earned-on-second',type:'material',qty:1});
   victory.totalBattlesWon++;
   assert(second.stagePveVictoryJournal(playerId,victory,before));
-  const key = 'territory:pve-victory-wal:v1:'+playerId;
   if (change.startsWith('inflight')) {
     release();
     assert.equal(await sending,true);
