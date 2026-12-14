@@ -26,16 +26,16 @@ assert.equal(getHeroPathDestination(getNextStarterMilestone(steps), 0), 'shop', 
 
 state.inventory = [{ type: 'equipment' }];
 assert.equal(getStarterMilestones(state)[2].destination, 'shop', 'A malformed item must not send a player to an empty equipment tab');
-state.inventory = [{ type: 'equipment', qty: 0, equipment: { slot: 'weapon' } }];
+state.inventory = [{ id: 'bag-row', type: 'equipment', qty: 0, equipment: { id: 'sword', slot: 'weapon' } }];
 assert.equal(getStarterMilestones(state)[2].destination, 'shop', 'Zero-count legacy stacks must not advertise equippable loot');
-state.inventory = [{ type: 'equipment', qty: -2, equipment: { slot: 'weapon' } }];
+state.inventory = [{ id: 'bag-row', type: 'equipment', qty: -2, equipment: { id: 'sword', slot: 'weapon' } }];
 assert.equal(getStarterMilestones(state)[2].destination, 'shop', 'Negative-count inventory entries cannot unlock equipment guidance');
-state.inventory = [{ type: 'equipment', qty: Number.NaN, equipment: { slot: 'weapon' } }];
+state.inventory = [{ id: 'bag-row', type: 'equipment', qty: Number.NaN, equipment: { id: 'sword', slot: 'weapon' } }];
 assert.equal(getStarterMilestones(state)[2].destination, 'shop', 'Invalid quantities cannot unlock equipment guidance');
-state.inventory = [{ type: 'equipment', qty: 1, equipment: { slot: 'unknown' } }];
+state.inventory = [{ id: 'bag-row', type: 'equipment', qty: 1, equipment: { id: 'sword', slot: 'unknown' } }];
 assert.equal(getStarterMilestones(state)[2].destination, 'shop', 'Unknown legacy slots cannot unlock equipment guidance');
-state.inventory = [{ type: 'equipment', qty: 1, equipment: { slot: 'weapon' } }];
-assert.equal(getStarterMilestones(state)[2].destination, 'inventory', 'Players with real positive-count gear in the bag should be sent to Inventory');
+state.inventory = [{ id: 'bag-row', type: 'equipment', qty: 1, equipment: { id: 'sword', slot: 'weapon' } }];
+assert.equal(getStarterMilestones(state)[2].destination, 'inventory', 'Players with a single owned item in the bag should be sent to Inventory');
 state.totalBattlesWon = 1;
 assert.equal(getNextStarterMilestone(getStarterMilestones(state))?.id, 'first-equipment', 'Owned loot after first victory takes priority over two repetitive fights');
 assert.equal(getHeroPathDestination(getNextStarterMilestone(getStarterMilestones(state)), 0), 'inventory', 'Owned gear opens equipment from City');
@@ -44,7 +44,7 @@ state.inventory = [{ id: 'choice', type: 'equipment', qty: 1, equipment: { id: '
 assert.equal(getNextStarterMilestone(getStarterMilestones(state))?.id, 'three-fights',
   'already equipped heroes continue their next fight rather than repeating the first-equipment milestone');
 state.player.equipped = {};
-state.inventory = [{ type: 'equipment', qty: 1, equipment: { slot: 'weapon' } }];
+state.inventory = [{ id: 'bag-row', type: 'equipment', qty: 1, equipment: { id: 'sword', slot: 'weapon' } }];
 state.totalBattlesWon = 3;
 state.player.equipped.weapon = { name: 'Starter sword' };
 assert.equal(getStarterMilestones(state)[2].done, true, 'Only actually equipped gear completes the step');
