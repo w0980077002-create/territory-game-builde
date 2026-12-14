@@ -108,9 +108,97 @@ function App(){
 }
 createRoot(document.getElementById('root')).render(<LanguageProvider><App/></LanguageProvider>);
 `;
-const out = await build({stdin:{contents:entry,resolveDir:resolve('.'),loader:'tsx'},bundle:true,write:false,outdir:'/tmp/combat-browser',format:'iife',jsx:'automatic',minify:true,alias:{'@':resolve('src')},define:{'import.meta.env.BASE_URL':JSON.stringify('/'),'import.meta.env.DEV':'false','import.meta.env.VITE_TERRITORY_RUNES':'"disabled"','process.env.NODE_ENV':'"production"'},plugins:[{name:'offline-combat',setup(b){b.onResolve({filter:/(?:\/game\/|^\.\/)(?:supabase|live|referrals|analytics|cloud)$/},()=>({path:'offline',namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:offline,loader:'js'}));}}]});
+// Separate runtime for campaign persistence. Use the production cloud writer and
+// victory journal. Only the fake players row survives reload in sessionStorage.
+const campaignTransport = `
+const id = 'fixture-pve';
+export async function ensurePlayerSession(user) { return user === id; }
+export const supabase = {
+  from(table) {
+    if (table !== 'players') throw Error('Unexpected table');
+    const filters = {};
+    let patch;
+    return {
+      select() { return this; },
+      eq(key,value) { filters[key]=value; return this; },
+      update(columns) { patch=columns; return this; },
+      async maybeSingle() {
+        if (filters.id !== id) throw Error('Missing owner');
+        const row = JSON.parse(sessionStorage.row);
+        if (patch) {
+          if (['updated_at','gold','gems'].some(key => filters[key] !== row[key])) return {data:null};
+          Object.assign(row,patch);
+          sessionStorage.row = JSON.stringify(row);
+          sessionStorage.writes = Number(sessionStorage.writes || 0) + 1;
+          if (location.search === '?lost') return {error:{message:'Simulated lost response'}};
+        }
+        return {data:row};
+      },
+    };
+  },
+};
+`;
+const campaignEntry = `
+import React from 'react';
+import {createRoot} from 'react-dom/client';
+import {PveFight} from './src/components/pve/PveFight';
+import {LanguageProvider} from './src/game/i18n';
+import {useGame} from './src/game/actions';
+import {createInitialGame, generateChapter, PVE_STONE_COST} from './src/game/engine';
+import {spendStones} from './src/game/progression';
+import {loadCloudSave} from './src/game/cloud';
+import {recoverPveVictoryOnBoot, pendingPveVictoryJournal} from './src/game/pveVictoryRecovery';
+
+window.__events=[];
+const id='fixture-pve';
+async function start() {
+  if (!sessionStorage.row) {
+    const game=createInitialGame();
+    sessionStorage.row=JSON.stringify({id,game_state:game,gold:game.player.gold,gems:game.player.gems,
+      updated_at:'2026-11-04T06:00:00.000Z'});
+  }
+  const profile=await loadCloudSave(id,'Fixture');
+  const restored=await recoverPveVictoryOnBoot(id,profile);
+  if (!restored) throw Error('Campaign recovery blocked');
+  const state=restored.state;
+  const enemies=generateChapter(state.currentChapter).enemies;
+  const enemy=enemies[state.chapterWins];
+  window.campaign=()=>({state:useGame.get(), enemy, next:enemies[1].id, recovered:restored.recovered,
+    pending:pendingPveVictoryJournal(id), writes:Number(sessionStorage.writes || 0), cost:PVE_STONE_COST});
+  const root=createRoot(document.getElementById('root'));
+  if (state.chapterWins) {
+    useGame.set(state);
+    root.render(<div data-testid="restored">{enemy.name}</div>);
+    return;
+  }
+  // Same entry cost as BattleScreen. Keep the real first enemy, stats and rounds.
+  useGame.set(spendStones(state,PVE_STONE_COST));
+  // Deterministic choices for this isolated fight only. Damage still comes from playRound.
+  Math.random=()=>0.99;
+  root.render(<LanguageProvider><PveFight userId={id} enemy={enemy} kind="stage"
+    onExit={()=>root.unmount()} onNext={()=>false}/></LanguageProvider>);
+}
+start();
+`;
 const shellCss=(await postcss([tailwindcss(),autoprefixer()]).process(readFileSync('src/index.css','utf8'),{from:'src/index.css'})).css;
-const css=shellCss+'\n'+(out.outputFiles.find(f=>f.path.endsWith('.css'))?.text??'');
-const js=out.outputFiles.find(f=>f.path.endsWith('.js')).text;
-writeFileSync('/tmp/territory-combat-preview.html',`<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;background:#080d22}${css}</style><div id="root"></div><script>${js.replace(/<\/script/gi,'<\\/script')}</script></html>`);
+for (const campaign of [false, true]) {
+  const out = await build({
+    stdin:{contents:campaign ? campaignEntry : entry,resolveDir:resolve('.'),loader:'tsx'},
+    bundle:true,write:false,outdir:'/tmp/combat-browser',format:'iife',jsx:'automatic',minify:true,alias:{'@':resolve('src')},define:{'import.meta.env.BASE_URL':JSON.stringify('/'),'import.meta.env.DEV':'false','import.meta.env.VITE_TERRITORY_RUNES':'"disabled"','process.env.NODE_ENV':'"production"'},
+    plugins:[{name:'offline-combat',setup(b){
+      if (campaign) {
+        b.onResolve({filter:/(?:\/game\/|^\.\/)(auth|supabase)$/},()=>({path:'transport',namespace:'transport'}));
+        b.onLoad({filter:/.*/,namespace:'transport'},()=>({contents:campaignTransport,loader:'js'}));
+      }
+      b.onResolve({filter:/(?:\/game\/|^\.\/)(?:supabase|live|referrals|analytics|cloud)$/}, args=>{
+        if (campaign && args.path.endsWith('/cloud')) return;
+        return {path:'offline',namespace:'fixture'};
+      });
+      b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:offline,loader:'js'}));
+    }}],
+  });
+  const css=shellCss+'\n'+(out.outputFiles.find(f=>f.path.endsWith('.css'))?.text??'');
+  const js=out.outputFiles.find(f=>f.path.endsWith('.js')).text;
+  writeFileSync(campaign ? '/tmp/territory-campaign-restart.html' : '/tmp/territory-combat-preview.html',`<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;background:#080d22}${css}</style><div id="root"></div><script>${js.replace(/<\/script/gi,'<\\/script')}</script></html>`);
+}
 console.log('Offline production combat fixture: /tmp/territory-combat-preview.html');

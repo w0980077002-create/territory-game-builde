@@ -8,6 +8,8 @@ OUT=Path('/tmp/territory-pose-verification'); OUT.mkdir(exist_ok=True)
 ORIGIN='http://127.0.0.1:4173'
 def serve(route):
     path=urlparse(route.request.url).path
+    if path == '/campaign':
+        return route.fulfill(path='/tmp/territory-campaign-restart.html', content_type='text/html')
     file=Path('/tmp/territory-combat-preview.html') if path=='/' else ROOT/'public'/path.lstrip('/')
     if file.is_file(): route.fulfill(body=file.read_bytes(),content_type='text/html' if path=='/' else mimetypes.guess_type(str(file))[0] or 'application/octet-stream')
     else: route.fulfill(status=404,body='missing')
@@ -15,6 +17,58 @@ def set_visual(page,patch): page.evaluate('(p)=>window.__combat.set(p)',patch)
 def event(key,tone='hit',attacker='Рагнар'):
     return {'key':key,'attacker':attacker,'target':'Противник' if attacker=='Рагнар' else 'Рагнар','tone':tone,'amount':17 if tone in ('hit','crit') else None}
 def wait_pose(page,selector,pose,timeout=1600): page.wait_for_function('([s,p])=>document.querySelector(s)?.dataset.pose===p',arg=[selector,pose],timeout=timeout)
+
+def check_campaign_restart(browser, lost):
+    page = browser.new_page(viewport={'width': 390, 'height': 760}, has_touch=True, reduced_motion='reduce')
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.route('**/*', lambda r: r.abort())
+    page.route(ORIGIN+'/**', serve)
+    page.goto(ORIGIN + '/campaign' + ('?lost' if lost else ''))
+    page.wait_for_function('!!window.campaign', timeout=8000)
+    before = page.evaluate('campaign()')
+    initial = page.evaluate('JSON.parse(sessionStorage.row).game_state')
+    assert before['state']['battleStones'] == initial['battleStones'] - before['cost']
+    assert before['state']['chapterWins'] == before['writes'] == 0
+
+    # Resolve real rounds with manual input. No outcome callback or reward injection.
+    for turn in range(12):
+        for label in ('Защита: Ноги', 'Защита: Грудь', 'Удар: Живот', 'УДАР'):
+            page.get_by_role('button', name=label, exact=True).tap(timeout=5000)
+        page.wait_for_selector('[data-testid="pve-outcome-card"], button[aria-label="Защита: Ноги"][aria-pressed=false]:enabled', timeout=8000)
+        if page.get_by_test_id('pve-outcome-card').count():
+            break
+    assert turn > 0
+    page.get_by_test_id('pve-victory-save-status').wait_for(timeout=5000)
+    if lost:
+        page.get_by_test_id('pve-victory-save-retry').wait_for(timeout=5000)
+    else:
+        page.locator('[data-testid="pve-result-next"]:enabled').wait_for(timeout=5000)
+    assert page.get_by_test_id('pve-result-next').is_disabled() == lost
+    assert page.get_by_test_id('pve-result-exit').is_disabled() == lost
+    won = page.evaluate('campaign()')
+    assert won['pending'] == lost and won['writes'] == 1
+    state = won['state']
+    assert state['chapterWins'] == state['totalBattlesWon'] == 1
+    assert state['player']['gold'] == initial['player']['gold'] + before['enemy']['rewardGold']
+    assert state['player']['xp'] == initial['player']['xp'] + before['enemy']['rewardXp']
+    assert state['battleStones'] == before['state']['battleStones']
+
+    for restart in range(2):
+        page.reload()
+        page.get_by_test_id('restored').wait_for(timeout=8000)
+        saved = page.evaluate('campaign()')
+        assert saved['recovered'] == (lost and restart == 0)
+        assert not saved['pending'] and saved['writes'] == 1
+        assert saved['enemy']['id'] == before['next'] != before['enemy']['id']
+        for key in ('chapterWins', 'totalBattlesWon', 'inventory', 'battleStones', 'forgeMaterials', 'quests'):
+            assert saved['state'][key] == state[key], key
+        for key in ('xp', 'gold', 'gems', 'level'):
+            assert saved['state']['player'][key] == state['player'][key], key
+    assert not errors, errors
+    print('PASS #136 PveFight', turn + 1, 'rounds, two reloads, lost response', lost)
+    page.close()
+
 with sync_playwright() as p:
     b=p.chromium.launch(executable_path=shutil.which('chromium') or shutil.which('google-chrome'),args=['--no-sandbox','--disable-breakpad','--disable-crash-reporter'])
     for width in (320,360,390,430):
@@ -180,5 +234,7 @@ with sync_playwright() as p:
         if page.locator('[data-testid="pve-companion-heal"]').count():
             page.screenshot(path=str(OUT/f'companion-real-heal-{follower_id}.png'))
         page.close()
+    for lost in (False, True):
+        check_campaign_restart(b, lost)
     b.close()
 print('Pose scene PASS: original m1/bandit, windup/contact/recovery, block/dodge, cancellation, outcomes, x1/x2, 320/360/390/430 RU/EN, reduced motion; synthetic offline events.')
