@@ -546,6 +546,14 @@ try{
   await db.exec(load('staged/territory_stage8_preservation_activate_v3.sql'));
   await save(seller,await saved(seller));
   assert.deepEqual(await registry(),beforeRollback,'Reactivation removes hold without changing gear');
+  // #466: every ordinary client save carries a per-request write ID in
+  // game_state. All attached player triggers must keep it unchanged.
+  const writeId='46600000-0000-4000-8000-000000000466';
+  const marked=(await save(seller,{...await saved(seller),saveWriteId:writeId})).rows[0].game_state;
+  assert.equal(marked.saveWriteId,writeId,'Player triggers must preserve the save write ID');
+  assert.equal((await saved(seller)).saveWriteId,writeId);
+  assert.deepEqual(await registry(),beforeRollback,'A write ID never changes gear');
+  console.log(`PASS #466 save write ID preserved by ${fullLiveMode?'all 11 live player triggers':'the save trigger'}`);
   console.log(`PASS #366 ${pgMode?'PostgreSQL 17 (two sessions)':'PGlite'}: real save trigger, forge, receipts, transfer, level-1 resale, stale saves, provenance, rollback, access control`);
   if(fullLiveMode) console.log('PASS #366 FULL LIVE-TRIGGER CLONE: all 11 exact live triggers attached, PG17 preservation/forge/handoff/rollback');
 }finally{await second?.end();await db.close();}

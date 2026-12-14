@@ -98,6 +98,7 @@ export async function loadCloudSave(userId: string, displayName: string): Promis
     saveTokens.set(userId, inserted.updated_at);
     walletVersions.set(userId, safeWalletVersion(inserted, state.player));
     saveBlocked.delete(userId);
+    unresolvedSaves.delete(userId);
     return { state, arenaRating: 1000, arenaWins: 0, arenaLosses: 0, vip: 0, photoUrl: null,
       saveRevision: inserted.updated_at, savedGameState: state,
       walletGold: inserted.gold, walletGems: inserted.gems };
@@ -107,6 +108,7 @@ export async function loadCloudSave(userId: string, displayName: string): Promis
   saveTokens.set(userId, data.updated_at);
   walletVersions.set(userId, safeWalletVersion(data, (data.game_state as Partial<GameState> | null)?.player));
   saveBlocked.delete(userId);
+  unresolvedSaves.delete(userId);
   const savedState = data.game_state as Partial<GameState> | null;
   const balanceMigrated = !savedState || (savedState.balanceVersion ?? 0) < EQUIPMENT_BALANCE_VERSION;
   return {
@@ -143,9 +145,61 @@ function summaryColumns(state: GameState) {
     defense: stats.defense,
     max_hp: stats.maxHp,
     crit_chance: stats.critChance,
-    game_state: state,
+    game_state: withoutSaveWriteId(state),
     updated_at: new Date().toISOString(),
   };
+}
+
+/** #466: a write marker is attached per request, never carried from a loaded row. */
+function withoutSaveWriteId(state: GameState): GameState {
+  if (!Object.prototype.hasOwnProperty.call(state, 'saveWriteId')) return state;
+  const copy = { ...state };
+  delete copy.saveWriteId;
+  return copy;
+}
+
+function newSaveWriteId(): string {
+  const random = globalThis.crypto?.randomUUID?.();
+  if (random) return random;
+  const bytes = new Uint8Array(16);
+  if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
+  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** An ordinary save whose reply was lost: its outcome is unknown until read back. */
+interface UnresolvedSave { expected: string; token: string; writeId: string; gold: number; gems: number }
+const unresolvedSaves = new Map<string, UnresolvedSave>();
+
+function sameInstant(a: unknown, b: string): boolean {
+  return validSaveToken(a) && Date.parse(a) === Date.parse(b);
+}
+
+/**
+ * #466: resolve a lost save reply by reading the owner's row once.
+ * - 'unchanged': the row is still at the revision we expected; nothing committed.
+ * - row data: OUR request committed (same unique write ID and revision we sent).
+ * - 'conflict': the row moved and the move is not provably ours.
+ * - null: the read itself failed; the outcome stays unknown.
+ * Matching content, time or wallet alone never proves authorship (#616).
+ */
+async function resolveLostSave(userId: string, lost: UnresolvedSave):
+  Promise<'unchanged' | 'conflict' | null | { updated_at: string; gold: number; gems: number }> {
+  try {
+    const { data, error } = await supabase.from('players')
+      .select('updated_at,gold,gems,game_state').eq('id', userId).maybeSingle();
+    if (error || !data || !validSaveToken(data.updated_at)) return null;
+    const state = data.game_state as { saveWriteId?: unknown } | null;
+    if (data.updated_at === lost.expected && data.gold === lost.gold && data.gems === lost.gems
+      && state?.saveWriteId !== lost.writeId) return 'unchanged';
+    if (state?.saveWriteId === lost.writeId && sameInstant(data.updated_at, lost.token)
+      && data.gold === lost.gold && data.gems === lost.gems) {
+      return { updated_at: data.updated_at, gold: data.gold, gems: data.gems };
+    }
+    return 'conflict';
+  } catch {
+    return null;
+  }
 }
 
 /** Version is anchored to the exact row loaded from Supabase (no schema change).
@@ -202,19 +256,62 @@ export function saveCloudSave(userId: string, state: GameState): Promise<boolean
         return false;
       }
       if (generation!==(saveGenerations.get(userId)??0)) return false;
+      // #466: settle an earlier lost reply before sending anything new.
+      const lost = unresolvedSaves.get(userId);
+      if (lost) {
+        // A reload or server receipt has re-anchored the revision since then.
+        if (lost.expected !== expected) {
+          unresolvedSaves.delete(userId);
+          return writeNow(columns, generation);
+        }
+        const outcome = await resolveLostSave(userId, lost);
+        if (generation!==(saveGenerations.get(userId)??0) || saveTokens.get(userId) !== expected) return false;
+        if (outcome === null) return false;
+        unresolvedSaves.delete(userId);
+        if (outcome === 'conflict') {
+          saveBlocked.add(userId);
+          console.warn('Save conflict: refusing stale snapshot to protect player progress');
+          return false;
+        }
+        if (outcome !== 'unchanged') {
+          // Exactly the success path of the lost request, as if its reply had arrived.
+          const confirmed = safeWalletVersion(outcome, { gold: lost.gold, gems: lost.gems });
+          acknowledgeLocalSave(wallet, confirmed);
+          walletVersions.set(userId, confirmed);
+          saveTokens.set(userId, outcome.updated_at);
+          // The earlier snapshot is committed; continue with this newer one.
+          return writeNow(columns, generation);
+        }
+      }
+      return writeNow(columns, generation);
+    });
+    const writeNow = async (columns: PendingSave['columns'], generation: number): Promise<boolean> => {
+      const expected = saveTokens.get(userId);
+      const wallet = walletVersions.get(userId);
+      if (!validSaveToken(expected) || !wallet) return false;
+      const token = nextSaveTimestamp(expected);
+      const writeId = newSaveWriteId();
       // Guard server-side currency changes that may not bump updated_at.
       // Example: profession RPC spends gems independently of this browser.
-      const { data, error } = await supabase.from('players')
-        .update({ ...columns, updated_at: nextSaveTimestamp(expected) })
-        .eq('id', userId)
-        .eq('updated_at', expected)
-        .eq('gold', wallet.gold)
-        .eq('gems', wallet.gems)
-        .select('updated_at,gold,gems')
-        .maybeSingle();
+      let data: { updated_at?: unknown; gold?: unknown; gems?: unknown } | null = null;
+      let error: { message: string } | null = null;
+      try {
+        ({ data, error } = await supabase.from('players')
+          .update({ ...columns, game_state: { ...columns.game_state, saveWriteId: writeId }, updated_at: token })
+          .eq('id', userId)
+          .eq('updated_at', expected)
+          .eq('gold', wallet.gold)
+          .eq('gems', wallet.gems)
+          .select('updated_at,gold,gems')
+          .maybeSingle());
+      } catch (thrown) {
+        error = { message: thrown instanceof Error ? thrown.message : String(thrown) };
+      }
       if (generation!==(saveGenerations.get(userId)??0)) return false;
       if (error) {
         console.error('Save failed:', error.message);
+        // The request may have committed before its reply was lost.
+        unresolvedSaves.set(userId, { expected, token, writeId, gold: columns.gold, gems: columns.gems });
         return false;
       }
       if (!validSaveToken(data?.updated_at)) {
@@ -234,7 +331,7 @@ export function saveCloudSave(userId: string, state: GameState): Promise<boolean
       walletVersions.set(userId, nextWallet);
       saveTokens.set(userId, data.updated_at);
       return true;
-    });
+    };
     saveWriters.set(userId, writer);
   }
   return writer(snapshot);

@@ -79,6 +79,14 @@ class SameTick extends Date {
 }
 const wire = value => JSON.parse(JSON.stringify(value));
 const observations = new Map();
+// #466: everything except the per-request write ID may coincide (#616).
+const withoutWriteId = value => {
+  const copy = wire(value);
+  for (const state of [copy?.columns?.game_state, copy?.request?.columns?.game_state, copy?.row?.game_state]) {
+    if (state) delete state.saveWriteId;
+  }
+  return copy;
+};
 
 const conflictCases = [
   'belt:ownFirst', 'belt:peerFirst',
@@ -183,7 +191,10 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
       assert.deepEqual(pair.map(r => r.matches), [true, false]);
       assert.equal(pair[0].held, change === 'belt:ownFirst');
       assert.notEqual(pair[0].held, pair[1].held);
-      assert.deepEqual(pair[0].request, pair[1].request);
+      assert.deepEqual(withoutWriteId(pair[0].request), withoutWriteId(pair[1].request));
+      const ids = pair.map(r => r.request.columns.game_state.saveWriteId);
+      assert.ok(ids.every(id => typeof id === 'string' && id.length >= 32));
+      assert.notEqual(ids[0], ids[1]);
       const request = pair[0].request;
       assert.equal(request.filters.updated_at, JSON.parse(evidence).baseRevision);
       assert.notEqual(request.columns.updated_at, request.filters.updated_at);
@@ -191,9 +202,10 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
       observations.set(change, {request, row: wire(row), journal: JSON.parse(evidence)});
     }
 
-    // Reproduction, not an authorization to rebase a pending victory.
-    // Losing the ACK after commit currently blocks automatic recovery.
-    const confirmed = change === 'belt:ok' || change === 'belt:before';
+    // #466 fix: a lost reply is settled by one owner-scoped read. Only this
+    // device's own write ID at the revision it sent confirms the autosave;
+    // a peer's identical-looking write (peerFirst) or another change stays blocked.
+    const confirmed = ['belt:ok', 'belt:before', 'belt:lost', 'belt:timeout', 'belt:ownFirst'].includes(change);
     assert.equal(await second.persistPveVictoryJournal(playerId, victory), confirmed);
     const committed = structuredClone(row);
     if (change === 'belt:other') assert.equal(row.game_state.appearance, 'm1');
@@ -201,7 +213,7 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
     const fresh = boot(disk, transport, Math, clock);
     const profile = await load(fresh);
     if (race) {
-      const {row: expected} = observations.get(change);
+      const expected = wire(row);
       assert.deepEqual(wire(profile.savedGameState), expected.game_state);
       assert.equal(profile.saveRevision, expected.updated_at);
       assert.equal(profile.walletGold, expected.gold);
@@ -372,5 +384,5 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
 // Even full JSON, wallet, proposed revision and exactly one successful change
 // cannot identify the winning device. Never treat this match as a receipt.
 assert.equal(observations.size, 2);
-assert.deepEqual(observations.get('belt:ownFirst'), observations.get('belt:peerFirst'));
-console.log('PASS #466 identical autosave evidence, opposite CAS winners, both journals retained');
+assert.deepEqual(withoutWriteId(observations.get('belt:ownFirst')), withoutWriteId(observations.get('belt:peerFirst')));
+console.log('PASS #466 identical autosave evidence except write ID: own lost write confirmed, peer write blocked with journal retained');

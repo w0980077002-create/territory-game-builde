@@ -117,6 +117,7 @@ function comparableStoredVictory(value: unknown): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   const copy = JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
   delete copy.balanceVersion; // normalized to 4 by the live trigger
+  delete copy.saveWriteId; // #466 per-request write marker, not progress
   // The permanent-material trigger replaces the legacy material lots with a
   // single 9999-expiring mirror on every server save. This is not loot: the
   // authoritative quantity is forgeMaterials, compared exactly below.
