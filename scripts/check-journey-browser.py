@@ -9,12 +9,28 @@ class Handler(SimpleHTTPRequestHandler):
         return asset if os.path.isfile(asset) else super().translate_path(path)
     def log_message(self,*args): pass
 
-def check_equipment_return(page, url, lang):
-    # Start with a synthetic first win. Real screens and store, fixture routing and combat.
-    page.goto(url + '?after-win')
+def check_first_session(page, url, lang):
+    # Real App navigation. Only the combat result and drop are injected here.
+    page.goto(url + '?first-session')
+    enemy = page.get_by_test_id('city-enemy-slot')
+    enemy.wait_for()
+    initial = page.evaluate('window.__journey()')
+    assert initial['wins'] == initial['inBag'] == 0
+    current = page.locator('.nav-btn[aria-current="page"]')
+    assert current.is_enabled()
+    enemy.tap()
+    first = page.get_by_test_id('fixture-first-fight')
+    assert first.inner_text() == 'stage'
+    assert first.get_attribute('data-enemy') == initial['next']
+    paid = dict(initial, stones=initial['stones'] - initial['cost'])
+    assert page.evaluate('window.__journey()') == paid
+    assert current.is_disabled()
+    first.tap()
     open_gear = page.get_by_test_id('battle-open-equipment')
     open_gear.wait_for()
+    assert current.is_enabled()
     before = page.evaluate('window.__journey()')
+    assert before['stones'] == paid['stones'] and before['next'] != initial['next']
     assert before['wins'] == 1 and before['inBag'] == 1 and before['next']
     assert before['stones'] >= 2 * before['cost'] > 0
     open_gear.tap()
@@ -38,12 +54,14 @@ def check_equipment_return(page, url, lang):
     fight.evaluate('(button) => { button.click(); button.click() }')
     combat = page.get_by_test_id('fixture-fight')
     assert combat.inner_text() == 'stage'
+    assert current.is_disabled()
     assert combat.get_attribute('data-enemy') == before['next']
     assert page.evaluate('window.__journey()') == dict(equipped, stones=before['stones']-before['cost'])
 
 
 server=ThreadingHTTPServer(('127.0.0.1',0),partial(Handler,directory='/tmp'))
 threading.Thread(target=server.serve_forever,daemon=True).start()
+journey_url = f'http://127.0.0.1:{server.server_port}/territory-journey-after.html'
 with sync_playwright() as p:
     browser=p.chromium.launch(executable_path=os.getenv('CAVE_BROWSER') or shutil.which('chromium'),args=['--no-sandbox'])
     for width in (320,360,390,430):
@@ -52,7 +70,7 @@ with sync_playwright() as p:
             page.add_init_script(f"localStorage.setItem('territory-language','{lang}')")
             errors=[]
             page.on('pageerror',lambda e:errors.append(str(e)))
-            page.goto(f'http://127.0.0.1:{server.server_port}/territory-journey-after.html')
+            page.goto(journey_url)
             encounter=page.locator('.journey-encounter')
             page.wait_for_timeout(500)
             assert not errors,errors
@@ -93,9 +111,16 @@ with sync_playwright() as p:
             assert saved==page.evaluate('JSON.stringify(Object.entries(localStorage).filter(([k])=>!["territory_cave_playtest_checkpoint_v1","territory_cave_playtest_checkpoint_v1:fixture","territory_cave_sandbox_v1"].includes(k)).sort())')
             page.reload();page.get_by_role('tab',name='Dark Cave' if lang=='en' else 'Тёмная пещера').click()
             page.get_by_role('button',name='Set out' if lang=='en' else 'В путь').wait_for()
-            check_equipment_return(page, page.url, lang)
+            # Fresh storage, no real accounts, remote assets or API requests.
+            session = browser.new_page(viewport={'width':width,'height':500},has_touch=True,reduced_motion='reduce')
+            session.add_init_script(f"localStorage.setItem('territory-language','{lang}')")
+            session.on('pageerror', lambda error: errors.append(str(error)))
+            session.route('**/*', lambda route: route.continue_()
+                          if route.request.url.startswith(f'http://127.0.0.1:{server.server_port}/') else route.abort())
+            check_first_session(session, journey_url, lang)
+            session.close()
             assert not errors, errors
-            page.goto(f'http://127.0.0.1:{server.server_port}/territory-journey-after.html?boss')
+            page.goto(journey_url + '?boss')
             assert page.locator('.journey-encounter__eyebrow').inner_text()
             assert page.locator('.journey-encounter').count() == 1
             page.evaluate("localStorage.setItem('territory_adventure_start_v1:fixture','pending')")
@@ -108,7 +133,7 @@ with sync_playwright() as p:
             page.close()
     page=browser.new_page(viewport={'width':360,'height':640})
     page.route('**/cave-expedition/party-run.webp',lambda route:route.abort())
-    page.goto(f'http://127.0.0.1:{server.server_port}/territory-journey-after.html')
+    page.goto(journey_url)
     page.get_by_role('tab',name='Тёмная пещера').click()
     page.get_by_role('button',name='Повторить загрузку').wait_for()
     assert page.get_by_text('Не удалось открыть пещеру').is_visible()
@@ -119,4 +144,4 @@ with sync_playwright() as p:
     page.close()
     browser.close()
 server.shutdown()
-print('Campaign/trial browser checks passed: equipment return, single campaign debit, simulated combat and transport, 320/360/390/430, RU/EN.')
+print('Campaign/trial browser checks passed: App city to first fight, equipment return, single campaign debit, simulated combat and transport, 320/360/390/430, RU/EN.')
