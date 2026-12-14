@@ -11,6 +11,8 @@ const bundle = await build({
       export * from './src/game/pveVictoryRecovery';
       export {createInitialGame, generateChapter, PVE_STONE_COST} from './src/game/engine';
       export {spendStones, blessedGold, consumeBlessing} from './src/game/progression';
+      export {createImmediateSaveController} from './src/game/immediateSave';
+      export {putInBelt, beltContext, consumeBelt} from './src/game/belt';
       export {recordBattleResult} from './src/game/actions';
     `,
     resolveDir: process.cwd(),
@@ -70,6 +72,7 @@ function campaignWin(game, state, material) {
 }
 
 const conflictCases = [
+  'belt:ok', 'belt:before', 'belt:lost', 'belt:timeout', 'belt:other',
   'revision', 'gold', 'gems', 'lostAck', 'legacy', 'legacyAck', 'unchanged',
   'inflight', 'reload', 'inflightPurchase', 'inflightMismatch', 'inflightExternal', 'inflightRefresh',
 ].map(change => ({change}));
@@ -94,10 +97,18 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
           assert.equal(filters.id,playerId);
           if (columns) {
             attempts++;
-            if (pending) { markSent(); await pending; }
+            const held = pending;
+            if (held) {
+              pending = null;
+              markSent();
+              await held;
+              if (change === 'belt:before') return {error:{message:'offline before commit'}};
+            }
             assert.deepEqual(Object.keys(filters).sort(),['gems','gold','id','updated_at']);
             if (Object.entries(filters).some(([key,value])=>row[key]!==value)) return {data:null};
             Object.assign(row,columns);
+            if (held && change === 'belt:lost') return {error:{message:'lost autosave reply'}};
+            if (held && change === 'belt:timeout') throw Error('timeout after autosave commit');
             if (['replyLost', 'xpConflict', 'lostAck', 'legacyAck'].includes(change)) return {error:{message:'simulated reply loss'}};
           }
           return {data:structuredClone(row)};
@@ -108,12 +119,70 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
   const first = boot(storage(),transport);
   const math = Object.create(Math);
   const second = boot(disk,transport,math);
-  const initial = first.createInitialGame();
+  const hero = first.createInitialGame();
+  const initial = change.startsWith('belt:')
+    ? first.putInBelt(hero, 'potion_hp_1', first.beltContext(hero, 0)) : hero;
   const row = {id:playerId, game_state:initial, updated_at:'2026-11-01T00:00:00.000Z',
     gold:initial.player.gold, gems:initial.player.gems};
   const load = client => client.loadCloudSave(playerId,'Fixture');
   const [a,b] = await Promise.all([load(first),load(second)]);
   const key = 'territory:pve-victory-wal:v1:'+playerId;
+  if (change.startsWith('belt:')) {
+    // #466: the stone save has settled. Hold the potion autosave until
+    // victory is journaled, then vary only the fate of that earlier write.
+    const paid = second.spendStones(b.state, second.PVE_STONE_COST);
+    assert.ok(await second.saveCloudSave(playerId, paid));
+    const used = second.consumeBelt(paid, 0);
+    assert.equal(used.belt[0].qty, 2);
+    const enemy = second.generateChapter(used.currentChapter).enemies[0];
+    const victory = second.recordBattleResult(used, enemy, {gold:enemy.rewardGold, xp:enemy.rewardXp});
+    pending = new Promise(resolve => { release = resolve; });
+    const sent = new Promise(resolve => { markSent = resolve; });
+    let report;
+    const finished = new Promise(resolve => { report = resolve; });
+    const controller = second.createImmediateSaveController(
+      () => second.saveCloudSave(playerId, used),
+      status => { if (status !== 'saving') report(status); },
+    );
+    controller.changed();
+    await sent;
+    assert.ok(second.stagePveVictoryJournal(playerId, victory, used.player));
+    const evidence = disk.getItem(key);
+    if (change === 'belt:other') {
+      const other = await load(first);
+      assert.ok(await first.saveCloudSave(playerId, {...other.state, appearance:'m1'}));
+    }
+    release();
+    assert.equal(await finished, change === 'belt:ok' ? 'saved' : 'error');
+    controller.stop();
+
+    // Reproduction, not an authorization to rebase a pending victory.
+    // Losing the ACK after commit currently blocks automatic recovery.
+    const confirmed = change === 'belt:ok' || change === 'belt:before';
+    assert.equal(await second.persistPveVictoryJournal(playerId, victory), confirmed);
+    const committed = structuredClone(row);
+    if (change === 'belt:other') assert.equal(row.game_state.appearance, 'm1');
+    const writes = attempts;
+    const fresh = boot(disk, transport);
+    const result = await fresh.recoverPveVictoryOnBoot(playerId, await load(fresh));
+    assert.equal(row.game_state.belt[0].qty, change === 'belt:other' ? 3 : 2);
+    assert.equal(row.game_state.chapterWins, confirmed ? 1 : 0);
+    assert.equal(row.gold, confirmed ? victory.player.gold : paid.player.gold);
+    if (confirmed) {
+      assert.equal(result?.state.chapterWins, 1);
+      assert.equal(result.state.belt[0].qty, 2);
+      assert.equal(disk.getItem(key), null);
+    } else {
+      assert.equal(result, null);
+      assert.equal(await fresh.retryPveVictoryJournal(playerId), false);
+      assert.equal(disk.getItem(key), evidence);
+      assert.deepEqual(JSON.parse(evidence).snapshot, JSON.parse(JSON.stringify(victory)));
+    }
+    assert.deepEqual(row, committed);
+    assert.equal(attempts, writes);
+    console.log('#466 potion autosave', change, confirmed ? 'saved' : 'blocked, journal retained');
+    continue;
+  }
   if (material !== undefined) {
     // Only this device's module uses deterministic randomness.
     math.random = () => material ? 0.1 : 0.9;
