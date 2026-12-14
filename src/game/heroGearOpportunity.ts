@@ -30,8 +30,16 @@ export function findHeroGearOpportunity(
   equipped: Partial<Record<Equipment['slot'], Equipment>>,
   heroLevel: number,
 ): HeroGearOpportunity | null {
+  // equipItem resolves the outer ID before checking level or quantity.
+  // Even an unusable second equipment row makes the selection ambiguous.
+  const equipmentCounts = new Map<string, number>();
+  for (const item of inventory) {
+    if (item.type === 'equipment') equipmentCounts.set(item.id, (equipmentCounts.get(item.id) ?? 0) + 1);
+  }
   const owned = inventory.filter((item): item is InventoryItem & { equipment: Equipment } =>
-    item.type === 'equipment' && Number.isFinite(item.qty) && item.qty > 0 && !!item.equipment && validSlots.has(item.equipment.slot)
+    item.type === 'equipment' && item.qty === 1 && typeof item.id === 'string' && !!item.id
+    && equipmentCounts.get(item.id) === 1 && typeof item.equipment?.id === 'string' && !!item.equipment.id
+    && validSlots.has(item.equipment.slot)
     // Match equipItem before ranking so a locked item cannot hide a usable one.
     // Older inventory entries can lack a level.
     && (item.equipment.level === undefined || item.equipment.level <= heroLevel));

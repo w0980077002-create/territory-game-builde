@@ -22,8 +22,7 @@ export const shouldShowStarterJourney = (state: Pick<GameState,'player' | 'total
 /** A read-only guide over saved gameplay progress. No new currency or tutorial flags. */
 export function getStarterMilestones(state: Pick<GameState, 'player' | 'inventory' | 'totalBattlesWon'>): StarterMilestone[] {
   const hasEquipment = Object.values(state.player.equipped ?? {}).some(Boolean);
-  // Use the same positive-quantity, valid-slot ownership filter as the real
-  // post-victory equipment suggestion. A zero-count legacy stack is not loot.
+  // Share the post-victory ownership and equipment checks.
   const canEquip = !!findHeroGearOpportunity(state.inventory ?? [], state.player.equipped ?? {}, state.player.level);
   return [
     { id: 'first-fight', done: state.totalBattlesWon >= 1, destination: 'battle', titleRu: 'Победи первого врага', titleEn: 'Win your first fight', actionRu: 'В бой', actionEn: 'Fight' },

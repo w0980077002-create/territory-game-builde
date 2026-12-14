@@ -72,6 +72,26 @@ for (const inventory of [[other,duplicate],[duplicate,other],[other,other],[mate
   const ambiguous={...equipped,inventory};
   assert.strictEqual(actions.equipItem(ambiguous,other),ambiguous,'Ambiguous or missing gear must not change the save');
 }
+// #136. The first-win CTA must point to gear equipItem can actually resolve.
+const hint=inventory=>findHeroGearOpportunity(inventory,{},firstWin.player.level)?.item;
+const step=inventory=>getNextStarterMilestone(getStarterMilestones({...firstWin,inventory})).id;
+for (const inventory of [[{...other,qty:2}],[{...other,qty:0.5}],[other,duplicate],
+    [other,{...duplicate,qty:0}],[other,{...duplicate,equipment:gear}],
+    [{...other,id:''}],[{...other,equipment:{...other.equipment,id:''}}]]) {
+  const hero={...firstWin,inventory};
+  assert.strictEqual(actions.equipItem(hero,inventory[0]),hero);
+  assert.equal(hint(inventory),undefined,'Refused equipment was recommended');
+  assert.equal(step(inventory),'three-fights');
+  assert.equal(hint([...inventory,lowItem]),lowItem,'Unusable rows hid a valid item');
+}
+const owned=[material,other,potion];
+assert.equal(hint(owned),other);
+assert.equal(step(owned),'first-equipment');
+const improved=actions.equipItem({...firstWin,inventory:owned},hint(owned));
+assert.equal(improved.player.equipped.weapon.id,other.equipment.id);
+assert.deepEqual(improved.inventory,[material,potion]);
+assert.equal(getNextStarterMilestone(getStarterMilestones(improved)).id,'three-fights');
+console.log('PASS #136 first win: eligible unique gear, same-ID materials preserved, next fight after equip');
 const amulet={id:'stage8_70000000-0000-4000-8000-000000000063',slot:'amulet',
   name:'Амулет ворона мастера · мастерская',rarity:'rare',level:3,baseLevel:3,upgradeCount:0,
   baseStats:{attack:9,critChance:5},attack:9,critChance:5,qualityVersion:'mastery-v2',masteryQualityPct:50};
