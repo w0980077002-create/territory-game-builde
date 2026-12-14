@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>TERRITORY · тест рекламы (TERRITORY-TEST)</title>
+<style>
+  body{font:16px/1.45 system-ui,sans-serif;margin:0;padding:16px;background:#14110f;color:#eee}
+  .warn{background:#5a1d1d;padding:10px;border-radius:8px;margin-bottom:12px}
+  button{font-size:18px;padding:12px 16px;border-radius:10px;border:0;background:#c8962e;color:#111;width:100%}
+  button:disabled{opacity:.5}
+  pre{white-space:pre-wrap;background:#000;padding:10px;border-radius:8px;font-size:13px}
+</style>
+</head>
+<body>
+<div class="warn">Тестовая страница. Только проект TERRITORY-TEST, синтетический игрок. Игра и рабочие данные не затрагиваются.</div>
+<button id="go">Посмотреть одну тестовую рекламу</button>
+<pre id="log"></pre>
+<script>
+// Isolated ads check: TERRITORY-TEST only (never production / VIKING VS ROME).
+const HOST = 'https://akymdtgtzfrwoofazziy.supabase.co';
+const KEY = 'sb_publishable_vEARG0Q2rY8Z-PUiWEVrPA_zha-5zxE'; // public client key of the test project
+const ZONE = '12491928';
+const log = (...a) => { document.getElementById('log').textContent += a.join(' ') + '\n'; };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let session = null;
+
+async function signIn() {
+  const saved = sessionStorage.getItem('ads-test-session');
+  if (saved) return JSON.parse(saved);
+  const r = await fetch(HOST + '/auth/v1/signup', {method:'POST',
+    headers:{apikey:KEY,'Content-Type':'application/json'}, body:JSON.stringify({data:{}})});
+  const j = await r.json();
+  if (!j.access_token) throw Error('Анонимный вход: ' + (j.msg || r.status));
+  const s = {token:j.access_token, user:j.user.id};
+  sessionStorage.setItem('ads-test-session', JSON.stringify(s));
+  return s;
+}
+async function call(action, attempt = null) {
+  const r = await fetch(HOST + '/functions/v1/cave-video', {method:'POST',
+    headers:{Authorization:'Bearer ' + session.token, apikey:KEY, 'Content-Type':'application/json'},
+    body:JSON.stringify({owner:session.user, action, attempt})});
+  return r.json();
+}
+function sdk() {
+  const name = 'show_' + ZONE;
+  if (window[name]) return Promise.resolve(window[name]);
+  return new Promise((resolve, reject) => {
+    const tag = document.createElement('script');
+    tag.src = 'https://libtl.com/sdk.js'; tag.dataset.zone = ZONE; tag.dataset.sdk = name; tag.async = true;
+    tag.onload = () => typeof window[name] === 'function' ? resolve(window[name]) : reject(Error('SDK без ' + name));
+    tag.onerror = () => reject(Error('SDK не загрузился'));
+    document.head.appendChild(tag);
+  });
+}
+document.getElementById('go').onclick = async (e) => {
+  e.target.disabled = true;
+  try {
+    session = await signIn();
+    log('1. Тестовый игрок', session.user.slice(0, 8) + '…');
+    log('   статус:', JSON.stringify(await call('status')));
+    const started = await call('start');
+    log('2. Попытка:', JSON.stringify(started));
+    if (started.state !== 'started') throw Error('Попытка не начата: ' + started.state);
+    const show = await sdk();
+    log('3. SDK загружен, показ рекламы…');
+    await show({ymid: started.attempt});
+    log('4. Просмотр завершён в SDK');
+    log('   done:', JSON.stringify(await call('done', started.attempt)));
+    for (let i = 0; i < 20; i++) {
+      const c = await call('check', started.attempt);
+      log('   check', i + 1, JSON.stringify(c));
+      if (c.state !== 'pending') break;
+      await sleep(3000);
+    }
+    log('5. Готово. Сообщите Claude время просмотра.');
+  } catch (err) {
+    log('Ошибка:', err.message || err);
+  } finally { e.target.disabled = false; }
+};
+</script>
+</body>
+</html>
