@@ -2,7 +2,7 @@
 from pathlib import Path
 from urllib.parse import urlparse
 import mimetypes, shutil
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, expect
 ROOT=Path(__file__).resolve().parents[1]
 OUT=Path('/tmp/territory-pose-verification'); OUT.mkdir(exist_ok=True)
 ORIGIN='http://127.0.0.1:4173'
@@ -18,30 +18,62 @@ def event(key,tone='hit',attacker='Рагнар'):
     return {'key':key,'attacker':attacker,'target':'Противник' if attacker=='Рагнар' else 'Рагнар','tone':tone,'amount':17 if tone in ('hit','crit') else None}
 def wait_pose(page,selector,pose,timeout=1600): page.wait_for_function('([s,p])=>document.querySelector(s)?.dataset.pose===p',arg=[selector,pose],timeout=timeout)
 
-def check_campaign_restart(browser, lost):
+def check_campaign_restart(browser, lost, doses=0):
     page = browser.new_page(viewport={'width': 390, 'height': 760}, has_touch=True, reduced_motion='reduce')
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
     page.route('**/*', lambda r: r.abort())
     page.route(ORIGIN+'/**', serve)
-    page.goto(ORIGIN + '/campaign' + ('?lost' if lost else ''))
+    options = [key for key, enabled in [('lost', lost), ('belt', doses)] if enabled]
+    page.goto(ORIGIN + '/campaign?' + '&'.join(options))
     page.wait_for_function('!!window.campaign', timeout=8000)
     before = page.evaluate('campaign()')
     initial = page.evaluate('JSON.parse(sessionStorage.row).game_state')
     assert before['state']['battleStones'] == initial['battleStones'] - before['cost']
     assert before['state']['chapterWins'] == before['writes'] == 0
 
+    expected_belt = initial['belt'].copy()
+    if doses:
+        potion = initial['belt'][0]
+        assert potion['qty'] == 3 and potion['effect']['stat'] == 'hp'
+        assert not initial['inventory'], 'Starter stack must move out of the bag'
+        drink = page.get_by_role('button', name=potion['name'], exact=True)
+        hp = page.get_by_text(before['state']['player']['name'], exact=True).locator('..').locator('p').last
+        current, maximum = map(int, hp.inner_text(timeout=5000).split('/'))
+        assert current == maximum > 0
+        drink.tap()
+        page.get_by_text('Здоровье уже полное', exact=True).wait_for(timeout=3000)
+        assert page.evaluate('campaign().state.belt') == expected_belt
+
     # Resolve real rounds with manual input. No outcome callback or reward injection.
     for turn in range(12):
-        for label in ('Защита: Ноги', 'Защита: Грудь', 'Удар: Живот', 'УДАР'):
+        # Leave legs unguarded for the deterministic incoming hit before healing.
+        guard = 'Защита: Голова' if turn < doses else 'Защита: Ноги'
+        for label in (guard, 'Защита: Грудь', 'Удар: Живот', 'УДАР'):
             page.get_by_role('button', name=label, exact=True).tap(timeout=5000)
-        page.wait_for_selector('[data-testid="pve-outcome-card"], button[aria-label="Защита: Ноги"][aria-pressed=false]:enabled', timeout=8000)
+        page.wait_for_selector(f'[data-testid="pve-outcome-card"], button[aria-label="{guard}"][aria-pressed=false]:enabled', timeout=8000)
         if page.get_by_test_id('pve-outcome-card').count():
             break
-    assert turn > 0
+        if turn < doses:
+            damaged, maximum = map(int, hp.inner_text().split('/'))
+            assert 0 < damaged < maximum
+            drink.tap()
+            healed = min(maximum, damaged + potion['effect']['value'])
+            expect(hp).to_have_text(f'{healed}/{maximum}')
+            remaining = potion['qty'] - turn - 1
+            expected_belt[0] = dict(potion, qty=remaining) if remaining else None
+            assert page.evaluate('campaign().state.belt') == expected_belt
+    assert turn > 0 and turn >= doses
     page.get_by_test_id('pve-victory-save-status').wait_for(timeout=5000)
     if lost:
-        page.get_by_test_id('pve-victory-save-retry').wait_for(timeout=5000)
+        retry = page.get_by_test_id('pve-victory-save-retry')
+        retry.wait_for(timeout=5000)
+        if doses:
+            # A stale local revision must not cause another debit on retry.
+            reads = page.evaluate('window.campaignReads')
+            retry.tap()
+            page.wait_for_function('reads => window.campaignReads > reads', arg=reads, timeout=5000)
+            retry.wait_for(timeout=5000)
     else:
         page.locator('[data-testid="pve-result-next"]:enabled').wait_for(timeout=5000)
     assert page.get_by_test_id('pve-result-next').is_disabled() == lost
@@ -54,6 +86,12 @@ def check_campaign_restart(browser, lost):
     assert state['player']['xp'] == initial['player']['xp'] + before['enemy']['rewardXp']
     assert state['battleStones'] == before['state']['battleStones']
 
+    assert state['belt'] == expected_belt
+    assert state['inventory'] == initial['inventory']
+    committed = page.evaluate('JSON.parse(sessionStorage.row).game_state')
+    assert committed['belt'] == expected_belt
+    assert committed['inventory'] == initial['inventory']
+
     for restart in range(2):
         page.reload()
         page.get_by_test_id('restored').wait_for(timeout=8000)
@@ -61,12 +99,12 @@ def check_campaign_restart(browser, lost):
         assert saved['recovered'] == (lost and restart == 0)
         assert not saved['pending'] and saved['writes'] == 1
         assert saved['enemy']['id'] == before['next'] != before['enemy']['id']
-        for key in ('chapterWins', 'totalBattlesWon', 'inventory', 'battleStones', 'forgeMaterials', 'quests'):
+        for key in ('chapterWins', 'totalBattlesWon', 'belt', 'inventory', 'battleStones', 'forgeMaterials', 'quests'):
             assert saved['state'][key] == state[key], key
         for key in ('xp', 'gold', 'gems', 'level'):
             assert saved['state']['player'][key] == state['player'][key], key
     assert not errors, errors
-    print('PASS #136 PveFight', turn + 1, 'rounds, two reloads, lost response', lost)
+    print('PASS #136 PveFight', turn + 1, 'rounds, two reloads, lost response', lost, 'doses', doses)
     page.close()
 
 with sync_playwright() as p:
@@ -235,6 +273,7 @@ with sync_playwright() as p:
             page.screenshot(path=str(OUT/f'companion-real-heal-{follower_id}.png'))
         page.close()
     for lost in (False, True):
-        check_campaign_restart(b, lost)
+        for doses in (0, 1, 3):
+            check_campaign_restart(b, lost, doses)
     b.close()
 print('Pose scene PASS: original m1/bandit, windup/contact/recovery, block/dodge, cancellation, outcomes, x1/x2, 320/360/390/430 RU/EN, reduced motion; synthetic offline events.')
