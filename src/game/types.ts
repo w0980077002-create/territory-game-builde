@@ -155,6 +155,8 @@ export interface ProfessionProgress {
 }
 
 export interface GameState {
+  /** #466: unique ID of the ordinary save request that wrote this row. Not game data. */
+  saveWriteId?: string;
   /** Version of save-data migrations already applied. */
   balanceVersion?: number;
   /** Completed one-time cleanup schema marker, required for protected server recycling. */
