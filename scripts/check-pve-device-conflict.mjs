@@ -1,5 +1,5 @@
 // #125/#466: separate browser module instances and persistent per-device WAL.
-// Only Supabase transport and verified identity are simulated.
+// Mock Supabase transport and identity. Scope deterministic clocks and rolls to selected clients.
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 
@@ -26,7 +26,7 @@ const bundle = await build({
     }));
   }}],
 });
-const instantiate = new Function('module','localStorage','transport','Math',bundle.outputFiles[0].text);
+const instantiate = new Function('module','localStorage','transport','Math','Date',bundle.outputFiles[0].text);
 const storage = () => {
   const values = new Map();
   return {
@@ -35,9 +35,9 @@ const storage = () => {
     removeItem: key => values.delete(key),
   };
 };
-function boot(disk, transport, math = Math) {
+function boot(disk, transport, math = Math, clock = Date) {
   const module = {exports:{}};
-  instantiate(module,disk,transport,math);
+  instantiate(module,disk,transport,math,clock);
   return module.exports;
 }
 
@@ -71,13 +71,26 @@ function campaignWin(game, state, material) {
   return {victory, check};
 }
 
+// Two independent clients can choose the same millisecond for the same CAS base.
+// Scope the clock to these module instances, without altering the host process.
+class SameTick extends Date {
+  static now() { return Date.parse('2026-12-01T12:00:00.000Z'); }
+  constructor(...args) { super(...(args.length ? args : [SameTick.now()])); }
+}
+const wire = value => JSON.parse(JSON.stringify(value));
+const observations = new Map();
+
 const conflictCases = [
+  'belt:ownFirst', 'belt:peerFirst',
   'belt:ok', 'belt:before', 'belt:lost', 'belt:timeout', 'belt:other',
   'revision', 'gold', 'gems', 'lostAck', 'legacy', 'legacyAck', 'unchanged',
   'inflight', 'reload', 'inflightPurchase', 'inflightMismatch', 'inflightExternal', 'inflightRefresh',
 ].map(change => ({change}));
 
 for (const {change, material} of [...conflictCases, ...campaignCases]) {
+  const race = change === 'belt:ownFirst' || change === 'belt:peerFirst';
+  const clock = race ? SameTick : Date;
+  const requests = [];
   const disk = storage();
   let attempts = 0;
   let release;
@@ -105,9 +118,12 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
               if (change === 'belt:before') return {error:{message:'offline before commit'}};
             }
             assert.deepEqual(Object.keys(filters).sort(),['gems','gold','id','updated_at']);
-            if (Object.entries(filters).some(([key,value])=>row[key]!==value)) return {data:null};
-            Object.assign(row,columns);
-            if (held && change === 'belt:lost') return {error:{message:'lost autosave reply'}};
+            const matches = Object.entries(filters).every(([key,value])=>row[key]===value);
+            if (race) requests.push({held: !!held, matches, request: wire({filters, columns})});
+            if (matches) Object.assign(row, race ? wire(columns) : columns);
+            // Lose the pending device's reply even if its CAS lost the race.
+            if (held && (race || change === 'belt:lost')) return {error:{message:'lost autosave reply'}};
+            if (!matches) return {data:null};
             if (held && change === 'belt:timeout') throw Error('timeout after autosave commit');
             if (['replyLost', 'xpConflict', 'lostAck', 'legacyAck'].includes(change)) return {error:{message:'simulated reply loss'}};
           }
@@ -116,9 +132,9 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
       };
     },
   };
-  const first = boot(storage(),transport);
+  const first = boot(storage(),transport,Math,clock);
   const math = Object.create(Math);
-  const second = boot(disk,transport,math);
+  const second = boot(disk,transport,math,clock);
   const hero = first.createInitialGame();
   const initial = change.startsWith('belt:')
     ? first.putInBelt(hero, 'potion_hp_1', first.beltContext(hero, 0)) : hero;
@@ -132,9 +148,13 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
     // victory is journaled, then vary only the fate of that earlier write.
     const paid = second.spendStones(b.state, second.PVE_STONE_COST);
     assert.ok(await second.saveCloudSave(playerId, paid));
+    // Both devices read the same paid revision before either potion write.
+    const peer = race ? await load(first) : null;
+    const sendPeer = () => first.saveCloudSave(playerId, first.consumeBelt(peer.state, 0));
     const used = second.consumeBelt(paid, 0);
     assert.equal(used.belt[0].qty, 2);
     const enemy = second.generateChapter(used.currentChapter).enemies[0];
+    if (race) math.random = () => 0.9;
     const victory = second.recordBattleResult(used, enemy, {gold:enemy.rewardGold, xp:enemy.rewardXp});
     pending = new Promise(resolve => { release = resolve; });
     const sent = new Promise(resolve => { markSent = resolve; });
@@ -148,6 +168,7 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
     await sent;
     assert.ok(second.stagePveVictoryJournal(playerId, victory, used.player));
     const evidence = disk.getItem(key);
+    if (change === 'belt:peerFirst') assert.equal(await sendPeer(), true);
     if (change === 'belt:other') {
       const other = await load(first);
       assert.ok(await first.saveCloudSave(playerId, {...other.state, appearance:'m1'}));
@@ -155,6 +176,20 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
     release();
     assert.equal(await finished, change === 'belt:ok' ? 'saved' : 'error');
     controller.stop();
+    if (race) {
+      if (change === 'belt:ownFirst') assert.equal(await sendPeer(), false);
+      // Ignore the preceding stone payment. Only the first potion update commits.
+      const pair = requests.slice(1);
+      assert.deepEqual(pair.map(r => r.matches), [true, false]);
+      assert.equal(pair[0].held, change === 'belt:ownFirst');
+      assert.notEqual(pair[0].held, pair[1].held);
+      assert.deepEqual(pair[0].request, pair[1].request);
+      const request = pair[0].request;
+      assert.equal(request.filters.updated_at, JSON.parse(evidence).baseRevision);
+      assert.notEqual(request.columns.updated_at, request.filters.updated_at);
+      assert.deepEqual(wire(row), {id: playerId, ...request.columns});
+      observations.set(change, {request, row: wire(row), journal: JSON.parse(evidence)});
+    }
 
     // Reproduction, not an authorization to rebase a pending victory.
     // Losing the ACK after commit currently blocks automatic recovery.
@@ -163,8 +198,16 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
     const committed = structuredClone(row);
     if (change === 'belt:other') assert.equal(row.game_state.appearance, 'm1');
     const writes = attempts;
-    const fresh = boot(disk, transport);
-    const result = await fresh.recoverPveVictoryOnBoot(playerId, await load(fresh));
+    const fresh = boot(disk, transport, Math, clock);
+    const profile = await load(fresh);
+    if (race) {
+      const {row: expected} = observations.get(change);
+      assert.deepEqual(wire(profile.savedGameState), expected.game_state);
+      assert.equal(profile.saveRevision, expected.updated_at);
+      assert.equal(profile.walletGold, expected.gold);
+      assert.equal(profile.walletGems, expected.gems);
+    }
+    const result = await fresh.recoverPveVictoryOnBoot(playerId, profile);
     assert.equal(row.game_state.belt[0].qty, change === 'belt:other' ? 3 : 2);
     assert.equal(row.game_state.chapterWins, confirmed ? 1 : 0);
     assert.equal(row.gold, confirmed ? victory.player.gold : paid.player.gold);
@@ -325,3 +368,9 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
   assert.equal(attempts,writes+(change==='unchanged'?1:0));
   console.log('PASS two-device victory WAL:',change);
 }
+
+// Even full JSON, wallet, proposed revision and exactly one successful change
+// cannot identify the winning device. Never treat this match as a receipt.
+assert.equal(observations.size, 2);
+assert.deepEqual(observations.get('belt:ownFirst'), observations.get('belt:peerFirst'));
+console.log('PASS #466 identical autosave evidence, opposite CAS winners, both journals retained');
