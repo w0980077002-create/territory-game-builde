@@ -8,6 +8,40 @@ class Handler(SimpleHTTPRequestHandler):
         asset=os.path.join(os.getcwd(),'public',path.lstrip('/').split('?')[0])
         return asset if os.path.isfile(asset) else super().translate_path(path)
     def log_message(self,*args): pass
+
+def check_equipment_return(page, url, lang):
+    # Start with a synthetic first win. Real screens and store, fixture routing and combat.
+    page.goto(url + '?after-win')
+    open_gear = page.get_by_test_id('battle-open-equipment')
+    open_gear.wait_for()
+    before = page.evaluate('window.__journey()')
+    assert before['wins'] == 1 and before['inBag'] == 1 and before['next']
+    assert before['stones'] >= 2 * before['cost'] > 0
+    open_gear.tap()
+    page.locator('.gear-bag-tile').tap()
+    assert page.evaluate('window.__journey()') == before
+    page.locator('.gear-action-equip').tap()
+    equipped = page.evaluate('window.__journey()')
+    assert equipped['weapon'] == 'fixture-sword' and equipped['inBag'] == 0
+    assert equipped['attack'] > before['attack']
+    for key in ('stones', 'next', 'wins'):
+        assert equipped[key] == before[key]
+
+    page.get_by_test_id('equipment-campaign-return').get_by_role('button').tap()
+    fight = page.locator('.journey-encounter').get_by_role('button', name='Fight' if lang=='en' else 'Бой')
+    fight.wait_for()
+    stats = page.get_by_test_id('battle-preparation-journey').inner_text()
+    assert ('Attack: ' if lang == 'en' else 'Атака: ') + str(equipped['attack']) in stats
+    assert page.evaluate('window.__journey()') == equipped
+    assert page.get_by_test_id('fixture-fight').count() == 0
+    # Dispatch both clicks in the same task before React can replace the button.
+    fight.evaluate('(button) => { button.click(); button.click() }')
+    combat = page.get_by_test_id('fixture-fight')
+    assert combat.inner_text() == 'stage'
+    assert combat.get_attribute('data-enemy') == before['next']
+    assert page.evaluate('window.__journey()') == dict(equipped, stones=before['stones']-before['cost'])
+
+
 server=ThreadingHTTPServer(('127.0.0.1',0),partial(Handler,directory='/tmp'))
 threading.Thread(target=server.serve_forever,daemon=True).start()
 with sync_playwright() as p:
@@ -59,6 +93,8 @@ with sync_playwright() as p:
             assert saved==page.evaluate('JSON.stringify(Object.entries(localStorage).filter(([k])=>!["territory_cave_playtest_checkpoint_v1","territory_cave_playtest_checkpoint_v1:fixture","territory_cave_sandbox_v1"].includes(k)).sort())')
             page.reload();page.get_by_role('tab',name='Dark Cave' if lang=='en' else 'Тёмная пещера').click()
             page.get_by_role('button',name='Set out' if lang=='en' else 'В путь').wait_for()
+            check_equipment_return(page, page.url, lang)
+            assert not errors, errors
             page.goto(f'http://127.0.0.1:{server.server_port}/territory-journey-after.html?boss')
             assert page.locator('.journey-encounter__eyebrow').inner_text()
             assert page.locator('.journey-encounter').count() == 1
@@ -83,4 +119,4 @@ with sync_playwright() as p:
     page.close()
     browser.close()
 server.shutdown()
-print('Campaign/trial browser checks passed: actual BattleScreen, synthetic transport, 320/360/390/430, RU/EN.')
+print('Campaign/trial browser checks passed: equipment return, single campaign debit, simulated combat and transport, 320/360/390/430, RU/EN.')
