@@ -124,13 +124,14 @@ export const supabase = {
       update(columns) { patch=columns; return this; },
       async maybeSingle() {
         if (filters.id !== id) throw Error('Missing owner');
+        if (!patch) window.campaignReads++;
         const row = JSON.parse(sessionStorage.row);
         if (patch) {
           if (['updated_at','gold','gems'].some(key => filters[key] !== row[key])) return {data:null};
           Object.assign(row,patch);
           sessionStorage.row = JSON.stringify(row);
           sessionStorage.writes = Number(sessionStorage.writes || 0) + 1;
-          if (location.search === '?lost') return {error:{message:'Simulated lost response'}};
+          if (new URLSearchParams(location.search).has('lost')) return {error:{message:'Simulated lost response'}};
         }
         return {data:row};
       },
@@ -146,14 +147,21 @@ import {LanguageProvider} from './src/game/i18n';
 import {useGame} from './src/game/actions';
 import {createInitialGame, generateChapter, PVE_STONE_COST} from './src/game/engine';
 import {spendStones} from './src/game/progression';
+import {beltContext, putInBelt} from './src/game/belt';
 import {loadCloudSave} from './src/game/cloud';
 import {recoverPveVictoryOnBoot, pendingPveVictoryJournal} from './src/game/pveVictoryRecovery';
 
 window.__events=[];
 const id='fixture-pve';
+window.campaignReads=0;
 async function start() {
   if (!sessionStorage.row) {
-    const game=createInitialGame();
+    let game=createInitialGame();
+    if (new URLSearchParams(location.search).has('belt')) {
+      // Move the starter stack only once, never replenish on reload.
+      game=putInBelt(game,'potion_hp_1',beltContext(game,0));
+      if (!game) throw Error('Starter potion unavailable');
+    }
     sessionStorage.row=JSON.stringify({id,game_state:game,gold:game.player.gold,gems:game.player.gems,
       updated_at:'2026-11-04T06:00:00.000Z'});
   }
