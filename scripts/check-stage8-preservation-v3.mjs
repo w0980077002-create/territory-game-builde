@@ -213,7 +213,28 @@ try{
   // Rehearse the documented rollback without changing inventory or the CAS token.
   await db.exec(hotfix);
   assert.deepEqual(await snapshot(),pair);
-  await db.exec(uniqueness);
+  // #568 production apply: atomic duplicate check + patch, automatic rollback.
+  const apply=load('staged/territory_stage8_material_uniqueness_547_apply.sql');
+  const guardHash=async()=>(await one(
+    "SELECT md5(prosrc) h FROM pg_proc WHERE oid='territory_private.stage8_preserve_state_v3(jsonb,integer,uuid)'::regprocedure")).h;
+  assert.ok(apply.includes(uniqueness.slice(uniqueness.indexOf('  append_material'),uniqueness.indexOf('BEGIN\n  SELECT md5'))),
+    'Apply script must embed the reviewed #568 patch text');
+  assert.equal(await guardHash(),'96f798aca293251a857bd14853d958ee');
+  await save(owner,state(61,[first,next,first])); // legal before #568, the case it closes
+  const withDuplicate=await snapshot();
+  await assert.rejects(()=>db.exec(apply),/stage8_duplicate_ids_present: players=1 extra_entries=1/);
+  if(pgMode) await db.exec('RESET statement_timeout; RESET lock_timeout');
+  assert.equal(await guardHash(),'96f798aca293251a857bd14853d958ee','Rolled back: guard unchanged');
+  assert.deepEqual(await snapshot(),withDuplicate,'Rolled back: duplicate save untouched, nothing deleted');
+  await save(owner,pair.game_state);
+  const clean=await snapshot();
+  await db.exec(apply);
+  assert.equal(await guardHash(),'a8ba3182e0dd2b6c18e414c7e5f843a0');
+  await db.exec(apply); // re-run is a no-op
+  assert.equal(await guardHash(),'a8ba3182e0dd2b6c18e414c7e5f843a0');
+  assert.deepEqual((await snapshot()).game_state,clean.game_state,'Apply never rewrites saves');
+  await assert.rejects(()=>save(owner,state(61,[first,first])),/stage8_duplicate_item/);
+  console.log('PASS #568 apply: duplicate present -> full rollback, guard and saves unchanged; clean -> patched; re-run no-op');
   if(pgMode){
     // Synthetic gear at the incident's registry size, never copied player data.
     await db.exec('BEGIN');
