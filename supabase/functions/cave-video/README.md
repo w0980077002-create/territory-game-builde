@@ -10,6 +10,26 @@
 - Зону VIKING VS ROME не использовать. Обработчик принимает postback только с `zone`, равным этому значению.
 - Статус: в production выключено, до проверки на реальном телефоне и отдельного решения владельца.
 
+## Готовый набор для тестового окружения
+
+Нужен отдельный проект Supabase: не рабочий `wmyrdpbwlkzsktnhookx` и не VIKING VS ROME. Запуск на машине владельца с авторизованным Supabase CLI:
+
+```
+TERRITORY_ADS_TEST_CONFIRM=isolated TEST_DB_URL='<строка подключения к тестовой базе>' \
+  scripts/territory-ads-test-env.sh <ref тестового проекта>
+```
+
+Скрипт отказывается работать с рабочим проектом и с VVR. Он выполняет:
+- SQL: `supabase/test-env/territory_ads_fixture.sql`, кошелёк Тёмных камней, `territory_cave_video_v1.sql`;
+- генерирует ключ в локальный файл с правами 0600, ключ не печатается;
+- задаёт Edge-секреты (зона `12491928`, ключ, `TERRITORY_VIDEO_ENABLED=true`) только на тестовом проекте;
+- развёртывает `cave-video` с `--no-verify-jwt`;
+- запускает `scripts/territory-ads-postback-smoke.mjs`.
+
+URL для postback с ключом записывается в файл рядом с ключом, оттуда его вставляют в кабинет Monetag. Клиентская сборка не меняется, реклама в production выключена.
+
+Для одного оплачиваемого цикла в smoke-тесте задать `TERRITORY_ADS_PLAYER_JWT` и `TERRITORY_ADS_PLAYER_ID` тестового игрока. У игрока должна быть строка в `players` с `telegram_id > 0` и кошельком. Без них проверяются только отказы и доставка postback. В CI тот же тест идёт локально: `node scripts/territory-ads-postback-smoke.mjs --local`.
+
 ## Настройка на изолированном проекте
 
 1. В кабинете издателя Monetag создать отдельную площадку Telegram Mini App для TERRITORY и зону Rewarded Interstitial. Проверить условия площадки, согласие и конфиденциальность. Для другой игры использовать отдельные идентификаторы и ключи.
