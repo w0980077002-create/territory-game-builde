@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { isDeepStrictEqual } from 'node:util';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
@@ -10,11 +11,16 @@ const potion = { id: 'duplicate-id', type: 'potion', name: 'Health', rarity: 'co
 const arena = { ...potion, type: 'arena', arenaEffect: 'heal_small', qty: 2 };
 const stronger = { ...potion, effect: { ...potion.effect, value: 100 }, qty: 1 };
 const lot = (qty, extra = {}) => ({ ...potion, ...extra, qty });
+const rare = lot(6, { rarity: 'rare' });
+const arenaLarge = { ...arena, arenaEffect: 'heal_large', qty: 7 };
 const initial = [
-  ['a', { inventory: [potion, lot(2), arena, stronger, { type: 'equipment' }], belt: [lot(4), null] }],
+  ['a', { inventory: [potion, lot(2), arena, arenaLarge, stronger, rare, { type: 'equipment' }], belt: [lot(4), null] }],
   ['b', { inventory: [lot(5)], belt: [] }],
   ['empty', { inventory: [], belt: [] }],
   ['malformed', { inventory: {}, belt: [lot('3'), lot(-2), lot(1.5), lot(0), false, null] }],
+  ['bad-rarity', { inventory: [lot(1, { rarity: 'junk' })], belt: [] }],
+  ['missing-name', { inventory: [lot(1, { name: undefined })], belt: [] }],
+  ['bad-arena-effect', { inventory: [lot(1, { type: 'arena', arenaEffect: 7 })], belt: [] }],
   ['missing', {}],
 ];
 const load = players => `TRUNCATE public.players;
@@ -62,9 +68,20 @@ const [before, moved, shifted] = snapshots;
 assert.deepEqual(moved, before);
 assert.notDeepEqual(shifted, before, 'equal global stock must not hide a transfer between players');
 const byId = new Map(before.map(row => [row.player_id, row]));
-assert.deepEqual(byId.get('a').stocks.map(x => x.quantity).sort(), ['1', '2', '9']);
+const stocks = byId.get('a').stocks;
+const expectedStocks = [[potion, '9'], [stronger, '1'], [rare, '6'], [arena, '2'], [arenaLarge, '7']];
+assert.equal(stocks.length, expectedStocks.length);
+for (const [item, quantity] of expectedStocks) {
+  const { type, name, rarity, effect, arenaEffect = null } = item;
+  const expected = { kind: { type, name, rarity, effect, arenaEffect }, quantity };
+  assert.ok(stocks.some(stock => isDeepStrictEqual(stock, expected)),
+    `Missing stock ${JSON.stringify(expected)}`);
+}
 assert.deepEqual(byId.get('b').stocks.map(x => x.quantity), ['5']);
 assert.deepEqual(byId.get('empty'), { player_id: 'empty', invalid_sections: 0, invalid_entries: 0, stocks: [] });
 assert.deepEqual(byId.get('malformed'), { player_id: 'malformed', invalid_sections: 1, invalid_entries: 5, stocks: [] });
+for (const player_id of ['bad-rarity', 'missing-name', 'bad-arena-effect']) {
+  assert.deepEqual(byId.get(player_id), { player_id, invalid_sections: 0, invalid_entries: 1, stocks: [] });
+}
 assert.equal(byId.get('missing').invalid_sections, 2);
 console.log('PASS #466 read-only consumable snapshot: duplicate lots, belt transfer, cross-player drift, malformed saves');
