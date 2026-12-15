@@ -1,6 +1,7 @@
 import { refreshGoose } from '@/game/goose/api';
 import { refreshFortuneVip } from '@/game/fortuneVip';
-import { captureGameEvent } from '@/game/analytics';
+import { captureGameEvent, noteStarterProgress } from '@/game/analytics';
+import { getStarterDoneIds } from '@/game/starterJourney';
 import { Suspense, lazy, useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useAuth, type AuthUser } from '@/game/auth';
@@ -256,6 +257,11 @@ function GameShell({ user, isAdmin }: { user: AuthUser; isAdmin: boolean }) {
       });
     };
   }, [loaded, screen]);
+  // Newcomer funnel: each read-only starter milestone once per device.
+  const starterDone = loaded ? getStarterDoneIds(game).join(',') : '';
+  useEffect(() => {
+    if (loaded) noteStarterProgress(starterDone ? starterDone.split(',') : []);
+  }, [loaded, starterDone]);
 
 
   // Preload only when the device has spare resources. On budget Telegram

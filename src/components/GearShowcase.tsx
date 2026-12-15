@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { enPlural, ruPlural } from '@/game/plural';
 import { useStore } from '@/game/store';
 import { useGame, equipItem, unequipItem } from '@/game/actions';
 import { captureGameEvent } from '@/game/analytics';
@@ -535,7 +536,7 @@ export function GearShowcase({ userId, onForge }: { userId: string; onForge?: (e
               : (language === 'en' ? 'Salvage multiple' : 'Разобрать несколько')}
           </button>
           <div className="gear-bag-count"><strong>{equipment.length}</strong>
-            <span>{language === 'en' ? 'items' : 'вещей'}</span>
+            <span>{language === 'en' ? enPlural(equipment.length, 'item', 'items') : ruPlural(equipment.length, 'вещь', 'вещи', 'вещей')}</span>
           </div>
           <div className="gear-bag-sort">
             <label htmlFor="gear-sort">{language === 'en' ? 'Sort' : 'Сортировка'}</label>
@@ -556,8 +557,12 @@ export function GearShowcase({ userId, onForge }: { userId: string; onForge?: (e
               : (language === 'en' ? 'Stack similar gear' : 'Сгруппировать одинаковые')}
           </button>
           <span aria-live="polite">{stackSimilar
-            ? (language === 'en' ? `${equipmentGroups.length} groups · ${displayed.length} items` : `${equipmentGroups.length} групп · ${displayed.length} вещей`)
-            : (language === 'en' ? `${displayed.length} individual items` : `${displayed.length} отдельных вещей`)}</span>
+            ? (language === 'en'
+              ? `${equipmentGroups.length} ${enPlural(equipmentGroups.length, 'group', 'groups')} · ${displayed.length} ${enPlural(displayed.length, 'item', 'items')}`
+              : `${equipmentGroups.length} ${ruPlural(equipmentGroups.length, 'группа', 'группы', 'групп')} · ${displayed.length} ${ruPlural(displayed.length, 'вещь', 'вещи', 'вещей')}`)
+            : (language === 'en'
+              ? `${displayed.length} individual ${enPlural(displayed.length, 'item', 'items')}`
+              : `${displayed.length} ${ruPlural(displayed.length, 'отдельная вещь', 'отдельные вещи', 'отдельных вещей')}`)}</span>
         </div>
         <div className="gear-filter-strip" role="group" aria-label={language === 'en' ? 'Filter equipment by slot' : 'Фильтр по типу экипировки'}>
           {filters.map((slot) => (
@@ -604,8 +609,8 @@ export function GearShowcase({ userId, onForge }: { userId: string; onForge?: (e
           </div>
           {batchConfirm && <div role="group" className="mt-3 rounded-lg border border-red-400/50 bg-black/40 p-3">
             <p className="text-xs font-semibold">{language==='en'
-              ? `Destroy ${batchSelected.length} items permanently for ${batchTotal} forge materials?`
-              : `Навсегда уничтожить ${batchSelected.length} вещей и получить ${batchTotal} материалов кузницы?`}</p>
+              ? `Destroy ${batchSelected.length} ${enPlural(batchSelected.length, 'item', 'items')} permanently for ${batchTotal} forge materials?`
+              : `Навсегда уничтожить ${batchSelected.length} ${ruPlural(batchSelected.length, 'вещь', 'вещи', 'вещей')} и получить ${batchTotal} материалов кузницы?`}</p>
             <div className="mt-2 flex gap-2">
               <button type="button" onClick={()=>void runBatch()} disabled={busy}
                 className="rounded-lg border border-red-400/70 bg-red-900/60 px-3 py-2 text-xs font-bold">
