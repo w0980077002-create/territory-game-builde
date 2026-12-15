@@ -11,14 +11,33 @@ export type VisualQuality = 'high' | 'low';
  */
 export class CaveVisualBudget {
   quality: VisualQuality;
+  /** Canvas resolution cap. On a slow device it drops once to 1 and stays there for the
+   * session: switching back would resize the canvas and visibly change sharpness.
+   * Measured 4x CPU throttle, 360px DPR 2: fight 13 -> 33 fps, boss 12 -> 28 fps. */
+  maxPixelRatio: number;
   private samples = 0;
   private cost = 0;
-  constructor(memory = 8) { this.quality = memory <= 2 ? 'low' : 'high'; }
-  sample(ms: number) {
+  private frames = 0;
+  private interval = 0;
+  constructor(memory = 8) {
+    this.quality = memory <= 2 ? 'low' : 'high';
+    this.maxPixelRatio = memory <= 2 ? 1 : 2;
+  }
+  /** `ms`: drawing time. `frameMs`: interval between frames, which also catches
+   * slow GPU rasterisation that drawing time alone does not show. */
+  sample(ms: number, frameMs?: number) {
+    if (frameMs !== undefined && frameMs > 0 && frameMs < 250) {
+      this.interval += frameMs;
+      if (++this.frames >= 90) {
+        // Under 25 fps; a 30 fps battery-saver cap stays at full sharpness.
+        if (this.interval / this.frames > 40) this.maxPixelRatio = 1;
+        this.interval = this.frames = 0;
+      }
+    }
     this.cost += Math.min(100, Math.max(0, ms));
     if (++this.samples < 90) return;
     const mean = this.cost / this.samples;
-    if (mean > 11) this.quality = 'low';
+    if (mean > 11) { this.quality = 'low'; this.maxPixelRatio = 1; }
     else if (mean < 4) this.quality = 'high';
     this.cost = this.samples = 0;
   }

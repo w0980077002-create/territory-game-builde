@@ -230,7 +230,7 @@ export function CaveExpeditionPreview({ assetUrl = defaultUrl, onExit, onCity, o
         advanceRealtime(w, dt); audio.current?.tick(w);
         const node = canvas.current;
         if (node && art.current) {
-          const box = node.getBoundingClientRect(), ratio = Math.min(devicePixelRatio || 1, 2);
+          const box = node.getBoundingClientRect(), ratio = Math.min(devicePixelRatio || 1, budget.maxPixelRatio);
           const width = Math.round(box.width * ratio), height = Math.round(box.height * ratio);
           if (width && height) {
             if (node.width !== width || node.height !== height) { node.width = width; node.height = height; }
@@ -239,7 +239,7 @@ export function CaveExpeditionPreview({ assetUrl = defaultUrl, onExit, onCity, o
               const drawingAt = performance.now();
               context.setTransform(node.width / 430, 0, 0, node.width / 430, 0, 0);
               render(context, w, art.current, node.height * 430 / node.width, en, motion.matches, lobbyTime, budget.quality);
-              budget.sample(performance.now() - drawingAt);
+              budget.sample(performance.now() - drawingAt, dt * 1000);
             }
             // The spark is a real place on the road: its touch target follows the camera every frame.
             if (rune.current) rune.current.style.transform = `translate3d(${(runeX(w) - w.cameraX) / 430 * box.width - 37}px,0,0)`;
