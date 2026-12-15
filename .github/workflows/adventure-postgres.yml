@@ -33,6 +33,8 @@ on:
       - 'scripts/*rune*'
       - 'scripts/*arena*'
       - 'scripts/fixtures/**'
+      - 'scripts/sql/consumable_balance_preflight.sql'
+      - 'scripts/check-consumable-balance-preflight.mjs'
       - 'package*.json'
       - '.github/workflows/adventure-postgres.yml'
   push:
@@ -82,6 +84,12 @@ jobs:
           npm run build
       - name: Ensure PostgreSQL client is available
         run: command -v psql || (sudo apt-get update && sudo apt-get install -y postgresql-client)
+      - name: Compare synthetic bag and belt snapshots on PostgreSQL 17
+        env:
+          PGPASSWORD: postgres
+        run: |
+          createdb -h 127.0.0.1 -U postgres territory_consumable_snapshot_ci
+          node scripts/check-consumable-balance-preflight.mjs --pg17-ci
       - name: Test one Cave client PvE run and Dark Stones in disposable PGlite
         run: |
           node scripts/check-cave-client-pve-sql.mjs
