@@ -57,6 +57,12 @@ pending[0].onerror();assert.equal(animationImage(images,'08_armored_boar'),undef
 animationImage(images,'04_club_raider');controller.abort();assert.equal(pending[1].src,'');assert.equal(pending[1].onload,null);
 const budget=new CaveVisualBudget();for(let i=0;i<90;i++)budget.sample(14);assert.equal(budget.quality,'low');
 for(let i=0;i<90;i++)budget.sample(2);assert.equal(budget.quality,'high');assert.equal(new CaveVisualBudget(2).quality,'low');
+// Slow device: resolution drops once and never oscillates back; 30 fps battery saver keeps DPR 2.
+assert.equal(budget.maxPixelRatio,1,'heavy drawing lowers canvas resolution');assert.equal(new CaveVisualBudget(2).maxPixelRatio,1);
+const gpu=new CaveVisualBudget();for(let i=0;i<90;i++)gpu.sample(2,34);assert.equal(gpu.maxPixelRatio,2,'30 fps cap stays sharp');
+for(let i=0;i<90;i++)gpu.sample(2,60);assert.equal(gpu.maxPixelRatio,1,'slow raster lowers resolution');
+for(let i=0;i<900;i++)gpu.sample(1,16);assert.equal(gpu.maxPixelRatio,1,'no return to DPR 2 in the session');
+const fast=new CaveVisualBudget();for(let i=0;i<900;i++)fast.sample(3,16.7);assert.equal(fast.maxPixelRatio,2);
 
 // Rendering/VFX/quality cannot change simulation state or consume combat RNG.
 function run(withArt) {
