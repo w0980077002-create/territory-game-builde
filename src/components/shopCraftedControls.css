@@ -445,3 +445,9 @@
 .viking-screen--shop.territory-shop-approved .territory-shop-product__stepper output {
   color:#fff0ce;
 }
+
+/* 320px: «Снаряжение» was cut to «Снаряжени» beside its icon in an 84px tab.
+   Icon above label, slimmer side padding; same art, colours and actions. */
+@media(max-width:359px){
+  .viking-screen--shop.territory-shop-approved .territory-shop-tab {flex-direction:column;gap:1px;padding:4px 3px;line-height:1.05;}
+}
