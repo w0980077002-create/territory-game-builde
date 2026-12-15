@@ -470,6 +470,11 @@
   .gear-bag-grid { grid-template-columns: repeat(4, minmax(0,1fr)); }
   .gear-bag-toolbar { gap: 4px; }
   .gear-bag-salvage { padding: 5px 7px; font-size: 11px; }
+  /* 320px: salvage + count + sort were 20px wider than the bag; "Сортировка" was cut. */
+  .gear-bag-salvage { padding-inline: 5px; gap: 3px; }
+  .gear-bag-count { min-width: 40px; }
+  .gear-bag-sort { min-width: 0; flex: 0 1 84px; }
+  .gear-bag-sort select { padding-right: 15px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .gear-equipped-slot,.gear-bag-tile { transition: none; }

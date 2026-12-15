@@ -6,7 +6,7 @@ import {build} from 'esbuild';
 
 const bundle = await build({
   stdin: {
-    contents: `export * from './src/game/analytics'; export * from './src/game/starterJourney';`,
+    contents: `export * from './src/game/analytics'; export * from './src/game/starterJourney'; export * from './src/game/plural';`,
     resolveDir: process.cwd(),
   },
   bundle: true, platform: 'node', format: 'cjs', write: false,
@@ -77,10 +77,13 @@ assert.doesNotMatch(hint, /animate-pulse/, 'first-fight call stays opaque');
 assert.match(hint, /max-w-\[140px\] self-end/, 'first-fight call is wider than the 26% enemy column');
 assert.equal((home.match(/className=\{starterNext \? 'hidden' : ''\} label=\{t\('(battleSpeed|autoBattle)'\)\}/g) ?? []).length, 2,
   'speed/auto yield room to the newcomer goal while the starter path is shown');
-const battle = fs.readFileSync('src/components/BattleScreen.tsx', 'utf8');
-const ruFights = new Function(`return ${battle.match(/const ruFights = ([^;]+);/)[1].replace(": number", "")}`)();
-assert.deepEqual([1, 2, 4, 5, 11, 12, 21, 22, 25].map(ruFights), ['бой', 'боя', 'боя', 'боёв', 'боёв', 'боёв', 'бой', 'боя', 'боёв'], 'До босса: 4 боя');
+const forms = n => a.ruPlural(n, 'бой', 'боя', 'боёв');
+assert.deepEqual([0, 1, 2, 4, 5, 11, 12, 14, 21, 22, 25, 101, 111].map(forms),
+  ['боёв', 'бой', 'боя', 'боя', 'боёв', 'боёв', 'боёв', 'боёв', 'бой', 'боя', 'боёв', 'бой', 'боёв'], 'До босса: 4 боя');
+assert.deepEqual([1, 2].map(n => a.enPlural(n, 'item', 'items')), ['item', 'items']);
+assert.match(fs.readFileSync('src/components/BattleScreen.tsx', 'utf8'), /ruPlural\(chapter\.enemies\.length - nextIndex, 'бой', 'боя', 'боёв'\)/);
+assert.doesNotMatch(fs.readFileSync('src/components/GearShowcase.tsx', 'utf8'), /групп · \$\{displayed\.length\} вещей|'items' : 'вещей'/, 'bag counts agree with the number');
 assert.match(fs.readFileSync('src/components/InventoryScreen.tsx', 'utf8'), /chapterWins \+ '\/' \+ \(chapter\.winsNeeded \+ 1\)/,
   'Inventory chapter progress counts the boss like the Battle screen (1/6, not 1/5)');
-console.log('PASS #136 first screen: goal and first-fight call readable at 320px, RU fight plural, one chapter counter');
+console.log('PASS #136 first screen: goal and first-fight call readable at 320px, RU/EN count forms, one chapter counter');
 console.log('PASS #567 funnel analytics: stable anonymous install, D1/D7/D30 day counter, enumerated entry channel, starter steps once per device');

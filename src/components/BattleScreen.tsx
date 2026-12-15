@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ruPlural } from '@/game/plural';
 import { Check, Lock, Crown, Swords, Mountain, Heart, Sword as SwordIcon, ShoppingBag, Shirt, ScrollText, ChevronRight } from 'lucide-react';
 import { useStore } from '@/game/store';
 import { useGame } from '@/game/actions';
@@ -30,10 +31,6 @@ const CaveExpeditionPreview = lazy(() =>
 const ServerAdventureScreen = lazy(() =>
   import('./pve/ServerAdventureScreen').then(({ ServerAdventureScreen }) => ({ default: ServerAdventureScreen })));
 // Independent: the old campaign, Trials, and server-operated Dark Cave.
-
-/** «1 бой», «2–4 боя», «5+ боёв» (11–14 → боёв). */
-const ruFights = (n: number) => n % 10 === 1 && n % 100 !== 11 ? 'бой'
-  : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? 'боя' : 'боёв';
 export type BattleView = 'campaign' | 'trial' | 'cave';
 
 interface Props {
@@ -369,7 +366,7 @@ export function BattleScreen({ userId, view, onView, autoStart, onAutoStartHandl
                     ? (language === 'en' ? 'Boss unlocked — final fight!' : 'Босс открыт — решающий бой!')
                     : (language === 'en'
                       ? `To the boss: ${chapter.enemies.length - nextIndex} ${chapter.enemies.length - nextIndex === 1 ? 'fight' : 'fights'}`
-                      : `До босса: ${chapter.enemies.length - nextIndex} ${ruFights(chapter.enemies.length - nextIndex)}`)}
+                      : `До босса: ${chapter.enemies.length - nextIndex} ${ruPlural(chapter.enemies.length - nextIndex, 'бой', 'боя', 'боёв')}`)}
                 </strong>
                 <p className="text-[11px] leading-snug text-amber-100/85">
                   {nextIndex === chapter.enemies.length
