@@ -82,6 +82,9 @@ assert.deepEqual([0, 1, 2, 4, 5, 11, 12, 14, 21, 22, 25, 101, 111].map(forms),
   ['боёв', 'бой', 'боя', 'боя', 'боёв', 'боёв', 'боёв', 'боёв', 'бой', 'боя', 'боёв', 'бой', 'боёв'], 'До босса: 4 боя');
 assert.deepEqual([1, 2].map(n => a.enPlural(n, 'item', 'items')), ['item', 'items']);
 assert.match(fs.readFileSync('src/components/BattleScreen.tsx', 'utf8'), /ruPlural\(chapter\.enemies\.length - nextIndex, 'бой', 'боя', 'боёв'\)/);
+const fight = fs.readFileSync('src/components/pve/PveFight.tsx', 'utf8');
+assert.match(fight, /ruPlural\(victoryJourney\.fightsUntilBoss, 'бой', 'боя', 'боёв'\)/, 'victory card: «До босса главы: 4 боя»');
+assert.match(fight, /'Победы до босса: '/, 'victory 1/5 counts fights before the boss, unlike the 1/6 chapter bar');
 assert.doesNotMatch(fs.readFileSync('src/components/GearShowcase.tsx', 'utf8'), /групп · \$\{displayed\.length\} вещей|'items' : 'вещей'/, 'bag counts agree with the number');
 assert.match(fs.readFileSync('src/components/InventoryScreen.tsx', 'utf8'), /chapterWins \+ '\/' \+ \(chapter\.winsNeeded \+ 1\)/,
   'Inventory chapter progress counts the boss like the Battle screen (1/6, not 1/5)');

@@ -1,4 +1,5 @@
 import { GooseCompanion } from '@/components/GooseCompanion';
+import { enPlural, ruPlural } from '@/game/plural';
 import { GOOSE_ID } from '@/game/followers';
 import { newGooseMemory, type GooseAction } from '@/game/goose/brain';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
@@ -1117,8 +1118,8 @@ function OutcomePanel({ outcome, kind, victoryJourney, gearOpportunity, equipped
                   {victoryJourney.fightsUntilBoss === 0
                     ? (language === 'en' ? '⚔️ Chapter boss unlocked!' : '⚔️ Босс главы открыт!')
                     : (language === 'en'
-                      ? `⚔️ ${victoryJourney.fightsUntilBoss} encounter(s) until chapter boss`
-                      : `⚔️ До босса главы: ${victoryJourney.fightsUntilBoss} боёв`)}
+                      ? `⚔️ ${victoryJourney.fightsUntilBoss} ${enPlural(victoryJourney.fightsUntilBoss, 'encounter', 'encounters')} until chapter boss`
+                      : `⚔️ До босса главы: ${victoryJourney.fightsUntilBoss} ${ruPlural(victoryJourney.fightsUntilBoss, 'бой', 'боя', 'боёв')}`)}
                 </p>
                 <p className="mt-0.5 leading-4">
                   {localizeText(victoryJourney.chapterBoss.name, language)}
@@ -1126,7 +1127,8 @@ function OutcomePanel({ outcome, kind, victoryJourney, gearOpportunity, equipped
                   {' · '}{language === 'en' ? 'Attack ' : 'Атака '}{victoryJourney.chapterBoss.attack}
                 </p>
                 <p className="mt-0.5 text-[10px] text-amber-100/70">
-                  {language === 'en' ? 'Chapter encounters: ' : 'Победы в главе: '}
+                  {/* Regular fights only; the chapter bar elsewhere counts the boss too (1/6). */}
+                  {language === 'en' ? 'Encounters before the boss: ' : 'Победы до босса: '}
                   {victoryJourney.chapterFightsCompleted}/{victoryJourney.chapterFightsTotal}
                 </p>
               </div>
