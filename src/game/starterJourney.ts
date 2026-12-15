@@ -19,6 +19,17 @@ export type StarterMilestone = {
 export const shouldShowStarterJourney = (state: Pick<GameState,'player' | 'totalBattlesWon'>) =>
   state.player.level < 5 || state.totalBattlesWon < 3;
 
+/** Completed milestone IDs, same rules as getStarterMilestones, without the
+ * inventory scan: cheap enough for every render of the game shell. */
+export function getStarterDoneIds(state: Pick<GameState, 'player' | 'totalBattlesWon'>): StarterMilestone['id'][] {
+  const done: StarterMilestone['id'][] = [];
+  if (state.totalBattlesWon >= 1) done.push('first-fight');
+  if (state.totalBattlesWon >= 3) done.push('three-fights');
+  if (Object.values(state.player.equipped ?? {}).some(Boolean)) done.push('first-equipment');
+  if (state.player.level >= 5) done.push('level-five');
+  return done;
+}
+
 /** A read-only guide over saved gameplay progress. No new currency or tutorial flags. */
 export function getStarterMilestones(state: Pick<GameState, 'player' | 'inventory' | 'totalBattlesWon'>): StarterMilestone[] {
   const hasEquipment = Object.values(state.player.equipped ?? {}).some(Boolean);

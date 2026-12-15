@@ -7,6 +7,7 @@ import './components/ui/territoryOakUnified.css';
 import './components/ui/oakScreens.css';
 import { LanguageProvider } from '@/game/i18n';
 import { captureGameOpen, captureGameEvent } from '@/game/analytics';
+import { getTelegramInitData } from '@/game/telegram';
 
 const AdminApp = lazy(() => import('@/admin/AdminApp').then((m) => ({ default: m.AdminApp })));
 const isAdminRoute =
@@ -15,7 +16,10 @@ const isAdminRoute =
   new URLSearchParams(window.location.search).has('admin');
 
 if (!isAdminRoute) {
-  captureGameOpen();
+  // Signed Telegram initData; only an enumerated channel leaves the device.
+  let startParam: string | null = null;
+  try { startParam = new URLSearchParams(getTelegramInitData()).get('start_param'); } catch { /* No Telegram. */ }
+  captureGameOpen(startParam);
   // One generic, anonymous failure signal per session view. Never send
   // exception text, stack traces, URLs, session data or player identifiers.
   let errorCaptured = false;
