@@ -89,14 +89,16 @@ const withoutWriteId = value => {
 };
 
 const conflictCases = [
-  'belt:ownFirst', 'belt:peerFirst',
+  'belt:ownFirst', 'belt:peerFirst', 'belt:currentWins', 'belt:legacyWins', 'belt:cold',
   'belt:ok', 'belt:before', 'belt:lost', 'belt:timeout', 'belt:other',
   'revision', 'gold', 'gems', 'lostAck', 'legacy', 'legacyAck', 'unchanged',
   'inflight', 'reload', 'inflightPurchase', 'inflightMismatch', 'inflightExternal', 'inflightRefresh',
 ].map(change => ({change}));
 
 for (const {change, material} of [...conflictCases, ...campaignCases]) {
-  const race = change === 'belt:ownFirst' || change === 'belt:peerFirst';
+  const mixedClient = change === 'belt:currentWins' || change === 'belt:legacyWins';
+  const race = mixedClient || change === 'belt:ownFirst' || change === 'belt:peerFirst';
+  const restartBeforeVictoryWrite = change === 'belt:cold';
   const clock = race ? SameTick : Date;
   const requests = [];
   const disk = storage();
@@ -130,7 +132,7 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
             if (race) requests.push({held: !!held, matches, request: wire({filters, columns})});
             if (matches) Object.assign(row, race ? wire(columns) : columns);
             // Lose the pending device's reply even if its CAS lost the race.
-            if (held && (race || change === 'belt:lost')) return {error:{message:'lost autosave reply'}};
+            if (held && (race || change === 'belt:lost' || restartBeforeVictoryWrite)) return {error:{message:'lost autosave reply'}};
             if (!matches) return {data:null};
             if (held && change === 'belt:timeout') throw Error('timeout after autosave commit');
             if (['replyLost', 'xpConflict', 'lostAck', 'legacyAck'].includes(change)) return {error:{message:'simulated reply loss'}};
@@ -140,7 +142,22 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
       };
     },
   };
-  const first = boot(storage(),transport,Math,clock);
+  // Model the legacy payload at the wire boundary. Both clients retain the
+  // same owner, revision and wallet filters; the legacy payload omits the ID.
+  const legacyTransport = {
+    ...transport,
+    from(table) {
+      const query = transport.from(table);
+      const update = query.update;
+      query.update = patch => {
+        const legacy = wire(patch);
+        delete legacy.game_state.saveWriteId;
+        return update.call(query, legacy);
+      };
+      return query;
+    },
+  };
+  const first = boot(storage(), mixedClient ? legacyTransport : transport, Math, clock);
   const math = Object.create(Math);
   const second = boot(disk,transport,math,clock);
   const hero = first.createInitialGame();
@@ -176,7 +193,7 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
     await sent;
     assert.ok(second.stagePveVictoryJournal(playerId, victory, used.player));
     const evidence = disk.getItem(key);
-    if (change === 'belt:peerFirst') assert.equal(await sendPeer(), true);
+    if (change === 'belt:peerFirst' || change === 'belt:legacyWins') assert.equal(await sendPeer(), true);
     if (change === 'belt:other') {
       const other = await load(first);
       assert.ok(await first.saveCloudSave(playerId, {...other.state, appearance:'m1'}));
@@ -185,28 +202,37 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
     assert.equal(await finished, change === 'belt:ok' ? 'saved' : 'error');
     controller.stop();
     if (race) {
-      if (change === 'belt:ownFirst') assert.equal(await sendPeer(), false);
+      const ownFirst = change === 'belt:ownFirst' || change === 'belt:currentWins';
+      if (ownFirst) assert.equal(await sendPeer(), false);
       // Ignore the preceding stone payment. Only the first potion update commits.
       const pair = requests.slice(1);
       assert.deepEqual(pair.map(r => r.matches), [true, false]);
-      assert.equal(pair[0].held, change === 'belt:ownFirst');
+      assert.equal(pair[0].held, ownFirst);
       assert.notEqual(pair[0].held, pair[1].held);
       assert.deepEqual(withoutWriteId(pair[0].request), withoutWriteId(pair[1].request));
       const ids = pair.map(r => r.request.columns.game_state.saveWriteId);
-      assert.ok(ids.every(id => typeof id === 'string' && id.length >= 32));
-      assert.notEqual(ids[0], ids[1]);
+      if (mixedClient) {
+        assert.equal(pair.find(r => !r.held).request.columns.game_state.saveWriteId, undefined);
+        assert.match(pair.find(r => r.held).request.columns.game_state.saveWriteId, /^.{32,}$/);
+      } else {
+        assert.ok(ids.every(id => typeof id === 'string' && id.length >= 32));
+        assert.notEqual(ids[0], ids[1]);
+      }
       const request = pair[0].request;
       assert.equal(request.filters.updated_at, JSON.parse(evidence).baseRevision);
       assert.notEqual(request.columns.updated_at, request.filters.updated_at);
       assert.deepEqual(wire(row), {id: playerId, ...request.columns});
-      observations.set(change, {request, row: wire(row), journal: JSON.parse(evidence)});
+      if (!mixedClient) observations.set(change, {request, row: wire(row), journal: JSON.parse(evidence)});
     }
 
     // #466 fix: a lost reply is settled by one owner-scoped read. Only this
     // device's own write ID at the revision it sent confirms the autosave;
     // a peer's identical-looking write (peerFirst) or another change stays blocked.
-    const confirmed = ['belt:ok', 'belt:before', 'belt:lost', 'belt:timeout', 'belt:ownFirst'].includes(change);
-    assert.equal(await second.persistPveVictoryJournal(playerId, victory), confirmed);
+    const confirmed = ['belt:ok', 'belt:before', 'belt:lost', 'belt:timeout', 'belt:ownFirst', 'belt:currentWins'].includes(change);
+    // A cold boot discards unresolvedSaves before the first victory write.
+    if (!restartBeforeVictoryWrite) assert.equal(await second.persistPveVictoryJournal(playerId, victory), confirmed);
+    if (race) assert.equal(attempts, confirmed ? 4 : 3);
+    if (restartBeforeVictoryWrite) assert.equal(attempts, 2);
     const committed = structuredClone(row);
     if (change === 'belt:other') assert.equal(row.game_state.appearance, 'm1');
     const writes = attempts;
