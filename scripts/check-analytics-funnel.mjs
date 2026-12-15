@@ -10,11 +10,21 @@ const bundle = await build({
     resolveDir: process.cwd(),
   },
   bundle: true, platform: 'node', format: 'cjs', write: false,
-  define: {'import.meta.env': '{"PROD":false}'},
+  define: {'import.meta.env': '{"PROD":true}'},
 });
-const mod = {exports: {}};
-new Function('module', 'exports', 'require', bundle.outputFiles[0].text)(mod, mod.exports, () => ({}));
-const a = mod.exports;
+// Evaluate the production emitter with explicit browser substitutes. The fetch
+// parameter shadows the host implementation so this test cannot send telemetry.
+const load = new Function('module', 'exports', 'require', 'globalThis', 'crypto', 'localStorage',
+  'fetch', 'Date', bundle.outputFiles[0].text);
+function boot(storage, randomUUID, now, fetch) {
+  const mod = {exports: {}};
+  const crypto = {randomUUID};
+  const clock = class extends Date { static now() { return now; } };
+  load(mod, mod.exports, () => ({}), {crypto}, crypto, storage, fetch, clock);
+  return mod.exports;
+}
+const a = boot(null, () => { throw new Error('unexpected randomUUID'); }, 0,
+  () => { throw new Error('unexpected capture'); });
 
 const DAY = 86_400_000;
 const memory = () => { const m = new Map(); return {getItem: k => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), m}; };
@@ -57,6 +67,55 @@ r = a.newStarterSteps(r.known, ['first-fight']);
 assert.deepEqual(r.report, [], 'no duplicate after re-render or reload');
 r = a.newStarterSteps(r.known, ['first-fight', 'three-fights', 'first-equipment', 'evil<script>']);
 assert.deepEqual(r.report, ['three-fights', 'first-equipment'], 'unknown step names are dropped');
+
+// Inspect the actual HTTP request at the transport boundary. Distinct IDs
+// follow install storage and the channel is a category, even on account change.
+const requests = [];
+const capture = (url, options) => {
+  const {api_key, ...body} = JSON.parse(options.body);
+  requests.push({hasProjectKey: typeof api_key === 'string' && api_key.length > 0, url, method: options.method, credentials: options.credentials, body});
+  return Promise.reject(new Error('offline'));
+};
+const device = memory();
+const otherDevice = memory();
+const fromDevice = boot(device, id, t0, capture);
+fromDevice.captureGameOpen('ref_0123456789abcd');
+fromDevice.captureGameEvent('territory_battle_open', {
+  mode: 'campaign', screen: 'private/synthetic-user-17',
+  playerId: 'synthetic-player-17', telegramId: 'synthetic-telegram-17',
+});
+fromDevice.captureGameEvent('unregistered_event');
+fromDevice.noteStarterProgress([]);
+fromDevice.noteStarterProgress(['first-fight', 'private/synthetic-user-17']);
+fromDevice.noteStarterProgress(['first-fight']);
+const reopened = boot(device, id, t0 + 7 * DAY, capture);
+reopened.captureGameOpen('ref_abcdef01234567');
+reopened.noteStarterProgress(['first-fight']);
+boot(otherDevice, id, t0, capture).captureGameOpen('');
+assert.deepEqual(requests.map(r => r.body.event), [
+  'territory_app_open', 'territory_battle_open', 'territory_starter_step',
+  'territory_app_open', 'territory_app_open',
+]);
+const [open, battle, step, reopen, other] = requests.map(r => r.body);
+const deviceId = `territory_install_${JSON.parse(device.getItem('territory_analytics_install_v1')).id}`;
+assert.ok([open, battle, step, reopen].every(e => e.distinct_id === deviceId));
+assert.equal(other.distinct_id,
+  `territory_install_${JSON.parse(otherDevice.getItem('territory_analytics_install_v1')).id}`);
+assert.notEqual(other.distinct_id, deviceId);
+const common = {$process_person_profile: false, source: 'territory_web_client', install_day: 0};
+assert.deepEqual(open.properties, {...common, entry: 'referral', first_open: true});
+assert.deepEqual(reopen.properties, {...common, install_day: 7, entry: 'referral', first_open: false});
+assert.deepEqual(other.properties, {...common, entry: 'direct', first_open: true});
+assert.deepEqual(battle.properties, {...common, mode: 'campaign'});
+assert.deepEqual(step.properties, {...common, step: 'first-fight'});
+for (const request of requests) {
+  assert.equal(request.hasProjectKey, true);
+  assert.equal(request.url, 'https://eu.i.posthog.com/i/v0/e/');
+  assert.equal(request.method, 'POST');
+  assert.equal(request.credentials, 'omit');
+  assert.deepEqual(Object.keys(request.body).sort(), ['distinct_id', 'event', 'properties']);
+}
+console.log('PASS #624 production emitter: anonymous request bodies, separate storage, no cookies, offline transport');
 
 // Milestone IDs match the visible starter guide.
 const state = (level, wins, equipped = {}) => ({player: {level, equipped}, inventory: [], totalBattlesWon: wins});
