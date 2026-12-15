@@ -164,7 +164,7 @@ export function InventoryScreen({ initialTab = 'items', userId, onForge, onProfe
               <strong className="block text-xs font-black leading-tight">{language === 'en' ? 'Ready for the next encounter?' : 'Готов к следующему бою?'}</strong>
               <span className="block text-[11px] leading-tight text-amber-200">{returningToTrial
                 ? (language === 'en' ? 'Trial floor ' : 'Этаж испытаний ') + state.trialLevel
-                : (language === 'en' ? 'Chapter ' : 'Глава ') + chapterNumber + ' · ' + chapterWins + '/' + chapter.winsNeeded}</span>
+                : (language === 'en' ? 'Chapter ' : 'Глава ') + chapterNumber + ' · ' + chapterWins + '/' + (chapter.winsNeeded + 1)}</span>
               <span className="block text-[10px] text-amber-300">{language === 'en' ? 'Equipped slots' : 'Надето вещей'}: {equippedCount}/7</span>
               <button type="button" onClick={onBattle} className="mt-1 flex min-h-10 w-full items-center justify-center gap-1 rounded-lg border border-amber-200 bg-gradient-to-b from-[#ffe3a1] to-[#bb762c] px-2 text-xs font-black text-[#281508]">
                 {returningToTrial ? battleReturnLabel : (language === 'en' ? 'Open adventure' : 'Открыть поход')} <ChevronRight size={16} aria-hidden="true"/>

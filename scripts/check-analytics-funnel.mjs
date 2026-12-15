@@ -77,5 +77,10 @@ assert.doesNotMatch(hint, /animate-pulse/, 'first-fight call stays opaque');
 assert.match(hint, /max-w-\[140px\] self-end/, 'first-fight call is wider than the 26% enemy column');
 assert.equal((home.match(/className=\{starterNext \? 'hidden' : ''\} label=\{t\('(battleSpeed|autoBattle)'\)\}/g) ?? []).length, 2,
   'speed/auto yield room to the newcomer goal while the starter path is shown');
-console.log('PASS #136 first screen: goal and first-fight call readable at 320px');
+const battle = fs.readFileSync('src/components/BattleScreen.tsx', 'utf8');
+const ruFights = new Function(`return ${battle.match(/const ruFights = ([^;]+);/)[1].replace(": number", "")}`)();
+assert.deepEqual([1, 2, 4, 5, 11, 12, 21, 22, 25].map(ruFights), ['бой', 'боя', 'боя', 'боёв', 'боёв', 'боёв', 'бой', 'боя', 'боёв'], 'До босса: 4 боя');
+assert.match(fs.readFileSync('src/components/InventoryScreen.tsx', 'utf8'), /chapterWins \+ '\/' \+ \(chapter\.winsNeeded \+ 1\)/,
+  'Inventory chapter progress counts the boss like the Battle screen (1/6, not 1/5)');
+console.log('PASS #136 first screen: goal and first-fight call readable at 320px, RU fight plural, one chapter counter');
 console.log('PASS #567 funnel analytics: stable anonymous install, D1/D7/D30 day counter, enumerated entry channel, starter steps once per device');
