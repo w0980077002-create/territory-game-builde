@@ -70,4 +70,12 @@ const src = fs.readFileSync('src/game/analytics.ts', 'utf8');
 assert.match(src, /distinct_id: `territory_install_\$\{device\.id\}`/);
 assert.doesNotMatch(src, /telegram_id|user\.id|player\.id|display_name|startParam\s*[,}]/);
 assert.match(fs.readFileSync('src/main.tsx', 'utf8'), /get\('start_param'\)/, 'channel comes from signed initData');
+// #136 first screen: the goal and the first-fight call must be readable at 320px.
+const home = fs.readFileSync('src/components/HomeScreen.tsx', 'utf8');
+const hint = home.slice(home.indexOf('data-testid="city-first-fight-hint"'), home.indexOf('ПЕРВЫЙ БОЙ'));
+assert.doesNotMatch(hint, /animate-pulse/, 'first-fight call stays opaque');
+assert.match(hint, /max-w-\[140px\] self-end/, 'first-fight call is wider than the 26% enemy column');
+assert.equal((home.match(/className=\{starterNext \? 'hidden' : ''\} label=\{t\('(battleSpeed|autoBattle)'\)\}/g) ?? []).length, 2,
+  'speed/auto yield room to the newcomer goal while the starter path is shown');
+console.log('PASS #136 first screen: goal and first-fight call readable at 320px');
 console.log('PASS #567 funnel analytics: stable anonymous install, D1/D7/D30 day counter, enumerated entry channel, starter steps once per device');

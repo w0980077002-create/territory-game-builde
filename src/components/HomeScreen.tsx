@@ -85,13 +85,13 @@ function Orb({ tone, value, label }: { tone: 'hp' | 'energy'; value: string; lab
   );
 }
 
-function ControlButton({ active, label, onClick, children }: { active?: boolean; label: string; onClick: () => void; children: ReactNode }) {
+function ControlButton({ active, label, onClick, children, className = '' }: { active?: boolean; label: string; onClick: () => void; children: ReactNode; className?: string }) {
   return (
     <button
       onClick={onClick}
       aria-label={label}
       aria-pressed={active}
-      className={`relative w-10 h-10 shrink-0 rounded-xl border flex items-center justify-center font-bold text-sm transition-all active:scale-90 ${
+      className={`${className} relative w-10 h-10 shrink-0 rounded-xl border flex items-center justify-center font-bold text-sm transition-all active:scale-90 ${
         active ? 'border-amber-300 bg-gradient-to-b from-amber-500/50 to-amber-800/60 text-white shadow-[0_0_10px_rgba(251,191,36,0.35)]' : 'border-amber-400/25 bg-black/60 text-amber-100/80'
       }`}
     >
@@ -263,7 +263,10 @@ export function HomeScreen({ saveStatus, questAlerts, onOpen, onBattle, onInvent
           aria-label={`${t('fight')}: ${nextEnemy.name}`}
         >
           {firstFightHelp && (
-            <span className="mb-1 max-w-full rounded-lg border border-amber-300/80 bg-amber-600/90 px-2 py-1 text-center text-[10px] font-black leading-tight text-black shadow-lg shadow-amber-400/30 animate-pulse">
+            <span data-testid="city-first-fight-hint" className="mb-1 mr-9 w-max max-w-[140px] self-end rounded-lg border border-amber-200 bg-amber-500 px-2 py-1 text-center text-[10px] font-black leading-tight text-black shadow-lg shadow-amber-400/40 ring-2 ring-amber-200/50">
+              {/* Opaque, wider to the left and clear of the side buttons: the old pulse
+                  dropped to 50% opacity and the 26% enemy column split it into three
+                  lines under the Arena button. */}
               {language === 'en' ? 'TAP ENEMY — FIRST FIGHT' : 'НАЖМИ НА ВРАГА — ПЕРВЫЙ БОЙ'}
             </span>
           )}
@@ -342,10 +345,13 @@ export function HomeScreen({ saveStatus, questAlerts, onOpen, onBattle, onInvent
             <img src="/battle-stone.webp" alt="" className="w-7 h-7 object-contain" />
             <span className={`text-xs font-bold tabular-nums ${state.battleStones > 0 ? 'text-white' : 'text-red-300'}`}>{state.battleStones}</span>
           </button>
-          <ControlButton label={t('battleSpeed')} active={state.settings.speed === 2} onClick={() => setSettings({ speed: state.settings.speed === 2 ? 1 : 2 })}>
+          {/* The newcomer goal was cut to "Пу…" at 320px and "Win your first fi…" at
+              390px. While the starter path is shown, speed (also in Settings) and
+              auto (also in battle) yield their room to it. */}
+          <ControlButton className={starterNext ? 'hidden' : ''} label={t('battleSpeed')} active={state.settings.speed === 2} onClick={() => setSettings({ speed: state.settings.speed === 2 ? 1 : 2 })}>
             x2
           </ControlButton>
-          <ControlButton label={t('autoBattle')} active={state.settings.auto} onClick={() => setSettings({ auto: !state.settings.auto })}>
+          <ControlButton className={starterNext ? 'hidden' : ''} label={t('autoBattle')} active={state.settings.auto} onClick={() => setSettings({ auto: !state.settings.auto })}>
             <Repeat className="w-4 h-4" />
           </ControlButton>
           <ControlButton label={t('blessing')} active={state.blessing.charges > 0} onClick={bless}>
