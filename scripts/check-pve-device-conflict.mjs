@@ -1,6 +1,7 @@
 // #125/#466: separate browser module instances and persistent per-device WAL.
 // Mock Supabase transport and identity. Scope deterministic clocks and rolls to selected clients.
 import assert from 'node:assert/strict';
+import {isDeepStrictEqual} from 'node:util';
 import {build} from 'esbuild';
 
 const playerId = '10000000-0000-4000-8000-000000000125';
@@ -88,6 +89,54 @@ const withoutWriteId = value => {
   return copy;
 };
 
+// Read-only decision model for the cold-start case. The request is captured
+// before transport and bound to the exact WAL when the victory is staged.
+// Even a match only identifies a predecessor under the existing CAS contract.
+function coldPredecessorMatches(owner, journalText, captured, profile) {
+  if (!captured || !profile || !journalText || captured.journalText !== journalText) return false;
+  const journal = JSON.parse(journalText);
+  const {filters, columns} = captured.request;
+  const sentAt = Date.parse(columns.updated_at);
+  const currentAt = Date.parse(profile.saveRevision);
+  const id = columns.game_state.saveWriteId;
+  return journal.playerId === owner && filters.id === owner
+    && filters.updated_at === journal.baseRevision
+    && filters.gold === journal.baseWallet?.gold && filters.gems === journal.baseWallet?.gems
+    && columns.gold === filters.gold && columns.gems === filters.gems
+    && typeof id === 'string' && id.length >= 32
+    && sentAt > Date.parse(journal.baseRevision) && sentAt === currentAt
+    && profile.walletGold === columns.gold && profile.walletGems === columns.gems
+    && isDeepStrictEqual(wire(profile.savedGameState ?? null), columns.game_state);
+}
+
+function checkColdPredecessor(disk, captureKey, journalText, profile) {
+  const captured = JSON.parse(disk.getItem(captureKey));
+  assert.equal(coldPredecessorMatches(playerId, journalText, captured, profile), true);
+  const rejected = [
+    ['missing capture', playerId, journalText, null, profile],
+    ['other owner', 'other-player', journalText, captured, profile],
+    ['different WAL', playerId, JSON.stringify({...JSON.parse(journalText), baseRevision: profile.saveRevision}), captured, profile],
+    ['read missing', playerId, journalText, captured, null],
+    ['revision advanced', playerId, journalText, captured, {
+      ...profile, saveRevision: new Date(Date.parse(profile.saveRevision) + 1).toISOString(),
+    }],
+    ['wallet changed at same revision', playerId, journalText, captured, {...profile, walletGems: profile.walletGems + 1}],
+  ];
+  for (const [label, patch] of [
+    ['legacy', state => { delete state.saveWriteId; }],
+    ['peer write', state => { state.saveWriteId = '00000000-0000-4000-8000-000000000000'; }],
+    ['same ID, different belt', state => { state.belt[0].qty += 1; }],
+  ]) {
+    const savedGameState = wire(profile.savedGameState);
+    patch(savedGameState);
+    rejected.push([label, playerId, journalText, captured, {...profile, savedGameState}]);
+  }
+  for (const [label, ...args] of rejected) {
+    assert.equal(coldPredecessorMatches(...args), false, label);
+  }
+  console.log('PASS #466 cold predecessor evidence: exact own write matched, nine incompatible cases refused');
+}
+
 const conflictCases = [
   'belt:ownFirst', 'belt:peerFirst', 'belt:currentWins', 'belt:legacyWins', 'belt:cold',
   'belt:ok', 'belt:before', 'belt:lost', 'belt:timeout', 'belt:other',
@@ -101,6 +150,9 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
   const restartBeforeVictoryWrite = change === 'belt:cold';
   const clock = race ? SameTick : Date;
   const requests = [];
+  let beforeSend;
+  const captureKey = 'fixture:predecessor-request';
+
   const disk = storage();
   let attempts = 0;
   let release;
@@ -123,6 +175,7 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
             const held = pending;
             if (held) {
               pending = null;
+              if (restartBeforeVictoryWrite) beforeSend = wire({filters, columns});
               markSent();
               await held;
               if (change === 'belt:before') return {error:{message:'offline before commit'}};
@@ -193,6 +246,10 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
     await sent;
     assert.ok(second.stagePveVictoryJournal(playerId, victory, used.player));
     const evidence = disk.getItem(key);
+    if (restartBeforeVictoryWrite) {
+      assert.ok(beforeSend && evidence);
+      disk.setItem(captureKey, JSON.stringify({request: beforeSend, journalText: evidence}));
+    }
     if (change === 'belt:peerFirst' || change === 'belt:legacyWins') assert.equal(await sendPeer(), true);
     if (change === 'belt:other') {
       const other = await load(first);
@@ -238,6 +295,7 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
     const writes = attempts;
     const fresh = boot(disk, transport, Math, clock);
     const profile = await load(fresh);
+    if (restartBeforeVictoryWrite) checkColdPredecessor(disk, captureKey, evidence, profile);
     if (race) {
       const expected = wire(row);
       assert.deepEqual(wire(profile.savedGameState), expected.game_state);
