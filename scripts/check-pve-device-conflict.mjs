@@ -112,7 +112,13 @@ function coldPredecessorMatches(owner, journalText, captured, profile) {
 function checkColdPredecessor(disk, captureKey, journalText, profile) {
   const captured = JSON.parse(disk.getItem(captureKey));
   assert.equal(coldPredecessorMatches(playerId, journalText, captured, profile), true);
+  // Keep every base field intact so only the journal binding rejects a
+  // different victory. A changed base revision is a separate negative case.
+  const differentVictory = JSON.parse(journalText);
+  differentVictory.snapshot.chapterWins += 1;
   const rejected = [
+    ['same base, different victory', playerId, JSON.stringify(differentVictory), captured, profile],
+    ['same JSON, different journal bytes', playerId, journalText + '\n', captured, profile],
     ['missing capture', playerId, journalText, null, profile],
     ['other owner', 'other-player', journalText, captured, profile],
     ['different WAL', playerId, JSON.stringify({...JSON.parse(journalText), baseRevision: profile.saveRevision}), captured, profile],
@@ -134,7 +140,7 @@ function checkColdPredecessor(disk, captureKey, journalText, profile) {
   for (const [label, ...args] of rejected) {
     assert.equal(coldPredecessorMatches(...args), false, label);
   }
-  console.log('PASS #466 cold predecessor evidence: exact own write matched, nine incompatible cases refused');
+  console.log('PASS #466 cold predecessor evidence: exact own write matched,', rejected.length, 'incompatible cases refused');
 }
 
 const conflictCases = [
