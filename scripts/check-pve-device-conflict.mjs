@@ -163,7 +163,8 @@ function checkColdPredecessor(disk, journalText, profile) {
 
 const coldCommitCases = ['belt:coldConcurrent', 'belt:coldLostVictoryAck', 'belt:coldPeerSave', 'belt:coldWalletChange'];
 const coldBootCases = ['belt:bootAck', 'belt:bootLostAck', 'belt:bootBusy', 'belt:bootNoLocks',
-  'belt:bootWalChanged', 'belt:bootPeerSave', 'belt:bootWallet'];
+  'belt:bootWalChanged', 'belt:bootEvidenceChanged', 'belt:bootPeerSave', 'belt:bootWallet',
+  'belt:bootPeerBeforeLoad', 'belt:bootWalletBeforeLoad'];
 const conflictCases = [
   ...coldBootCases,
   ...coldCommitCases,
@@ -374,6 +375,21 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
     assert.deepEqual(row, committed);
     assert.equal(attempts, writes);
     if (testColdBoot) {
+      const peerBeforeLoad = change === 'belt:bootPeerBeforeLoad';
+      const walletBeforeLoad = change === 'belt:bootWalletBeforeLoad';
+      const savePeerAppearance = async () => {
+        const other = await load(first);
+        assert.equal(await first.saveCloudSave(playerId, {...other.state, appearance:'m1'}), true);
+        assert.equal(row.game_state.appearance, 'm1');
+        assert.notEqual(row.updated_at, committed.updated_at);
+      };
+      if (peerBeforeLoad) await savePeerAppearance();
+      if (walletBeforeLoad) {
+        row.gems++;
+        assert.equal(row.updated_at, committed.updated_at);
+      }
+      let expectedRejectedRow = wire(row);
+      let expectedLocalCapture = disk.getItem(captureKey);
       const writer = boot(disk, transport);
       const locks = change === 'belt:bootNoLocks' ? null : {
         request(_name, _options, callback) { return callback(change === 'belt:bootBusy' ? null : {}); },
@@ -391,15 +407,20 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
             different.snapshot.chapterWins += 1;
             disk.setItem(key, JSON.stringify(different));
           }
+          if (change === 'belt:bootEvidenceChanged') {
+            // Model a tab that does not cooperate with the recovery lock.
+            const replaced = JSON.parse(expectedLocalCapture);
+            replaced.request.columns.game_state.saveWriteId += '-replacement';
+            expectedLocalCapture = JSON.stringify(replaced);
+            disk.setItem(captureKey, expectedLocalCapture);
+          }
           return exact;
         },
         async saveVictory(snapshot) {
           victoryCalls++;
-          if (change === 'belt:bootPeerSave') {
-            const other = await load(first);
-            assert.equal(await first.saveCloudSave(playerId, {...other.state, appearance:'m1'}), true);
-          }
+          if (change === 'belt:bootPeerSave') await savePeerAppearance();
           if (change === 'belt:bootWallet') row.gems++;
+          expectedRejectedRow = wire(row);
           return writer.saveCloudSave(playerId, snapshot);
         },
         async rereadAndRecover(snapshot) {
@@ -420,10 +441,10 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
       const raced = ['belt:bootPeerSave', 'belt:bootWallet'].includes(change);
       const available = !['belt:bootBusy', 'belt:bootNoLocks'].includes(change);
       assert.equal(profileReads, Number(available));
-      assert.equal(victoryCalls, Number(accepted || raced));
+      assert.equal(victoryCalls, Number(accepted || raced), `${change}: victory writes requested`);
       assert.equal(rereads, victoryCalls);
       assert.equal(candidate?.recovered === true, accepted);
-      assert.equal(attempts, writes + Number(accepted || raced) + Number(change === 'belt:bootPeerSave'));
+      assert.equal(attempts, writes + Number(accepted || raced) + Number(peerBeforeLoad || change === 'belt:bootPeerSave'));
       assert.equal(row.game_state.chapterWins, accepted ? 1 : 0);
       assert.equal(row.game_state.belt[0].qty, 2);
       assert.equal(row.gold, accepted ? victory.player.gold : paid.player.gold);
@@ -434,15 +455,9 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
         const expectedJournal = JSON.parse(evidence);
         if (change === 'belt:bootWalChanged') expectedJournal.snapshot.chapterWins += 1;
         assert.deepEqual(JSON.parse(disk.getItem(key)), expectedJournal);
-        assert.equal(disk.getItem(captureKey) === null, raced);
-        const unchanged = wire(committed);
-        if (change === 'belt:bootPeerSave') {
-          assert.equal(row.game_state.appearance, 'm1');
-          assert.notEqual(row.updated_at, unchanged.updated_at);
-        } else {
-          if (change === 'belt:bootWallet') unchanged.gems++;
-          assert.deepEqual(wire(row), unchanged);
-        }
+        const finalConflict = raced || peerBeforeLoad || walletBeforeLoad;
+        assert.equal(disk.getItem(captureKey), finalConflict ? null : expectedLocalCapture, change);
+        assert.deepEqual(wire(row), expectedRejectedRow, change);
       }
       console.log('PASS #466 cold boot integration:', change);
       continue;
