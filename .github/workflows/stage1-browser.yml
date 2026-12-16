@@ -7,6 +7,7 @@ on:
       - 'scripts/stage1/**'
       - 'scripts/*slots*'
       - 'scripts/*-browser.py'
+      - 'scripts/fixtures/cold-recovery-evidence.mjs'
       - 'scripts/build-*-preview.mjs'
       - 'package*.json'
       - '.github/workflows/stage1-browser.yml'
@@ -65,6 +66,8 @@ jobs:
       - run: node scripts/build-journey-preview.mjs && python scripts/check-journey-browser.py
         if: matrix.suite == 'gameplay-ui'
       - run: node scripts/build-arena-room-preview.mjs && python scripts/check-arena-room-browser.py
+        if: matrix.suite == 'gameplay-ui'
+      - run: python scripts/check-cold-recovery-evidence-browser.py
         if: matrix.suite == 'gameplay-ui'
       - run: npm run test:combat:poses
         if: matrix.suite == 'gameplay-ui'

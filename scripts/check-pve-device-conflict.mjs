@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {isDeepStrictEqual} from 'node:util';
 import {build} from 'esbuild';
-import {bindPredecessor, capturePredecessor, evidenceKey, readBoundPredecessor} from './fixtures/cold-recovery-evidence.mjs';
+import {bindPredecessor, capturePredecessor, clearConfirmedPredecessor, evidenceKey, readBoundPredecessor} from './fixtures/cold-recovery-evidence.mjs';
 
 const playerId = '10000000-0000-4000-8000-000000000125';
 const bundle = await build({
@@ -446,6 +446,12 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
       assert.equal(disk.getItem(key), null);
       assert.equal(attempts, retryWrites);
       assert.deepEqual(wire(row), saved);
+      // Single-threaded fixture: use the real recovery outcome as the exact
+      // confirmation signal. Browser coverage verifies the lock around cleanup.
+      const writeId = captured.request.columns.game_state.saveWriteId;
+      assert.equal(await clearConfirmedPredecessor(disk, playerId, writeId, journalText,
+        () => recovered.recovered && disk.getItem(key) === null), true);
+      assert.equal(disk.getItem(captureKey), null);
       console.log('PASS #466 cold commit acknowledged exactly once:', change);
       continue;
     }
