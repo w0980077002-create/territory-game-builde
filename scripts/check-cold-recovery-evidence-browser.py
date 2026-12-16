@@ -6,17 +6,24 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent
 ORIGIN = "http://127.0.0.1:4173"
-MODULE = ROOT / "fixtures" / "cold-recovery-evidence.mjs"
+MODULES = {
+    name: ROOT / "fixtures" / name
+    for name in ("cold-recovery-evidence.mjs", "cold-recovery-boot.mjs")
+}
 
 ENTRY = """<!doctype html><html><meta charset="utf-8">
 <script type="module">
-import * as store from '/evidence.mjs';
+import * as store from '/cold-recovery-evidence.mjs';
+import {tryColdRecovery} from '/cold-recovery-boot.mjs';
 const request = (owner, id) => ({
-  filters: {id: owner, updated_at: '2026-12-01T10:00:00.000Z'},
-  columns: {updated_at: '2026-12-01T10:00:00.001Z', gold: 50, gems: 7, game_state: {saveWriteId: id}},
+  filters: {id: owner, updated_at: '2026-12-01T10:00:00.000Z', gold: 50, gems: 7},
+  columns: {updated_at: '2026-12-01T10:00:00.001Z', gold: 50, gems: 7, game_state: {
+    saveWriteId: id, chapterWins: 0,
+    belt: [{id: 'a', qty: 2}, {id: 'b', qty: 1}],
+  }},
 });
 const journal = owner => JSON.stringify({
-  playerId: owner, baseRevision: '2026-12-01T10:00:00.000Z', snapshot: {chapterWins: 1},
+  playerId: owner, baseRevision: '2026-12-01T10:00:00.000Z', baseWallet: {gold: 50, gems: 7}, snapshot: {chapterWins: 1},
 });
 const run = (owner, op, locks = navigator.locks) => store.withEvidenceLock(locks, owner, op);
 window.fixture = {
@@ -60,6 +67,40 @@ window.fixture = {
       return row;
     },
   )),
+  async boot(owner, id, mode) {
+    const journalKey = 'fixture:wal:' + owner;
+    const sent = request(owner, id);
+    // Model a Postgres response with a different JSON object key order.
+    const gameState = { belt: [{qty: 2, id: 'a'}, {qty: 1, id: 'b'}], chapterWins: 0, saveWriteId: id };
+    if (mode === 'array-reordered') gameState.belt.reverse();
+    if (mode === 'quantity-changed') gameState.belt[0].qty--;
+    const row = {id: owner, ...sent.columns, game_state: gameState};
+    let reads = 0;
+    let writes = 0;
+    let rereads = 0;
+    let committed;
+    const result = await tryColdRecovery({
+      locks: mode === 'no-locks' ? null : navigator.locks,
+      disk: localStorage, owner, journalKey,
+      async readProfile() {
+        reads++;
+        return {saveRevision: row.updated_at, walletGold: row.gold, walletGems: row.gems, savedGameState: row.game_state};
+      },
+      async saveVictory(snapshot) {
+        writes++;
+        committed = snapshot;
+        return false; // Simulate commit with a lost acknowledgement.
+      },
+      async rereadAndRecover(snapshot) {
+        rereads++;
+        if (snapshot !== committed) return null;
+        localStorage.removeItem(journalKey);
+        return {recovered: true};
+      },
+      async readCurrent() { return row; },
+    });
+    return {reads, writes, rereads, recovered: result?.recovered === true};
+  },
   ignoredDelete: (owner, id) => run(owner, () => store.clearConfirmedPredecessor(
     {getItem: key => localStorage.getItem(key), removeItem() {}}, owner, id, journal(owner), async () => true,
   )),
@@ -70,8 +111,9 @@ window.fixture = {
 def serve(route):
     if route.request.url == ORIGIN + "/":
         route.fulfill(body=ENTRY, content_type="text/html")
-    elif route.request.url == ORIGIN + "/evidence.mjs":
-        route.fulfill(body=MODULE.read_text(encoding="utf-8"), content_type="text/javascript")
+    elif route.request.url.removeprefix(ORIGIN + "/") in MODULES:
+        module = MODULES[route.request.url.removeprefix(ORIGIN + "/")]
+        route.fulfill(body=module.read_text(encoding="utf-8"), content_type="text/javascript")
     else:
         route.abort()
 
@@ -171,6 +213,33 @@ with sync_playwright() as playwright:
     assert a.evaluate("fixture.raw('conflict-owner')") is None
     assert a.evaluate("fixture.wal('conflict-owner')") == wal
     print("PASS #466 final conflict cleanup, explicit corrupt reset and unchanged WAL under contention")
+    # Exercise the imported boot route with a fresh tab and the browser's lock
+    # and storage. The transport and victory acknowledgement are synthetic.
+    marker = '01234567-89ab-4cde-8012-3456789abcde'
+    for mode in ('array-reordered', 'quantity-changed', 'no-locks', 'busy', 'object-reordered'):
+        owner = 'boot-' + mode
+        assert b.evaluate("([owner, id]) => fixture.capture(owner, id)", [owner, marker]) is True
+        assert b.evaluate("([owner, id]) => fixture.bind(owner, id)", [owner, marker]) is True
+        b.evaluate("owner => fixture.saveWal(owner)", owner)
+        before_wal = b.evaluate("owner => fixture.wal(owner)", owner)
+        before_capture = b.evaluate("owner => fixture.raw(owner)", owner)
+        if mode == 'busy':
+            a.evaluate("owner => fixture.held(owner, 'contender')", owner)
+            a.wait_for_function("!!window.release")
+        fresh = open_tab(context)
+        result = fresh.evaluate("args => fixture.boot(...args)", [owner, marker, mode])
+        confirmed = mode == 'object-reordered'
+        assert result == {
+            'reads': int(mode not in ('busy', 'no-locks')),
+            'writes': int(confirmed), 'rereads': int(confirmed), 'recovered': confirmed,
+        }, (mode, result)
+        assert b.evaluate("owner => fixture.wal(owner)", owner) == (None if confirmed else before_wal), mode
+        assert b.evaluate("owner => fixture.raw(owner)", owner) == (None if confirmed else before_capture), mode
+        if mode == 'busy':
+            a.evaluate("release()")
+            a.wait_for_function("window.heldResult === false")
+        fresh.close()
+    print("PASS #466 browser boot: JSON key order, strict arrays, lost reply, busy or missing Web Locks")
     browser.close()
 
 print("PASS #466 Chromium tabs: owner lock, closed tab, missing locks, exact confirmation and safe cleanup")
