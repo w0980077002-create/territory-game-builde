@@ -73,6 +73,9 @@ window.fixture = {
     // Model a Postgres response with a different JSON object key order.
     const gameState = { belt: [{qty: 2, id: 'a'}, {qty: 1, id: 'b'}], chapterWins: 0, saveWriteId: id };
     if (mode === 'array-reordered') gameState.belt.reverse();
+    // A proper prefix still matches every existing index. Only the length
+    // check can distinguish it from the complete submitted belt.
+    if (mode === 'slot-removed') gameState.belt.pop();
     if (mode === 'quantity-changed') gameState.belt[0].qty--;
     const row = {id: owner, ...sent.columns, game_state: gameState};
     let reads = 0;
@@ -216,7 +219,7 @@ with sync_playwright() as playwright:
     # Exercise the imported boot route with a fresh tab and the browser's lock
     # and storage. The transport and victory acknowledgement are synthetic.
     marker = '01234567-89ab-4cde-8012-3456789abcde'
-    for mode in ('array-reordered', 'quantity-changed', 'no-locks', 'busy', 'object-reordered'):
+    for mode in ('array-reordered', 'slot-removed', 'quantity-changed', 'no-locks', 'busy', 'object-reordered'):
         owner = 'boot-' + mode
         assert b.evaluate("([owner, id]) => fixture.capture(owner, id)", [owner, marker]) is True
         assert b.evaluate("([owner, id]) => fixture.bind(owner, id)", [owner, marker]) is True
