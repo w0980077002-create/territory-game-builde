@@ -143,7 +143,9 @@ function checkColdPredecessor(disk, captureKey, journalText, profile) {
   console.log('PASS #466 cold predecessor evidence: exact own write matched,', rejected.length, 'incompatible cases refused');
 }
 
+const coldCommitCases = ['belt:coldConcurrent', 'belt:coldLostVictoryAck', 'belt:coldPeerSave', 'belt:coldWalletChange'];
 const conflictCases = [
+  ...coldCommitCases,
   'belt:ownFirst', 'belt:peerFirst', 'belt:currentWins', 'belt:legacyWins', 'belt:cold',
   'belt:ok', 'belt:before', 'belt:lost', 'belt:timeout', 'belt:other',
   'revision', 'gold', 'gems', 'lostAck', 'legacy', 'legacyAck', 'unchanged',
@@ -153,7 +155,8 @@ const conflictCases = [
 for (const {change, material} of [...conflictCases, ...campaignCases]) {
   const mixedClient = change === 'belt:currentWins' || change === 'belt:legacyWins';
   const race = mixedClient || change === 'belt:ownFirst' || change === 'belt:peerFirst';
-  const restartBeforeVictoryWrite = change === 'belt:cold';
+  const testColdCommit = coldCommitCases.includes(change);
+  const restartBeforeVictoryWrite = change === 'belt:cold' || testColdCommit;
   const clock = race ? SameTick : Date;
   const requests = [];
   let beforeSend;
@@ -161,6 +164,7 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
 
   const disk = storage();
   let attempts = 0;
+  let committedWrites = 0;
   let release;
   let markSent;
   let pending;
@@ -189,10 +193,16 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
             assert.deepEqual(Object.keys(filters).sort(),['gems','gold','id','updated_at']);
             const matches = Object.entries(filters).every(([key,value])=>row[key]===value);
             if (race) requests.push({held: !!held, matches, request: wire({filters, columns})});
-            if (matches) Object.assign(row, race ? wire(columns) : columns);
+            if (matches) {
+              Object.assign(row, race ? wire(columns) : columns);
+              committedWrites++;
+            }
             // Lose the pending device's reply even if its CAS lost the race.
             if (held && (race || change === 'belt:lost' || restartBeforeVictoryWrite)) return {error:{message:'lost autosave reply'}};
             if (!matches) return {data:null};
+            if (change === 'belt:coldLostVictoryAck' && attempts === 3) {
+              return {error:{message:'lost victory reply after commit'}};
+            }
             if (held && change === 'belt:timeout') throw Error('timeout after autosave commit');
             if (['replyLost', 'xpConflict', 'lostAck', 'legacyAck'].includes(change)) return {error:{message:'simulated reply loss'}};
           }
@@ -325,6 +335,79 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
     }
     assert.deepEqual(row, committed);
     assert.equal(attempts, writes);
+    if (testColdCommit) {
+      // Explicitly exercise the proposed handoff in the fixture. Boot recovery
+      // on main still refuses this WAL; never call this path in the game.
+      const captured = JSON.parse(disk.getItem(captureKey));
+      const journalText = disk.getItem(key);
+      const snapshot = JSON.parse(journalText).snapshot;
+      const precedingWrites = committedWrites;
+      // The writer reloads once and acquires the confirmed predecessor token.
+      // Its ordinary CAS still applies at commit, even if the proof just passed.
+      assert.equal(coldPredecessorMatches(playerId, journalText, captured, profile), true);
+      if (change === 'belt:coldConcurrent') {
+        // Both fresh instances read the same predecessor with the same WAL.
+        const peerDisk = storage();
+        peerDisk.setItem(key, journalText);
+        peerDisk.setItem(captureKey, disk.getItem(captureKey));
+        const peer = boot(peerDisk, transport);
+        const peerProfile = await load(peer);
+        assert.equal(coldPredecessorMatches(playerId, peerDisk.getItem(key),
+          JSON.parse(peerDisk.getItem(captureKey)), peerProfile), true);
+        const results = await Promise.all([
+          fresh.saveCloudSave(playerId, snapshot), peer.saveCloudSave(playerId, snapshot),
+        ]);
+        assert.equal(results.filter(Boolean).length, 1);
+        assert.equal(attempts, writes + 2);
+        assert.equal(peerDisk.getItem(key), journalText);
+      } else if (change === 'belt:coldPeerSave' || change === 'belt:coldWalletChange') {
+        if (change === 'belt:coldPeerSave') {
+          const other = await load(first);
+          assert.equal(await first.saveCloudSave(playerId, {...other.state, appearance:'m1'}), true);
+          assert.notEqual(row.updated_at, profile.saveRevision);
+        } else {
+          // Some wallet operations leave updated_at unchanged.
+          row.gems += 1;
+          assert.equal(row.updated_at, profile.saveRevision);
+        }
+        const newer = wire(row);
+        const newerWrites = committedWrites;
+        assert.equal(await fresh.saveCloudSave(playerId, snapshot), false);
+        assert.equal(fresh.saveBlocked.has(playerId), true);
+        assert.deepEqual(wire(row), newer);
+        assert.equal(committedWrites, newerWrites);
+        const restarted = boot(disk, transport);
+        const retryWrites = attempts;
+        assert.equal(await restarted.recoverPveVictoryOnBoot(playerId, await load(restarted)), null);
+        assert.equal(attempts, retryWrites);
+        assert.equal(disk.getItem(key), journalText);
+        console.log('PASS #466 cold commit preserves newer cloud state:', change);
+        continue;
+      } else {
+        assert.equal(await fresh.saveCloudSave(playerId, snapshot), false);
+        assert.equal(attempts, writes + 1);
+      }
+      assert.equal(committedWrites, precedingWrites + 1);
+      assert.equal(row.game_state.chapterWins, paid.chapterWins + 1);
+      assert.equal(row.game_state.belt[0].qty, 2);
+      assert.equal(row.gold, victory.player.gold);
+      assert.equal(row.xp, victory.player.xp);
+      assert.equal(row.gems, victory.player.gems);
+      assert.equal(disk.getItem(key), journalText);
+      // Crash before deleting the WAL. Existing recovery acknowledges an exact
+      // cloud victory after restart without another write, even after lost ACK.
+      const restarted = boot(disk, transport);
+      const retryWrites = attempts;
+      const saved = wire(row);
+      const recovered = await restarted.recoverPveVictoryOnBoot(playerId, await load(restarted));
+      assert.equal(recovered?.recovered, true);
+      assert.equal(recovered.state.chapterWins, snapshot.chapterWins);
+      assert.equal(disk.getItem(key), null);
+      assert.equal(attempts, retryWrites);
+      assert.deepEqual(wire(row), saved);
+      console.log('PASS #466 cold commit acknowledged exactly once:', change);
+      continue;
+    }
     console.log('#466 potion autosave', change, confirmed ? 'saved' : 'blocked, journal retained');
     continue;
   }
