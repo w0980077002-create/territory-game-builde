@@ -15,6 +15,7 @@ const parse = (path,moduleDeps,extra={}) => {
   return loaded.exports;
 };
 const version=parse('src/game/walletVersion.ts',{});
+const persisted=parse('src/game/persistedState.ts',{});
 assert.deepEqual(JSON.parse(JSON.stringify(version.safeWalletVersion({gold:100,gems:45},{gold:1,gems:1}))),{gold:100,gems:45});
 assert.equal(version.walletMatchesVersion({gold:5,gems:10},{gold:5,gems:10}),true);
 assert.equal(version.walletMatchesVersion({gold:5,gems:10},{gold:5,gems:99999}),false);
@@ -122,7 +123,7 @@ assert(screen.includes("craftCheck !== 'ready'"),'do not craft while backend sta
 { const file='src/components/ProfessionsScreen.tsx'; const v=ts.transpileModule(read(file),{fileName:file,reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.ReactJSX}});assert.equal((v.diagnostics??[]).filter(x=>x.category===ts.DiagnosticCategory.Error).length,0); }
 parse('src/game/cloud.ts',{
  './supabase':{supabase},'./auth':{ensurePlayerSession:async()=>true},'./engine':{},'./equipmentBalance':{},
- './saveQueue':{},'./followers':{},'./saveToken':{},'./walletVersion':version,
+ './saveQueue':{},'./followers':{},'./saveToken':{},'./walletVersion':version,'./persistedState':persisted,
   './economyInvariant':{validEconomySnapshot:()=>true}, './appearance':{getPlayableAppearance:id=>id},
 });
 console.log('Stage6: release gate checked, staged-only SQL, client code syntactically valid: PASS');
