@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import {isDeepStrictEqual} from 'node:util';
 import {build} from 'esbuild';
+import {bindPredecessor, capturePredecessor, evidenceKey, readBoundPredecessor} from './fixtures/cold-recovery-evidence.mjs';
 
 const playerId = '10000000-0000-4000-8000-000000000125';
 const bundle = await build({
@@ -109,8 +110,8 @@ function coldPredecessorMatches(owner, journalText, captured, profile) {
     && isDeepStrictEqual(wire(profile.savedGameState ?? null), columns.game_state);
 }
 
-function checkColdPredecessor(disk, captureKey, journalText, profile) {
-  const captured = JSON.parse(disk.getItem(captureKey));
+function checkColdPredecessor(disk, journalText, profile) {
+  const captured = readBoundPredecessor(disk, playerId, journalText);
   assert.equal(coldPredecessorMatches(playerId, journalText, captured, profile), true);
   // Keep every base field intact so only the journal binding rejects a
   // different victory. A changed base revision is a separate negative case.
@@ -140,6 +141,40 @@ function checkColdPredecessor(disk, captureKey, journalText, profile) {
   for (const [label, ...args] of rejected) {
     assert.equal(coldPredecessorMatches(...args), false, label);
   }
+  const {request} = captured;
+  const id = request.columns.game_state.saveWriteId;
+  const scratch = storage();
+  const blocked = {...scratch, setItem() { throw new Error('QuotaExceededError'); }};
+  const ignored = {...scratch, setItem() {}};
+  assert.equal(capturePredecessor(blocked, playerId, request), false);
+  assert.equal(capturePredecessor(ignored, playerId, request), false);
+  assert.equal(readBoundPredecessor(scratch, playerId, journalText), null);
+  assert.equal(capturePredecessor(scratch, playerId, request), true);
+  assert.equal(bindPredecessor(blocked, playerId, id, journalText), false);
+  assert.equal(bindPredecessor(ignored, playerId, id, journalText), false);
+  assert.equal(readBoundPredecessor(scratch, playerId, journalText), null);
+  assert.equal(bindPredecessor(scratch, playerId, id + '-other', journalText), false);
+  const journal = JSON.parse(journalText);
+  assert.equal(bindPredecessor(scratch, playerId, id, JSON.stringify({...journal, playerId: 'other-player'})), false);
+  assert.equal(bindPredecessor(scratch, playerId, id, JSON.stringify({...journal, baseRevision: profile.saveRevision})), false);
+  const unreadable = {...scratch, getItem() { throw new Error('Storage denied'); }};
+  assert.equal(readBoundPredecessor(unreadable, playerId, journalText), null);
+  assert.equal(bindPredecessor(unreadable, playerId, id, journalText), false);
+  assert.equal(bindPredecessor(scratch, playerId, id, journalText), true);
+  const linked = scratch.getItem(evidenceKey(playerId));
+  assert.equal(bindPredecessor(scratch, playerId, id, journalText), true);
+  assert.equal(bindPredecessor(scratch, playerId, id, JSON.stringify(differentVictory)), false);
+  assert.equal(capturePredecessor(scratch, playerId, {...request, columns: {
+    ...request.columns, game_state: {...request.columns.game_state, saveWriteId: id + '-other'},
+  }}), false);
+  assert.equal(scratch.getItem(evidenceKey(playerId)), linked);
+  assert.equal(readBoundPredecessor(scratch, 'other-player', journalText), null);
+  scratch.setItem(evidenceKey(playerId), '{truncated');
+  assert.equal(capturePredecessor(scratch, playerId, request), false);
+  assert.equal(bindPredecessor(scratch, playerId, id, journalText), false);
+  assert.equal(readBoundPredecessor(scratch, playerId, journalText), null);
+  assert.equal(scratch.getItem(evidenceKey(playerId)), '{truncated');
+  console.log('PASS #466 durable predecessor: unbound, missing, corrupt and denied storage fail closed');
   console.log('PASS #466 cold predecessor evidence: exact own write matched,', rejected.length, 'incompatible cases refused');
 }
 
@@ -160,7 +195,7 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
   const clock = race ? SameTick : Date;
   const requests = [];
   let beforeSend;
-  const captureKey = 'fixture:predecessor-request';
+  const captureKey = evidenceKey(playerId);
 
   const disk = storage();
   let attempts = 0;
@@ -185,7 +220,10 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
             const held = pending;
             if (held) {
               pending = null;
-              if (restartBeforeVictoryWrite) beforeSend = wire({filters, columns});
+              if (restartBeforeVictoryWrite) {
+                beforeSend = wire({filters, columns});
+                assert.equal(capturePredecessor(disk, playerId, beforeSend), true);
+              }
               markSent();
               await held;
               if (change === 'belt:before') return {error:{message:'offline before commit'}};
@@ -264,7 +302,10 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
     const evidence = disk.getItem(key);
     if (restartBeforeVictoryWrite) {
       assert.ok(beforeSend && evidence);
-      disk.setItem(captureKey, JSON.stringify({request: beforeSend, journalText: evidence}));
+      // At this crash point, the staged victory and the sent request both
+      // exist, but no durable link authorizes use of that request.
+      assert.equal(readBoundPredecessor(disk, playerId, evidence), null);
+      assert.equal(bindPredecessor(disk, playerId, beforeSend.columns.game_state.saveWriteId, evidence), true);
     }
     if (change === 'belt:peerFirst' || change === 'belt:legacyWins') assert.equal(await sendPeer(), true);
     if (change === 'belt:other') {
@@ -311,7 +352,7 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
     const writes = attempts;
     const fresh = boot(disk, transport, Math, clock);
     const profile = await load(fresh);
-    if (restartBeforeVictoryWrite) checkColdPredecessor(disk, captureKey, evidence, profile);
+    if (restartBeforeVictoryWrite) checkColdPredecessor(disk, evidence, profile);
     if (race) {
       const expected = wire(row);
       assert.deepEqual(wire(profile.savedGameState), expected.game_state);
@@ -338,8 +379,8 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
     if (testColdCommit) {
       // Explicitly exercise the proposed handoff in the fixture. Boot recovery
       // on main still refuses this WAL; never call this path in the game.
-      const captured = JSON.parse(disk.getItem(captureKey));
       const journalText = disk.getItem(key);
+      const captured = readBoundPredecessor(disk, playerId, journalText);
       const snapshot = JSON.parse(journalText).snapshot;
       const precedingWrites = committedWrites;
       // The writer reloads once and acquires the confirmed predecessor token.
@@ -353,7 +394,7 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
         const peer = boot(peerDisk, transport);
         const peerProfile = await load(peer);
         assert.equal(coldPredecessorMatches(playerId, peerDisk.getItem(key),
-          JSON.parse(peerDisk.getItem(captureKey)), peerProfile), true);
+          readBoundPredecessor(peerDisk, playerId, journalText), peerProfile), true);
         const results = await Promise.all([
           fresh.saveCloudSave(playerId, snapshot), peer.saveCloudSave(playerId, snapshot),
         ]);
