@@ -54,3 +54,28 @@ export function readBoundPredecessor(disk, owner, journalText) {
     return null;
   }
 }
+
+// All participating tabs must use the same short-lived lock for this owner.
+// A busy lock or missing Web Locks support declines the optional recovery path.
+export async function withEvidenceLock(locks, owner, operation) {
+  if (!locks?.request || !owner) return false;
+  try {
+    return await locks.request(evidenceKey(owner), {ifAvailable: true, mode: 'exclusive'},
+      lock => lock ? operation() : false);
+  } catch {
+    return false;
+  }
+}
+
+// Run under withEvidenceLock. The caller provides an exact victory read-back
+// result from the recovery path. A conflict or network failure keeps evidence.
+export async function clearConfirmedPredecessor(disk, owner, writeId, journalText, confirmVictory) {
+  const saved = read(disk, owner);
+  if (!saved || !journalText || saved.entry.journalText !== journalText
+    || saved.entry.request.columns.game_state.saveWriteId !== writeId) return false;
+  if (await confirmVictory() !== true) return false;
+  const key = evidenceKey(owner);
+  if (disk.getItem(key) !== saved.raw) return false;
+  disk.removeItem(key);
+  return disk.getItem(key) === null;
+}
