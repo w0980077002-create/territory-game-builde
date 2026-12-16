@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {PGlite} from '@electric-sql/pglite';
+import {coldPredecessorMatches} from './fixtures/cold-recovery-boot.mjs';
 
 const pgMode=process.argv.includes('--pg17');
 const fullLiveMode=process.argv.includes('--live-triggers');
@@ -575,6 +576,50 @@ try{
   assert.equal((await saved(seller)).saveWriteId,writeId);
   assert.deepEqual(await registry(),beforeRollback,'A write ID never changes gear');
   console.log(`PASS #466 save write ID preserved by ${fullLiveMode?'all 11 live player triggers':'the save trigger'}`);
+  // #466: repeat a legal autosave on an already normalized row. The new
+  // request ID is the only payload change. Use a deterministic client clock
+  // ahead of the database to distinguish the requested and assigned revisions.
+  if (!fullLiveMode) {
+    const fixture=readFileSync('scripts/sql/stage8_live_player_trigger_snapshot_20261116.sql','utf8');
+    await db.exec(extract(fixture,'public.territory_economy_guard_v1','$function$'));
+    await db.exec(`CREATE TRIGGER territory_economy_guard_before_v1 BEFORE UPDATE ON public.players
+      FOR EACH ROW EXECUTE FUNCTION public.territory_economy_guard_v1()`);
+  }
+  const readMarked=()=>one(`SELECT id, gold, gems, level, updated_at::text AS revision, game_state,
+    (clock_timestamp() + interval '1 minute')::text AS future FROM public.players WHERE id=$1`,[seller]);
+  let base=await readMarked();
+  // Bring non-live fixture rows up to the same wallet shape as the real guard.
+  if (!fullLiveMode) {
+    await save(seller,{...base.game_state,battleStones:10,
+      player:{...base.game_state.player,gold:base.gold,gems:base.gems,level:base.level}});
+    base=await readMarked();
+  }
+  const requested=new Date(Math.max(Date.parse(base.future), Date.parse(base.revision)+1)).toISOString();
+  const requestId='46600000-0000-4000-8000-000000000467';
+  const submitted={...base.game_state,saveWriteId:requestId};
+  const updated=await db.query(`UPDATE public.players SET game_state=$2::jsonb,updated_at=$3::timestamptz
+    WHERE id=$1 AND updated_at=$4::timestamptz AND gold=$5 AND gems=$6 RETURNING id`,
+    [seller,JSON.stringify(submitted),requested,base.revision,base.gold,base.gems]);
+  assert.deepEqual(updated.rows,[{id:seller}]);
+  // Discard the update response, as in a lost ACK, and read the committed row.
+  const actual=await readMarked();
+  assert.deepEqual(actual.game_state,submitted,'No payload change except the submitted write ID');
+  assert.equal(actual.gold,base.gold);
+  assert.equal(actual.gems,base.gems);
+  assert.ok(Date.parse(actual.revision)>Date.parse(base.revision),'Database revision advanced');
+  assert.notEqual(Date.parse(actual.revision),Date.parse(requested),'Trigger assigned a different revision');
+  const journalText=JSON.stringify({playerId:seller,baseRevision:base.revision,
+    baseWallet:{gold:base.gold,gems:base.gems},snapshot:{...submitted,chapterWins:1}});
+  const captured={journalText,request:{
+    filters:{id:seller,updated_at:base.revision,gold:base.gold,gems:base.gems},
+    columns:{updated_at:requested,gold:base.gold,gems:base.gems,game_state:submitted},
+  }};
+  const profile={saveRevision:actual.revision,walletGold:actual.gold,walletGems:actual.gems,savedGameState:actual.game_state};
+  assert.equal(coldPredecessorMatches(seller,journalText,captured,{...profile,saveRevision:requested}),true,
+    'Changing only the returned revision isolates the condition');
+  assert.equal(coldPredecessorMatches(seller,journalText,captured,profile),false,
+    'Reproduces the refusal after a successful autosave with a server-assigned revision');
+  console.log('PASS #466 server-assigned revision reproduced: own marked snapshot committed, strict timestamp proof refused');
   console.log(`PASS #366 ${pgMode?'PostgreSQL 17 (two sessions)':'PGlite'}: real save trigger, forge, receipts, transfer, level-1 resale, stale saves, provenance, rollback, access control`);
   if(fullLiveMode) console.log('PASS #366 FULL LIVE-TRIGGER CLONE: all 11 exact live triggers attached, PG17 preservation/forge/handoff/rollback');
 }finally{await second?.end();await db.close();}
