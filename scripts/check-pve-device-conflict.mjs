@@ -1,8 +1,8 @@
 // #125/#466: separate browser module instances and persistent per-device WAL.
 // Mock Supabase transport and identity. Scope deterministic clocks and rolls to selected clients.
 import assert from 'node:assert/strict';
-import {isDeepStrictEqual} from 'node:util';
 import {build} from 'esbuild';
+import {coldPredecessorMatches, tryColdRecovery} from './fixtures/cold-recovery-boot.mjs';
 import {
   bindPredecessor, capturePredecessor, clearConfirmedPredecessor, clearConflictedPredecessor,
   evidenceKey, readBoundPredecessor, withEvidenceLock,
@@ -93,26 +93,6 @@ const withoutWriteId = value => {
   return copy;
 };
 
-// Read-only decision model for the cold-start case. The request is captured
-// before transport and bound to the exact WAL when the victory is staged.
-// Even a match only identifies a predecessor under the existing CAS contract.
-function coldPredecessorMatches(owner, journalText, captured, profile) {
-  if (!captured || !profile || !journalText || captured.journalText !== journalText) return false;
-  const journal = JSON.parse(journalText);
-  const {filters, columns} = captured.request;
-  const sentAt = Date.parse(columns.updated_at);
-  const currentAt = Date.parse(profile.saveRevision);
-  const id = columns.game_state.saveWriteId;
-  return journal.playerId === owner && filters.id === owner
-    && filters.updated_at === journal.baseRevision
-    && filters.gold === journal.baseWallet?.gold && filters.gems === journal.baseWallet?.gems
-    && columns.gold === filters.gold && columns.gems === filters.gems
-    && typeof id === 'string' && id.length >= 32
-    && sentAt > Date.parse(journal.baseRevision) && sentAt === currentAt
-    && profile.walletGold === columns.gold && profile.walletGems === columns.gems
-    && isDeepStrictEqual(wire(profile.savedGameState ?? null), columns.game_state);
-}
-
 function checkColdPredecessor(disk, journalText, profile) {
   const captured = readBoundPredecessor(disk, playerId, journalText);
   assert.equal(coldPredecessorMatches(playerId, journalText, captured, profile), true);
@@ -182,7 +162,10 @@ function checkColdPredecessor(disk, journalText, profile) {
 }
 
 const coldCommitCases = ['belt:coldConcurrent', 'belt:coldLostVictoryAck', 'belt:coldPeerSave', 'belt:coldWalletChange'];
+const coldBootCases = ['belt:bootAck', 'belt:bootLostAck', 'belt:bootBusy', 'belt:bootNoLocks',
+  'belt:bootWalChanged', 'belt:bootPeerSave', 'belt:bootWallet'];
 const conflictCases = [
+  ...coldBootCases,
   ...coldCommitCases,
   'belt:ownFirst', 'belt:peerFirst', 'belt:currentWins', 'belt:legacyWins', 'belt:cold',
   'belt:ok', 'belt:before', 'belt:lost', 'belt:timeout', 'belt:other',
@@ -194,7 +177,8 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
   const mixedClient = change === 'belt:currentWins' || change === 'belt:legacyWins';
   const race = mixedClient || change === 'belt:ownFirst' || change === 'belt:peerFirst';
   const testColdCommit = coldCommitCases.includes(change);
-  const restartBeforeVictoryWrite = change === 'belt:cold' || testColdCommit;
+  const testColdBoot = coldBootCases.includes(change);
+  const restartBeforeVictoryWrite = change === 'belt:cold' || testColdCommit || testColdBoot;
   const clock = race ? SameTick : Date;
   const requests = [];
   let beforeSend;
@@ -241,7 +225,7 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
             // Lose the pending device's reply even if its CAS lost the race.
             if (held && (race || change === 'belt:lost' || restartBeforeVictoryWrite)) return {error:{message:'lost autosave reply'}};
             if (!matches) return {data:null};
-            if (change === 'belt:coldLostVictoryAck' && attempts === 3) {
+            if (['belt:coldLostVictoryAck', 'belt:bootLostAck'].includes(change) && attempts === 3) {
               return {error:{message:'lost victory reply after commit'}};
             }
             if (held && change === 'belt:timeout') throw Error('timeout after autosave commit');
@@ -389,6 +373,80 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
     }
     assert.deepEqual(row, committed);
     assert.equal(attempts, writes);
+    if (testColdBoot) {
+      const writer = boot(disk, transport);
+      const locks = change === 'belt:bootNoLocks' ? null : {
+        request(_name, _options, callback) { return callback(change === 'belt:bootBusy' ? null : {}); },
+      };
+      let profileReads = 0;
+      let victoryCalls = 0;
+      let rereads = 0;
+      const candidate = await tryColdRecovery({
+        locks, disk, owner: playerId, journalKey: key,
+        async readProfile() {
+          profileReads++;
+          const exact = await load(writer);
+          if (change === 'belt:bootWalChanged') {
+            const different = JSON.parse(evidence);
+            different.snapshot.chapterWins += 1;
+            disk.setItem(key, JSON.stringify(different));
+          }
+          return exact;
+        },
+        async saveVictory(snapshot) {
+          victoryCalls++;
+          if (change === 'belt:bootPeerSave') {
+            const other = await load(first);
+            assert.equal(await first.saveCloudSave(playerId, {...other.state, appearance:'m1'}), true);
+          }
+          if (change === 'belt:bootWallet') row.gems++;
+          return writer.saveCloudSave(playerId, snapshot);
+        },
+        async rereadAndRecover(snapshot) {
+          rereads++;
+          const fromCloud = boot(disk, transport);
+          const observed = await load(fromCloud);
+          // In the candidate path acknowledge only the submitted victory. The
+          // existing boot recovery performs its exact journal comparison.
+          if (observed.state.chapterWins !== snapshot.chapterWins) return null;
+          return fromCloud.recoverPveVictoryOnBoot(playerId, observed);
+        },
+        async readCurrent() {
+          const {data} = await transport.from('players').select().eq('id', playerId).maybeSingle();
+          return data;
+        },
+      });
+      const accepted = ['belt:bootAck', 'belt:bootLostAck'].includes(change);
+      const raced = ['belt:bootPeerSave', 'belt:bootWallet'].includes(change);
+      const available = !['belt:bootBusy', 'belt:bootNoLocks'].includes(change);
+      assert.equal(profileReads, Number(available));
+      assert.equal(victoryCalls, Number(accepted || raced));
+      assert.equal(rereads, victoryCalls);
+      assert.equal(candidate?.recovered === true, accepted);
+      assert.equal(attempts, writes + Number(accepted || raced) + Number(change === 'belt:bootPeerSave'));
+      assert.equal(row.game_state.chapterWins, accepted ? 1 : 0);
+      assert.equal(row.game_state.belt[0].qty, 2);
+      assert.equal(row.gold, accepted ? victory.player.gold : paid.player.gold);
+      if (accepted) {
+        assert.equal(disk.getItem(key), null);
+        assert.equal(disk.getItem(captureKey), null);
+      } else {
+        const expectedJournal = JSON.parse(evidence);
+        if (change === 'belt:bootWalChanged') expectedJournal.snapshot.chapterWins += 1;
+        assert.deepEqual(JSON.parse(disk.getItem(key)), expectedJournal);
+        assert.equal(disk.getItem(captureKey) === null, raced);
+        const unchanged = wire(committed);
+        if (change === 'belt:bootPeerSave') {
+          assert.equal(row.game_state.appearance, 'm1');
+          assert.notEqual(row.updated_at, unchanged.updated_at);
+        } else {
+          if (change === 'belt:bootWallet') unchanged.gems++;
+          assert.deepEqual(wire(row), unchanged);
+        }
+      }
+      console.log('PASS #466 cold boot integration:', change);
+      continue;
+    }
     if (testColdCommit) {
       // Explicitly exercise the proposed handoff in the fixture. Boot recovery
       // on main still refuses this WAL; never call this path in the game.
