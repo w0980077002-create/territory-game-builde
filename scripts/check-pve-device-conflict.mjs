@@ -3,7 +3,10 @@
 import assert from 'node:assert/strict';
 import {isDeepStrictEqual} from 'node:util';
 import {build} from 'esbuild';
-import {bindPredecessor, capturePredecessor, clearConfirmedPredecessor, evidenceKey, readBoundPredecessor} from './fixtures/cold-recovery-evidence.mjs';
+import {
+  bindPredecessor, capturePredecessor, clearConfirmedPredecessor, clearConflictedPredecessor,
+  evidenceKey, readBoundPredecessor, withEvidenceLock,
+} from './fixtures/cold-recovery-evidence.mjs';
 
 const playerId = '10000000-0000-4000-8000-000000000125';
 const bundle = await build({
@@ -360,6 +363,16 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
       assert.equal(profile.walletGold, expected.gold);
       assert.equal(profile.walletGems, expected.gems);
     }
+    if (restartBeforeVictoryWrite) {
+      const busy = {request(_name, _options, callback) { return callback(null); }};
+      const capture = disk.getItem(captureKey);
+      const optionalRecovery = await withEvidenceLock(busy, playerId, () => {
+        assert.fail('Busy lock must decline the optional recovery path');
+      });
+      assert.equal(optionalRecovery, false);
+      assert.equal(disk.getItem(captureKey), capture);
+      assert.equal(disk.getItem(key), evidence);
+    }
     const result = await fresh.recoverPveVictoryOnBoot(playerId, profile);
     assert.equal(row.game_state.belt[0].qty, change === 'belt:other' ? 3 : 2);
     assert.equal(row.game_state.chapterWins, confirmed ? 1 : 0);
@@ -422,6 +435,17 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
         assert.equal(await restarted.recoverPveVictoryOnBoot(playerId, await load(restarted)), null);
         assert.equal(attempts, retryWrites);
         assert.equal(disk.getItem(key), journalText);
+        // Single-threaded test fixture, paired with the real lock browser case.
+        // The mock server read is scoped to the same owner as the rejected write.
+        const writeId = captured.request.columns.game_state.saveWriteId;
+        assert.equal(await clearConflictedPredecessor(disk, playerId, writeId, journalText, async () => {
+          const {data} = await transport.from('players').select().eq('id', playerId).maybeSingle();
+          return data;
+        }), true);
+        assert.equal(disk.getItem(captureKey), null);
+        assert.equal(disk.getItem(key), journalText);
+        assert.equal(attempts, retryWrites);
+        assert.deepEqual(wire(row), newer);
         console.log('PASS #466 cold commit preserves newer cloud state:', change);
         continue;
       } else {

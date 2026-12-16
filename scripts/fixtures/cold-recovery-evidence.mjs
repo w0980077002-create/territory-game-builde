@@ -5,12 +5,16 @@ function read(disk, owner) {
   const raw = disk.getItem(evidenceKey(owner));
   if (raw === null) return null;
   const entry = JSON.parse(raw);
-  if (entry?.version !== 1 || entry.owner !== owner || entry.request?.filters?.id !== owner
-    || typeof entry.request?.columns?.game_state?.saveWriteId !== 'string'
-    || (entry.journalText !== null && typeof entry.journalText !== 'string')) {
+  if (!validEntry(entry, owner)) {
     throw new Error('Unrecognized predecessor evidence');
   }
   return { raw, entry };
+}
+
+function validEntry(entry, owner) {
+  return entry?.version === 1 && entry.owner === owner && entry.request?.filters?.id === owner
+    && typeof entry.request?.columns?.game_state?.saveWriteId === 'string'
+    && (entry.journalText === null || typeof entry.journalText === 'string');
 }
 
 function storeVerified(disk, owner, expected, entry) {
@@ -74,8 +78,49 @@ export async function clearConfirmedPredecessor(disk, owner, writeId, journalTex
   if (!saved || !journalText || saved.entry.journalText !== journalText
     || saved.entry.request.columns.game_state.saveWriteId !== writeId) return false;
   if (await confirmVictory() !== true) return false;
+  return removeVerified(disk, owner, saved.raw);
+}
+
+function removeVerified(disk, owner, raw) {
   const key = evidenceKey(owner);
-  if (disk.getItem(key) !== saved.raw) return false;
+  if (disk.getItem(key) !== raw) return false;
   disk.removeItem(key);
   return disk.getItem(key) === null;
+}
+
+// Under the same owner lock, retire only matching evidence after a fresh,
+// owner-scoped read proves a conflict. The victory WAL is independent.
+export async function clearConflictedPredecessor(disk, owner, writeId, journalText, readCurrent) {
+  const saved = read(disk, owner);
+  if (!saved || !journalText || saved.entry.journalText !== journalText
+    || saved.entry.request.columns.game_state.saveWriteId !== writeId) return false;
+  const row = await readCurrent();
+  if (row?.id !== owner || !row.game_state || typeof row.game_state !== 'object'
+    || Array.isArray(row.game_state)
+    || ![row.gold, row.gems].every(n => Number.isSafeInteger(n) && n >= 0)) return false;
+  const {filters, columns} = saved.entry.request;
+  const base = Date.parse(filters.updated_at);
+  const sent = Date.parse(columns.updated_at);
+  const observed = Date.parse(row.updated_at);
+  if (!(sent > base && observed > base)) return false;
+  const conflict = observed !== sent || row.game_state.saveWriteId !== writeId
+    || row.gold !== columns.gold || row.gems !== columns.gems;
+  return conflict && removeVerified(disk, owner, saved.raw);
+}
+
+// Explicit reset under the owner lock. Preserve valid records and records
+// written by an unknown schema version; never delete a separate victory WAL.
+export function resetCorruptPredecessor(disk, owner) {
+  const raw = disk.getItem(evidenceKey(owner));
+  if (raw === null) return false;
+  let entry;
+  try {
+    entry = JSON.parse(raw);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return removeVerified(disk, owner, raw);
+  }
+  if (entry?.version !== 1 || validEntry(entry, owner)
+    || (entry.owner !== undefined && entry.owner !== owner)) return false;
+  return removeVerified(disk, owner, raw);
 }
