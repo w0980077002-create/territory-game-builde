@@ -1,4 +1,25 @@
 // Isolated recovery prototype. This storage protocol is exercised by tests only.
+
+// Same JSON-value rules as the victory journal: object keys are unordered,
+// array order and all values matter. Inputs are already serialized JSON.
+export function sameJson(a, b) {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length
+      && a.every((value, index) => sameJson(value, b[index]));
+  }
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length
+    && keys.every(key => Object.prototype.hasOwnProperty.call(b, key) && sameJson(a[key], b[key]));
+}
+
+// #638/#639: the live economy guard assigns updated_at itself, so the value
+// the client proposed proves nothing. Only require that the row moved on.
+export function movedPast(observed, base) {
+  return typeof observed === 'string' && typeof base === 'string' && observed !== base
+    && Number.isFinite(Date.parse(observed)) && Date.parse(observed) >= Date.parse(base);
+}
 export const evidenceKey = owner => `fixture:predecessor-request:v1:${owner}`;
 
 function read(disk, owner) {
@@ -99,12 +120,11 @@ export async function clearConflictedPredecessor(disk, owner, writeId, journalTe
     || Array.isArray(row.game_state)
     || ![row.gold, row.gems].every(n => Number.isSafeInteger(n) && n >= 0)) return false;
   const {filters, columns} = saved.entry.request;
-  const base = Date.parse(filters.updated_at);
-  const sent = Date.parse(columns.updated_at);
-  const observed = Date.parse(row.updated_at);
-  if (!(sent > base && observed > base)) return false;
-  const conflict = observed !== sent || row.game_state.saveWriteId !== writeId
-    || row.gold !== columns.gold || row.gems !== columns.gems;
+  if (!movedPast(row.updated_at, filters.updated_at)) return false;
+  // The row moved on. It is still ours only with our ID, wallet and state.
+  const conflict = row.game_state.saveWriteId !== writeId
+    || row.gold !== columns.gold || row.gems !== columns.gems
+    || !sameJson(JSON.parse(JSON.stringify(row.game_state)), columns.game_state);
   return conflict && removeVerified(disk, owner, saved.raw);
 }
 

@@ -615,11 +615,14 @@ try{
     columns:{updated_at:requested,gold:base.gold,gems:base.gems,game_state:submitted},
   }};
   const profile={saveRevision:actual.revision,walletGold:actual.gold,walletGems:actual.gems,savedGameState:actual.game_state};
-  assert.equal(coldPredecessorMatches(seller,journalText,captured,{...profile,saveRevision:requested}),true,
-    'Changing only the returned revision isolates the condition');
-  assert.equal(coldPredecessorMatches(seller,journalText,captured,profile),false,
-    'Reproduces the refusal after a successful autosave with a server-assigned revision');
-  console.log('PASS #466 server-assigned revision reproduced: own marked snapshot committed, strict timestamp proof refused');
+  assert.equal(coldPredecessorMatches(seller,journalText,captured,profile),true,
+    '#639: own autosave confirmed with the revision the economy guard assigned');
+  assert.equal(coldPredecessorMatches(seller,journalText,captured,{...profile,saveRevision:base.revision}),false,
+    'A row still at the base revision is not our commit');
+  assert.equal(coldPredecessorMatches(seller,journalText,captured,
+    {...profile,savedGameState:{...actual.game_state,clanHallLevel:2}}),false,
+    'A later game_state edit with our write ID is not our commit');
+  console.log('PASS #466 server-assigned revision: own committed snapshot confirmed, base revision and edited state refused');
   console.log(`PASS #366 ${pgMode?'PostgreSQL 17 (two sessions)':'PGlite'}: real save trigger, forge, receipts, transfer, level-1 resale, stale saves, provenance, rollback, access control`);
   if(fullLiveMode) console.log('PASS #366 FULL LIVE-TRIGGER CLONE: all 11 exact live triggers attached, PG17 preservation/forge/handoff/rollback');
 }finally{await second?.end();await db.close();}
