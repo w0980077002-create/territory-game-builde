@@ -9,6 +9,7 @@ import { nextSaveTimestamp, validSaveToken } from './saveToken';
 import { acknowledgeLocalSave, safeWalletVersion, walletMatchesVersion, type WalletVersion } from './walletVersion';
 import { validEconomySnapshot } from './economyInvariant';
 import { getPlayableAppearance } from './appearance';
+import { samePersistedState } from './persistedState';
 
 export interface CloudProfile {
   state: GameState;
@@ -168,17 +169,21 @@ function newSaveWriteId(): string {
 }
 
 /** An ordinary save whose reply was lost: its outcome is unknown until read back. */
-interface UnresolvedSave { expected: string; token: string; writeId: string; gold: number; gems: number }
+interface UnresolvedSave { expected: string; writeId: string; gold: number; gems: number; state: GameState }
 const unresolvedSaves = new Map<string, UnresolvedSave>();
 
-function sameInstant(a: unknown, b: string): boolean {
-  return validSaveToken(a) && Date.parse(a) === Date.parse(b);
+/** The live economy guard assigns its own updated_at (never the client's proposal). */
+function movedPast(a: unknown, expected: string): boolean {
+  return validSaveToken(a) && a !== expected && Date.parse(a) >= Date.parse(expected);
 }
 
 /**
  * #466: resolve a lost save reply by reading the owner's row once.
  * - 'unchanged': the row is still at the revision we expected; nothing committed.
- * - row data: OUR request committed (same unique write ID and revision we sent).
+ * - row data: OUR request committed: the revision moved past the one we expected and
+ *   the row holds our unique write ID, our wallet and our full submitted state.
+ *   The server assigns updated_at itself (#638), so its exact value proves nothing;
+ *   comparing the whole state keeps an RPC that edited game_state from passing.
  * - 'conflict': the row moved and the move is not provably ours.
  * - null: the read itself failed; the outcome stays unknown.
  * Matching content, time or wallet alone never proves authorship (#616).
@@ -192,8 +197,9 @@ async function resolveLostSave(userId: string, lost: UnresolvedSave):
     const state = data.game_state as { saveWriteId?: unknown } | null;
     if (data.updated_at === lost.expected && data.gold === lost.gold && data.gems === lost.gems
       && state?.saveWriteId !== lost.writeId) return 'unchanged';
-    if (state?.saveWriteId === lost.writeId && sameInstant(data.updated_at, lost.token)
-      && data.gold === lost.gold && data.gems === lost.gems) {
+    if (state?.saveWriteId === lost.writeId && movedPast(data.updated_at, lost.expected)
+      && data.gold === lost.gold && data.gems === lost.gems
+      && samePersistedState(data.game_state, lost.state)) {
       return { updated_at: data.updated_at, gold: data.gold, gems: data.gems };
     }
     return 'conflict';
@@ -312,7 +318,7 @@ export function saveCloudSave(userId: string, state: GameState): Promise<boolean
       if (error) {
         console.error('Save failed:', error.message);
         // The request may have committed before its reply was lost.
-        unresolvedSaves.set(userId, { expected, token, writeId, gold: columns.gold, gems: columns.gems });
+        unresolvedSaves.set(userId, { expected, writeId, gold: columns.gold, gems: columns.gems, state: columns.game_state });
         return false;
       }
       if (!validSaveToken(data?.updated_at)) {

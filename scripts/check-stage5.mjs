@@ -145,8 +145,13 @@ const walletParsed=ts.transpileModule(read('src/game/walletVersion.ts'),{
 });
 const walletModule={exports:{}};
 vm.runInNewContext(walletParsed.outputText,{module:walletModule,exports:walletModule.exports,Number,Error});
+const persistedParsed=ts.transpileModule(read('src/game/persistedState.ts'),{
+ fileName:'src/game/persistedState.ts',compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020},
+});
+const persistedModule={exports:{}};
+vm.runInNewContext(persistedParsed.outputText,{module:persistedModule,exports:persistedModule.exports});
 const cloudMods={
- './walletVersion':walletModule.exports, './economyInvariant':{validEconomySnapshot: () => true},
+ './walletVersion':walletModule.exports, './persistedState':persistedModule.exports, './economyInvariant':{validEconomySnapshot: () => true},
  './supabase':{supabase:db}, './auth':{ensurePlayerSession:async()=>true}, './engine':{createInitialGame:()=>baseState,getComputedStats:()=>({attack:10,defense:10,maxHp:200,critChance:5})},
  './equipmentBalance':{EQUIPMENT_BALANCE_VERSION:1,migrateGameStateBalance:s=>s},
  './saveQueue':saveQ, './followers':{reconcileFollowers:f=>f}, './saveToken':tokenLib,

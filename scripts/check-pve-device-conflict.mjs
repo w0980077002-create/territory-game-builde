@@ -169,7 +169,7 @@ const conflictCases = [
   ...coldBootCases,
   ...coldCommitCases,
   'belt:ownFirst', 'belt:peerFirst', 'belt:currentWins', 'belt:legacyWins', 'belt:cold',
-  'belt:ok', 'belt:before', 'belt:lost', 'belt:timeout', 'belt:other',
+  'belt:ok', 'belt:before', 'belt:lost', 'belt:serverRevision', 'belt:lostRpcEdit', 'belt:timeout', 'belt:other',
   'revision', 'gold', 'gems', 'lostAck', 'legacy', 'legacyAck', 'unchanged',
   'inflight', 'reload', 'inflightPurchase', 'inflightMismatch', 'inflightExternal', 'inflightRefresh',
 ].map(change => ({change}));
@@ -180,6 +180,8 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
   const testColdCommit = coldCommitCases.includes(change);
   const testColdBoot = coldBootCases.includes(change);
   const restartBeforeVictoryWrite = change === 'belt:cold' || testColdCommit || testColdBoot;
+  const serverRevision = change === 'belt:serverRevision' || change === 'belt:lostRpcEdit';
+  const lostReply = change === 'belt:lost' || serverRevision;
   const clock = race ? SameTick : Date;
   const requests = [];
   let beforeSend;
@@ -222,9 +224,18 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
             if (matches) {
               Object.assign(row, race ? wire(columns) : columns);
               committedWrites++;
+              // #638: the live economy guard ignores the proposed updated_at
+              // and assigns clock_timestamp(), here a minute ahead of the client.
+              if (serverRevision) row.updated_at = new Date(Date.parse(columns.updated_at) + 60_000).toISOString();
+              if (held && change === 'belt:lostRpcEdit') {
+                // A server RPC edits game_state after our commit. It keeps
+                // the stored write ID, wallet and moves the revision again.
+                row.game_state = {...structuredClone(row.game_state), clanHallLevel: 2};
+                row.updated_at = new Date(Date.parse(row.updated_at) + 1000).toISOString();
+              }
             }
             // Lose the pending device's reply even if its CAS lost the race.
-            if (held && (race || change === 'belt:lost' || restartBeforeVictoryWrite)) return {error:{message:'lost autosave reply'}};
+            if (held && (race || lostReply || restartBeforeVictoryWrite)) return {error:{message:'lost autosave reply'}};
             if (!matches) return {data:null};
             if (['belt:coldLostVictoryAck', 'belt:bootLostAck'].includes(change) && attempts === 3) {
               return {error:{message:'lost victory reply after commit'}};
@@ -330,7 +341,7 @@ for (const {change, material} of [...conflictCases, ...campaignCases]) {
     // #466 fix: a lost reply is settled by one owner-scoped read. Only this
     // device's own write ID at the revision it sent confirms the autosave;
     // a peer's identical-looking write (peerFirst) or another change stays blocked.
-    const confirmed = ['belt:ok', 'belt:before', 'belt:lost', 'belt:timeout', 'belt:ownFirst', 'belt:currentWins'].includes(change);
+    const confirmed = ['belt:ok', 'belt:before', 'belt:lost', 'belt:serverRevision', 'belt:timeout', 'belt:ownFirst', 'belt:currentWins'].includes(change);
     // A cold boot discards unresolvedSaves before the first victory write.
     if (!restartBeforeVictoryWrite) assert.equal(await second.persistPveVictoryJournal(playerId, victory), confirmed);
     if (race) assert.equal(attempts, confirmed ? 4 : 3);
