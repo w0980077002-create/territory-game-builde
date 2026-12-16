@@ -96,6 +96,11 @@ const withoutWriteId = value => {
 function checkColdPredecessor(disk, journalText, profile) {
   const captured = readBoundPredecessor(disk, playerId, journalText);
   assert.equal(coldPredecessorMatches(playerId, journalText, captured, profile), true);
+  // #639: the server assigns its own revision. Any later revision with our
+  // ID, wallet and full state is ours; the client's proposal is irrelevant.
+  assert.equal(coldPredecessorMatches(playerId, journalText, captured, {
+    ...profile, saveRevision: new Date(Date.parse(profile.saveRevision) + 60_000).toISOString(),
+  }), true, 'server-assigned revision');
   // Keep every base field intact so only the journal binding rejects a
   // different victory. A changed base revision is a separate negative case.
   const differentVictory = JSON.parse(journalText);
@@ -107,8 +112,11 @@ function checkColdPredecessor(disk, journalText, profile) {
     ['other owner', 'other-player', journalText, captured, profile],
     ['different WAL', playerId, JSON.stringify({...JSON.parse(journalText), baseRevision: profile.saveRevision}), captured, profile],
     ['read missing', playerId, journalText, captured, null],
-    ['revision advanced', playerId, journalText, captured, {
-      ...profile, saveRevision: new Date(Date.parse(profile.saveRevision) + 1).toISOString(),
+    ['revision not advanced', playerId, journalText, captured, {
+      ...profile, saveRevision: JSON.parse(journalText).baseRevision,
+    }],
+    ['revision before base', playerId, journalText, captured, {
+      ...profile, saveRevision: new Date(Date.parse(JSON.parse(journalText).baseRevision) - 1).toISOString(),
     }],
     ['wallet changed at same revision', playerId, journalText, captured, {...profile, walletGems: profile.walletGems + 1}],
   ];

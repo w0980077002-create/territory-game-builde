@@ -61,7 +61,12 @@ window.fixture = {
       if (outcome === 'new-id') row.game_state.saveWriteId = 'peer';
       // The other-owner response differs from the accepted advanced case
       // only by owner, so the revision would qualify without that guard.
-      if (['advanced', 'replaced', 'other-owner'].includes(outcome)) row.updated_at = '2026-12-01T10:00:00.002Z';
+      // The live guard assigns its own revision (#638), so a later revision
+      // alone is not a conflict. Conflicts change the ID, wallet or state.
+      if (['advanced', 'state', 'replaced', 'other-owner'].includes(outcome)) row.updated_at = '2026-12-01T10:00:00.002Z';
+      if (outcome === 'state') row.game_state = {...row.game_state, clanHallLevel: 2};
+      // Same as the accepted 'new-id' conflict except for the owner.
+      if (['replaced', 'other-owner'].includes(outcome)) row.game_state = {...row.game_state, saveWriteId: 'peer'};
       if (outcome === 'wallet') row.gems += 1;
       if (outcome === 'replaced') localStorage.setItem(store.evidenceKey(owner), 'replacement');
       return row;
@@ -185,17 +190,17 @@ with sync_playwright() as playwright:
     a = open_tab(context)
     a.evaluate("fixture.held('conflict-owner', 'busy')")
     a.wait_for_selector("body[data-holding=true]", state="attached")
-    assert b.evaluate("fixture.conflict('conflict-owner', 'bound', 'advanced')") is False
+    assert b.evaluate("fixture.conflict('conflict-owner', 'bound', 'new-id')") is False
     assert b.evaluate("fixture.reset('conflict-owner')") is False
     assert b.evaluate("fixture.raw('conflict-owner')") == linked
     assert b.evaluate("fixture.wal('conflict-owner')") == wal
     a.evaluate("release()")
     a.wait_for_function("window.heldResult === false")
-    for outcome in ('offline', 'missing', 'other-owner', 'pending', 'invalid-wallet', 'own'):
+    for outcome in ('offline', 'missing', 'other-owner', 'pending', 'invalid-wallet', 'own', 'advanced'):
         assert b.evaluate("result => fixture.conflict('conflict-owner', 'bound', result)", outcome) is False, outcome
         assert b.evaluate("fixture.raw('conflict-owner')") == linked, outcome
     assert b.evaluate("fixture.reset('conflict-owner')") is False
-    for outcome in ('new-id', 'advanced', 'wallet'):
+    for outcome in ('new-id', 'state', 'wallet'):
         assert b.evaluate("result => fixture.conflict('conflict-owner', 'bound', result)", outcome) is True, outcome
         assert a.evaluate("fixture.raw('conflict-owner')") is None
         assert a.evaluate("fixture.wal('conflict-owner')") == wal
@@ -237,7 +242,11 @@ with sync_playwright() as playwright:
             'writes': int(confirmed), 'rereads': int(confirmed), 'recovered': confirmed,
         }, (mode, result)
         assert b.evaluate("owner => fixture.wal(owner)", owner) == (None if confirmed else before_wal), mode
-        assert b.evaluate("owner => fixture.raw(owner)", owner) == (None if confirmed else before_capture), mode
+        # Our ID with different content after the revision moved is a final
+        # conflict (#639): only the evidence goes, the victory WAL stays.
+        final_conflict = mode in ('array-reordered', 'slot-removed', 'quantity-changed')
+        assert b.evaluate("owner => fixture.raw(owner)", owner) == (
+            None if confirmed or final_conflict else before_capture), mode
         if mode == 'busy':
             a.evaluate("release()")
             a.wait_for_function("window.heldResult === false")
