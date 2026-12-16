@@ -52,7 +52,9 @@ window.fixture = {
       if (outcome === 'pending') row.updated_at = request(owner, id).filters.updated_at;
       if (outcome === 'invalid-wallet') row.gems = null;
       if (outcome === 'new-id') row.game_state.saveWriteId = 'peer';
-      if (outcome === 'advanced' || outcome === 'replaced') row.updated_at = '2026-12-01T10:00:00.002Z';
+      // The other-owner response differs from the accepted advanced case
+      // only by owner, so the revision would qualify without that guard.
+      if (['advanced', 'replaced', 'other-owner'].includes(outcome)) row.updated_at = '2026-12-01T10:00:00.002Z';
       if (outcome === 'wallet') row.gems += 1;
       if (outcome === 'replaced') localStorage.setItem(store.evidenceKey(owner), 'replacement');
       return row;
