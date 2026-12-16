@@ -13,7 +13,7 @@ ENTRY = """<!doctype html><html><meta charset="utf-8">
 import * as store from '/evidence.mjs';
 const request = (owner, id) => ({
   filters: {id: owner, updated_at: '2026-12-01T10:00:00.000Z'},
-  columns: {game_state: {saveWriteId: id}},
+  columns: {updated_at: '2026-12-01T10:00:00.001Z', gold: 50, gems: 7, game_state: {saveWriteId: id}},
 });
 const journal = owner => JSON.stringify({
   playerId: owner, baseRevision: '2026-12-01T10:00:00.000Z', snapshot: {chapterWins: 1},
@@ -37,6 +37,25 @@ window.fixture = {
       if (outcome === 'offline') throw Error('readback unavailable');
       if (outcome === 'replaced') localStorage.setItem(store.evidenceKey(owner), 'newer evidence');
       return outcome !== 'refused';
+    },
+  )),
+  saveWal: owner => localStorage.setItem('fixture:wal:' + owner, journal(owner)),
+  wal: owner => localStorage.getItem('fixture:wal:' + owner),
+  replaceRaw: (owner, raw) => localStorage.setItem(store.evidenceKey(owner), raw),
+  reset: owner => run(owner, () => store.resetCorruptPredecessor(localStorage, owner)),
+  conflict: (owner, id, outcome) => run(owner, () => store.clearConflictedPredecessor(
+    localStorage, owner, id, journal(owner), async () => {
+      const row = {id: owner, ...request(owner, id).columns};
+      if (outcome === 'offline') throw Error('readback unavailable');
+      if (outcome === 'missing') return null;
+      if (outcome === 'other-owner') row.id = 'someone-else';
+      if (outcome === 'pending') row.updated_at = request(owner, id).filters.updated_at;
+      if (outcome === 'invalid-wallet') row.gems = null;
+      if (outcome === 'new-id') row.game_state.saveWriteId = 'peer';
+      if (outcome === 'advanced' || outcome === 'replaced') row.updated_at = '2026-12-01T10:00:00.002Z';
+      if (outcome === 'wallet') row.gems += 1;
+      if (outcome === 'replaced') localStorage.setItem(store.evidenceKey(owner), 'replacement');
+      return row;
     },
   )),
   ignoredDelete: (owner, id) => run(owner, () => store.clearConfirmedPredecessor(
@@ -111,6 +130,45 @@ with sync_playwright() as playwright:
     b.wait_for_function("async () => !(await navigator.locks.query()).held.some(lock => lock.name.endsWith(':closed-tab'))")
     assert b.evaluate("fixture.capture('closed-tab', 'retry')") is True
     assert b.evaluate("fixture.raw('another')") is not None
+    assert b.evaluate("fixture.capture('conflict-owner', 'bound')") is True
+    assert b.evaluate("fixture.bind('conflict-owner', 'bound')") is True
+    b.evaluate("fixture.saveWal('conflict-owner')")
+    wal = b.evaluate("fixture.wal('conflict-owner')")
+    linked = b.evaluate("fixture.raw('conflict-owner')")
+    a = open_tab(context)
+    a.evaluate("fixture.held('conflict-owner', 'busy')")
+    a.wait_for_selector("body[data-holding=true]", state="attached")
+    assert b.evaluate("fixture.conflict('conflict-owner', 'bound', 'advanced')") is False
+    assert b.evaluate("fixture.reset('conflict-owner')") is False
+    assert b.evaluate("fixture.raw('conflict-owner')") == linked
+    assert b.evaluate("fixture.wal('conflict-owner')") == wal
+    a.evaluate("release()")
+    a.wait_for_function("window.heldResult === false")
+    for outcome in ('offline', 'missing', 'other-owner', 'pending', 'invalid-wallet', 'own'):
+        assert b.evaluate("result => fixture.conflict('conflict-owner', 'bound', result)", outcome) is False, outcome
+        assert b.evaluate("fixture.raw('conflict-owner')") == linked, outcome
+    assert b.evaluate("fixture.reset('conflict-owner')") is False
+    for outcome in ('new-id', 'advanced', 'wallet'):
+        assert b.evaluate("result => fixture.conflict('conflict-owner', 'bound', result)", outcome) is True, outcome
+        assert a.evaluate("fixture.raw('conflict-owner')") is None
+        assert a.evaluate("fixture.wal('conflict-owner')") == wal
+        assert b.evaluate("fixture.capture('conflict-owner', 'bound')") is True
+        assert b.evaluate("fixture.bind('conflict-owner', 'bound')") is True
+    assert b.evaluate("fixture.conflict('conflict-owner', 'bound', 'replaced')") is False
+    assert a.evaluate("fixture.raw('conflict-owner')") == "replacement"
+    assert b.evaluate("fixture.reset('conflict-owner')") is True
+    assert a.evaluate("fixture.wal('conflict-owner')") == wal
+    assert b.evaluate("fixture.capture('conflict-owner', 'after-reset')") is True
+    b.evaluate("fixture.replaceRaw('conflict-owner', '{\"version\":2}')")
+    assert a.evaluate("fixture.reset('conflict-owner')") is False
+    assert a.evaluate("fixture.raw('conflict-owner')") == '{"version":2}'
+    b.evaluate("fixture.replaceRaw('conflict-owner', JSON.stringify({version:1, owner:'someone-else'}))")
+    assert a.evaluate("fixture.reset('conflict-owner')") is False
+    b.evaluate("fixture.replaceRaw('conflict-owner', JSON.stringify({version:1, owner:'conflict-owner'}))")
+    assert a.evaluate("fixture.reset('conflict-owner')") is True
+    assert a.evaluate("fixture.raw('conflict-owner')") is None
+    assert a.evaluate("fixture.wal('conflict-owner')") == wal
+    print("PASS #466 final conflict cleanup, explicit corrupt reset and unchanged WAL under contention")
     browser.close()
 
 print("PASS #466 Chromium tabs: owner lock, closed tab, missing locks, exact confirmation and safe cleanup")
