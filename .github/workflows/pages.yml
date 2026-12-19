@@ -40,6 +40,8 @@ jobs:
           # Owner 15.12: voluntary Dark Cave video (Monetag zone 12491928). The button shows only
           # when the production cave-video Edge answers "ready"; without it the panel stays hidden.
           echo "VITE_CAVE_VIDEO=true" >> "$GITHUB_ENV"
+          # Stars packs show only when the production territory-stars catalog lists an active pack.
+          echo "VITE_TERRITORY_STARS=true" >> "$GITHUB_ENV"
           echo "VITE_SUPABASE_URL=https://wmyrdpbwlkzsktnhookx.supabase.co" >> "$GITHUB_ENV"
           echo "VITE_SUPABASE_ANON_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6IndteXJkcGJ3bGt6c2t0bmhvb2t4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTA5NTk2OTAsImV4cCI6MjEwNjUzNTY5MH0.oxrA-8UngHYOUVNP-fHdwbENBb_KP-9cM87EjdBNsEQ" >> "$GITHUB_ENV"
 

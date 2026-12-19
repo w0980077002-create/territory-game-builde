@@ -170,6 +170,7 @@
 .cx-camp-content{text-align:center;align-items:center}
 .cx-camp h1,.cx-camp-content h1{font-size:21px;line-height:1.2;color:#ffe0a2;margin:0}
 .cx-camp p,.cx-camp-content p{font-size:12.5px;line-height:1.5;margin:0}.cx-camp small{font-size:10.5px;line-height:1.4;color:#c5b69f}
+.cx-stars{display:grid;gap:7px;padding-top:10px;border-top:1px solid #8a6a3c66}.cx-stars h2{font-size:14px;margin:0;color:#ffe0a2}.cx-stars button{min-height:46px;padding:8px 14px}
 .cx-camp>button,.cx-camp-content>button{min-height:46px;padding:8px 14px;flex-shrink:0}.cx-camp-content>button{min-width:220px}
 .cx-toggle-list{display:grid;gap:6px}
 .cx-demo .cx-toggle-list button{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 12px;min-height:46px;text-align:left}
