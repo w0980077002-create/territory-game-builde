@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Coins, Percent, Receipt } from 'lucide-react';
 import { adminCall, type Settings } from '@/admin/api';
 import { Empty, ErrorLine, Loading, Panel, Switch, fmtDate, type Confirm } from '@/admin/ui';
+import { StarsRevenuePanel } from './StarsRevenue';
 
 interface Donation {
   id: string;
@@ -43,6 +44,8 @@ export function FinanceTab({ confirm }: { confirm: Confirm }) {
           </div>
         )}
       </Panel>
+
+      <StarsRevenuePanel />
 
       <Panel title="Донаты" icon={<Receipt className="w-4 h-4" />}>
         {!donations ? <Loading /> : donations.length === 0 ? (

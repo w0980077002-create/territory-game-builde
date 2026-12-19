@@ -428,6 +428,17 @@ async function handle(action: string, body: Row) {
         settings: settings.data,
       };
     }
+    case "stars_summary": {
+      // Aggregates only (territory_stars_admin_v1.sql). Missing before Stars launch.
+      const days = Number(body.days ?? 30);
+      if (!Number.isSafeInteger(days) || days < 1 || days > 365) throw new HttpError(400, "invalid_days");
+      const { data, error } = await db.rpc("territory_admin_stars_summary_v1", { p_days: days });
+      if (error) {
+        if (error.code === "PGRST202" || error.code === "42883") return { available: false };
+        throw new HttpError(503, "stars_summary_unavailable");
+      }
+      return { available: true, summary: data };
+    }
     case "arena_economy": {
       // Available only after verifyToken() in the owner-admin request handler.
       // Report RPC additionally requires service_role and returns aggregates,
