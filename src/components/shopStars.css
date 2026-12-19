@@ -1,0 +1,13 @@
+/* Telegram Stars shelf in the shop (Resources tab). */
+.territory-shop-stars{display:grid;gap:7px;margin:10px 6px 0;padding:10px;border:2px solid #b98b4c;border-radius:12px;
+  background:linear-gradient(102deg,#49240dd9,#723b1acc 50%,#4e2411e0);box-shadow:inset 0 2px #ffdb989e,inset 0 -3px #260b06,0 4px 11px #1b0a05c7}
+.territory-shop-stars h3{margin:0;font-size:15px;font-weight:800;color:#ffe3a6;text-shadow:0 1px 2px #000}
+.territory-shop-stars>p{margin:0;font-size:12px;color:#e9d3aa}
+.territory-shop-stars__pack{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:48px;padding:8px 12px;
+  border:1px solid #8a6a3c;border-radius:10px;background:#1d110acc;color:#fff3da;font-weight:700;text-align:left}
+.territory-shop-stars__pack:disabled{opacity:.6}
+.territory-shop-stars__pack span{display:grid;gap:2px}
+.territory-shop-stars__pack em{font-style:normal;font-size:11px;color:#ffd36b;text-transform:uppercase;letter-spacing:.03em}
+.territory-shop-stars__pack b{flex-shrink:0;padding:6px 10px;border-radius:14px;background:linear-gradient(#ffcf55,#d9921c);color:#3a1d05}
+.territory-shop-stars__pack--starter{border-color:#ffcf55;box-shadow:0 0 12px #ffb83b66}
+.territory-shop-stars [role=status]{margin:0;font-size:12px;color:#fff3da}
