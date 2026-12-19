@@ -171,9 +171,23 @@ function newSaveWriteId(): string {
 /** An ordinary save whose reply was lost: its outcome is unknown until read back. */
 interface UnresolvedSave { expected: string; writeId: string; gold: number; gems: number; state: GameState }
 const unresolvedSaves = new Map<string, UnresolvedSave>();
+// #466: the ordinary save currently on the wire, before its reply arrives.
+const inflightSaves = new Map<string, UnresolvedSave>();
+type SaveSendObserver = (userId: string, save: Readonly<UnresolvedSave>) => void;
+let saveSendObserver: SaveSendObserver | null = null;
+
+/** #466: let the victory journal bind a predecessor request just before it is sent. */
+export function observeSaveSend(observer: SaveSendObserver | null): void {
+  saveSendObserver = observer;
+}
+
+/** #466: the latest ordinary save whose commit is not acknowledged yet, if any. */
+export function unconfirmedSave(userId: string): Readonly<UnresolvedSave> | null {
+  return inflightSaves.get(userId) ?? unresolvedSaves.get(userId) ?? null;
+}
 
 /** The live economy guard assigns its own updated_at (never the client's proposal). */
-function movedPast(a: unknown, expected: string): boolean {
+export function movedPast(a: unknown, expected: string): boolean {
   return validSaveToken(a) && a !== expected && Date.parse(a) >= Date.parse(expected);
 }
 
@@ -302,6 +316,13 @@ export function saveCloudSave(userId: string, state: GameState): Promise<boolean
       // Example: profession RPC spends gems independently of this browser.
       let data: { updated_at?: unknown; gold?: unknown; gems?: unknown } | null = null;
       let error: { message: string } | null = null;
+      const sent: UnresolvedSave = { expected, writeId, gold: columns.gold, gems: columns.gems, state: columns.game_state };
+      inflightSaves.set(userId, sent);
+      try {
+        saveSendObserver?.(userId, sent);
+      } catch {
+        // Optional crash evidence only; never block an ordinary save.
+      }
       try {
         ({ data, error } = await supabase.from('players')
           .update({ ...columns, updated_at: token })
@@ -314,11 +335,12 @@ export function saveCloudSave(userId: string, state: GameState): Promise<boolean
       } catch (thrown) {
         error = { message: thrown instanceof Error ? thrown.message : String(thrown) };
       }
+      if (inflightSaves.get(userId) === sent) inflightSaves.delete(userId);
       if (generation!==(saveGenerations.get(userId)??0)) return false;
       if (error) {
         console.error('Save failed:', error.message);
         // The request may have committed before its reply was lost.
-        unresolvedSaves.set(userId, { expected, writeId, gold: columns.gold, gems: columns.gems, state: columns.game_state });
+        unresolvedSaves.set(userId, sent);
         return false;
       }
       if (!validSaveToken(data?.updated_at)) {

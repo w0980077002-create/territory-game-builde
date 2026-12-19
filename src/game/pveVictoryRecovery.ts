@@ -1,5 +1,5 @@
 import type { GameState } from './types';
-import { saveCloudSave, saveTokens, walletVersions } from './cloud';
+import { movedPast, observeSaveSend, saveCloudSave, saveTokens, unconfirmedSave, walletVersions } from './cloud';
 import { localSaveChain, type WalletVersion } from './walletVersion';
 import { validSaveToken } from './saveToken';
 import { validEconomySnapshot } from './economyInvariant';
@@ -34,6 +34,76 @@ const PREFIX = 'territory:pve-victory-wal:v1:';
 const PROBE = 'territory:pve-victory-wal:probe';
 const ARCHIVE_PREFIX = 'territory:pve-victory-unresolved:v1:';
 const MAX_ARCHIVED_CHECKPOINTS = 16;
+
+/**
+ * #466 cold recovery. An ordinary save may be on the wire, or its reply lost,
+ * when a victory is staged on top of it. If the app is killed, the next boot
+ * sees a newer revision than the WAL base. That revision is ours only when it
+ * moved past the base and holds our unique write ID, wallet and full state
+ * (#639). This record keeps exactly that request, bound to the exact WAL bytes.
+ * It is evidence only: never a reward, and never written to the server.
+ */
+type SentSave = { expected: string; writeId: string; gold: number; gems: number; state: GameState };
+type PredecessorEvidence = {
+  version: 1; playerId: string; journal: string;
+  beforeReward: { gold: number; gems: number }; save: SentSave;
+};
+const EVIDENCE_PREFIX = 'territory:pve-victory-predecessor:v1:';
+const stagedBases = new Map<string, { serialized: string; beforeReward: WalletVersion }>();
+
+function evidenceKey(playerId: string): string {
+  return EVIDENCE_PREFIX + playerId;
+}
+
+function readEvidence(playerId: string): { raw: string; entry: PredecessorEvidence } | null {
+  try {
+    const raw = localStorage.getItem(evidenceKey(playerId));
+    if (raw === null) return null;
+    const entry = JSON.parse(raw) as PredecessorEvidence;
+    const save = entry?.save;
+    if (entry?.version !== 1 || entry.playerId !== playerId || typeof entry.journal !== 'string'
+      || !save || !validSaveToken(save.expected) || typeof save.writeId !== 'string' || save.writeId.length < 32
+      || !Number.isSafeInteger(save.gold) || !Number.isSafeInteger(save.gems)
+      || !entry.beforeReward || entry.beforeReward.gold !== save.gold || entry.beforeReward.gems !== save.gems
+      || !save.state || typeof save.state !== 'object') return null;
+    return { raw, entry };
+  } catch {
+    return null;
+  }
+}
+
+/** Bind a sent ordinary save to the staged WAL whose base it shares. */
+function bindPredecessor(playerId: string, save: Readonly<SentSave>): boolean {
+  const staged = stagedBases.get(playerId);
+  const stored = readJournal(playerId);
+  if (!staged || !stored || stored === 'invalid' || stored.serialized !== staged.serialized) return false;
+  // The victory's own write is proven by the exact readback, not by this record.
+  if (save.expected !== stored.journal.baseRevision || samePersistedVictory(save.state, stored.journal.snapshot)
+    || save.gold !== staged.beforeReward.gold || save.gems !== staged.beforeReward.gems
+    || typeof save.writeId !== 'string' || save.writeId.length < 32) return false;
+  try {
+    const entry: PredecessorEvidence = {
+      version: 1, playerId, journal: stored.serialized,
+      beforeReward: { gold: staged.beforeReward.gold, gems: staged.beforeReward.gems },
+      save: JSON.parse(JSON.stringify(save)) as SentSave,
+    };
+    const raw = JSON.stringify(entry);
+    localStorage.setItem(evidenceKey(playerId), raw);
+    return localStorage.getItem(evidenceKey(playerId)) === raw;
+  } catch {
+    return false;
+  }
+}
+
+observeSaveSend((playerId, save) => { bindPredecessor(playerId, save); });
+
+function removeEvidence(playerId: string, raw: string): void {
+  try {
+    if (localStorage.getItem(evidenceKey(playerId)) === raw) localStorage.removeItem(evidenceKey(playerId));
+  } catch {
+    // A stale record is harmless: it only ever matches its own exact WAL.
+  }
+}
 
 /**
  * Last-resort, player-initiated recovery of an inaccessible account.
@@ -147,6 +217,10 @@ export function stagePveVictoryJournal(playerId: string, snapshot: GameState, be
     // identity or permission to advance a revision from browser storage.
     const { gold, gems } = beforeReward ?? baseWallet;
     stagedChains.set(localSaveChain(baseWallet), { serialized, beforeReward: { gold, gems } });
+    stagedBases.set(playerId, { serialized, beforeReward: { gold, gems } });
+    // #466: an earlier save may be on the wire now. Keep its crash evidence.
+    const sent = unconfirmedSave(playerId);
+    if (sent) bindPredecessor(playerId, sent);
     return true;
   } catch {
     return false;
@@ -159,6 +233,9 @@ function clearMatchingJournal(playerId: string, stored: StoredJournal): boolean 
     localStorage.removeItem(key(playerId));
     const loaded = walletVersions.get(playerId);
     if (loaded) stagedChains.delete(localSaveChain(loaded));
+    if (stagedBases.get(playerId)?.serialized === stored.serialized) stagedBases.delete(playerId);
+    const evidence = readEvidence(playerId);
+    if (evidence?.entry.journal === stored.serialized) removeEvidence(playerId, evidence.raw);
     return localStorage.getItem(key(playerId)) === null;
   } catch {
     return false;
@@ -301,10 +378,11 @@ export async function recoverPveVictoryOnBoot(
     // predates subsequent player actions. Preserve the WAL evidence verbatim
     // before letting the player in with the newer authoritative cloud hero.
     // Never use this path if the receipt is absent or mismatched.
-    if (Date.parse(profile.saveRevision) <= Date.parse(stored.journal.baseRevision)
-      || !cloudProvesTrialVictory(playerId, stored, profile)
-      || !archiveUnresolvedPveVictoryForCloudEntry(playerId)) return null;
-    return { state: profile.state, recovered: true };
+    if (Date.parse(profile.saveRevision) > Date.parse(stored.journal.baseRevision)
+      && cloudProvesTrialVictory(playerId, stored, profile)) {
+      return archiveUnresolvedPveVictoryForCloudEntry(playerId) ? { state: profile.state, recovered: true } : null;
+    }
+    return recoverOwnPredecessor(playerId, stored, profile);
   }
   // A wallet RPC can commit without moving updated_at. Boot has just loaded
   // its new balance into the writer. Keep the original CAS wallet bound to
@@ -313,4 +391,84 @@ export async function recoverPveVictoryOnBoot(
   if (!expected || expected.gold !== profile.walletGold || expected.gems !== profile.walletGems) return null;
   if (!await persistPveVictoryJournal(playerId, snapshot)) return null;
   return { state: snapshot, recovered: true };
+}
+
+type LockManagerLike = {
+  request(name: string, options: { ifAvailable: boolean; mode: 'exclusive' },
+    callback: (lock: unknown) => Promise<unknown>): Promise<unknown>;
+};
+
+/**
+ * #466: the app closed after sending an ordinary save and staging a victory
+ * on top of it. Continue that victory only when the newer cloud revision is
+ * provably that very save. Every tab uses one short owner lock; a busy lock
+ * or a browser without Web Locks keeps the WAL blocked exactly as before.
+ */
+async function recoverOwnPredecessor(
+  playerId: string, stored: StoredJournal, profile: RecoveryProfile,
+): Promise<{ state: GameState; recovered: boolean } | null> {
+  const locks = typeof navigator === 'undefined' ? undefined
+    : (navigator as { locks?: LockManagerLike }).locks;
+  if (!locks?.request) return null;
+  try {
+    const result = await locks.request(evidenceKey(playerId), { ifAvailable: true, mode: 'exclusive' },
+      async lock => lock ? recoverPredecessorLocked(playerId, stored, profile) : null);
+    return (result ?? null) as { state: GameState; recovered: boolean } | null;
+  } catch {
+    return null;
+  }
+}
+
+function profileHoldsSave(profile: RecoveryProfile, save: SentSave, playerId: string): boolean {
+  const raw = profile.savedGameState as { saveWriteId?: unknown } | null;
+  return movedPast(profile.saveRevision, save.expected)
+    && saveTokens.get(playerId) === profile.saveRevision
+    && !!raw && typeof raw === 'object' && raw.saveWriteId === save.writeId
+    && profile.walletGold === save.gold && profile.walletGems === save.gems
+    && samePersistedVictory(raw, save.state);
+}
+
+async function recoverPredecessorLocked(
+  playerId: string, stored: StoredJournal, profile: RecoveryProfile,
+): Promise<{ state: GameState; recovered: boolean } | null> {
+  const evidence = readEvidence(playerId);
+  const journal = stored.journal;
+  if (!evidence || evidence.entry.journal !== stored.serialized) return null;
+  try {
+    if (localStorage.getItem(key(playerId)) !== stored.serialized) return null;
+  } catch {
+    return null;
+  }
+  const { save } = evidence.entry;
+  if (save.expected !== journal.baseRevision || !journal.baseWallet) return null;
+  if (!profileHoldsSave(profile, save, playerId)) {
+    // The row moved and the move is not ours: retire only this evidence.
+    removeEvidence(playerId, evidence.raw);
+    return null;
+  }
+  const snapshot = journal.snapshot;
+  // Our predecessor committed and the victory was computed directly on top of
+  // it. Save that exact victory by the ordinary CAS from the loaded revision.
+  // A second call settles a lost reply by write ID before any new write.
+  if (!await saveCloudSave(playerId, snapshot)) await saveCloudSave(playerId, snapshot);
+  const committed = await serverHasExactVictory(playerId, snapshot);
+  if (committed && committed === saveTokens.get(playerId)) {
+    return clearMatchingJournal(playerId, stored) ? { state: snapshot, recovered: true } : null;
+  }
+  // Retire the evidence only after a fresh owner-scoped read proves that the
+  // row left the loaded revision for someone else. Offline keeps it for retry.
+  if (!committed && await rowLeftProfile(playerId, profile)) removeEvidence(playerId, evidence.raw);
+  return null;
+}
+
+async function rowLeftProfile(playerId: string, profile: RecoveryProfile): Promise<boolean> {
+  try {
+    const { data, error } = await supabase.from('players')
+      .select('updated_at,gold,gems').eq('id', playerId).maybeSingle();
+    return !error && !!data && validSaveToken(data.updated_at)
+      && (data.updated_at !== profile.saveRevision
+        || data.gold !== profile.walletGold || data.gems !== profile.walletGems);
+  } catch {
+    return false;
+  }
 }
