@@ -14,7 +14,7 @@ const id = randomUUID(), operation = randomUUID(), secret = 'synthetic_' + rando
 const base = 'https://test.invalid/functions/v1/territory-stars';
 const calls = [], telegram = [];
 let fail = false, badOrder = false, already = new Set();
-const order = { orderId: id, payload: 'territory:' + id, title: 'Test package', description: 'Synthetic fixture', amount: 25, currency: 'XTR' };
+const order = { orderId: id, payload: 'territory:' + id, title: 'Test package', description: 'Synthetic fixture', amount: 100, currency: 'XTR' };
 const deps = {
   webhookSecret: secret, newPurchasesEnabled: true,
   authenticate: async bearer => bearer === 'synthetic-session',
@@ -25,10 +25,10 @@ const deps = {
   serverRpc: async (name, args) => {
     calls.push({name, args});
     if (fail) throw new Error('synthetic outage');
-    if (name === 'territory_stars_precheckout_v1') return args.p_order === id && args.p_telegram === 123 && args.p_amount === 25;
+    if (name === 'territory_stars_precheckout_v1') return args.p_order === id && args.p_telegram === 123 && args.p_amount === 100;
     if (name === 'territory_stars_fulfill_v1') {
       // A fake adapter illustrating the required durable idempotency contract; not a SQL proof.
-      already.add(args.p_charge); return { id: args.p_order };
+      already.add(args.p_charge); return { state: 'paid' };
     }
     if (name === 'territory_stars_refund_v1') return { state: 'refunded' };
     throw new Error('unexpected rpc');
@@ -44,8 +44,8 @@ const send = (body, { webhook = false, token = 'synthetic-session', key = secret
     ...(method === 'POST' ? {body: JSON.stringify(body)} : {})
   }));
 const invoice = { action:'invoice', sku:'synthetic_pack', operationId:operation, amount:1, reward:99999 };
-const checkout = {pre_checkout_query:{id:'test-query',from:{id:123},currency:'XTR',total_amount:25,invoice_payload:order.payload}};
-const payment = {message:{from:{id:123},successful_payment:{currency:'XTR',total_amount:25,invoice_payload:order.payload,telegram_payment_charge_id:'synthetic_charge'}}};
+const checkout = {pre_checkout_query:{id:'test-query',from:{id:123},currency:'XTR',total_amount:100,invoice_payload:order.payload}};
+const payment = {message:{from:{id:123},successful_payment:{currency:'XTR',total_amount:100,invoice_payload:order.payload,telegram_payment_charge_id:'synthetic_charge'}}};
 let checks=0;
 const status = async (label, body, options, expected, deltaCalls, deltaTelegram) => {
   const before = calls.length, tBefore = telegram.length;
@@ -72,11 +72,16 @@ await status('server payload mismatch', invoice, {},503,1,0);
 badOrder = false;
 const created = await status('server-priced invoice', invoice, {},200,1,1);
 assert.deepEqual(calls.at(-1).args,{p_sku:'synthetic_pack',p_operation:operation});
-assert.equal(telegram.at(-1).args.prices[0].amount,25);
+assert.equal(telegram.at(-1).args.prices[0].amount,100);
 assert.equal(telegram.at(-1).args.currency,'XTR');
 assert.equal(telegram.at(-1).args.provider_token,'');
 assert.equal((await created.json()).invoiceLink,'https://t.me/$TEST_01');
 const hook={webhook:true};
+order.amount=99;
+await status('price floor invoice',invoice,{},503,1,0);
+order.amount=100;
+await status('price floor checkout',{pre_checkout_query:{...checkout.pre_checkout_query,total_amount:99}},hook,200,0,1);
+assert.equal(telegram.at(-1).args.ok,false);
 await status('valid checkout', checkout, hook,200,1,1);
 assert.equal(telegram.at(-1).args.ok,true);
 await status('wrong fiat currency', {pre_checkout_query:{...checkout.pre_checkout_query,currency:'USD'}}, hook,200,0,1);
@@ -93,15 +98,19 @@ assert.equal(telegram.at(-1).args.ok,false);
 await status('receipt outage causes retry', payment, hook,503,1,0);
 fail=false;
 await status('successful payment', payment, hook,200,1,0);
-assert.deepEqual(calls.at(-1).args,{p_order:id,p_telegram:123,p_currency:'XTR',p_amount:25,p_charge:'synthetic_charge'});
+assert.deepEqual(calls.at(-1).args,{p_order:id,p_telegram:123,p_currency:'XTR',p_amount:100,p_charge:'synthetic_charge'});
 await status('settle outstanding receipt when sales paused',payment,{webhook:true,config:{...deps,newPurchasesEnabled:false}},200,1,0);
 assert.equal(already.size,1,'adapter receives identical charge key');
 await status('payment with wrong currency', {message:{...payment.message,successful_payment:{...payment.message.successful_payment,currency:'USD'}}},hook,400,0,0);
 await status('missing charge id', {message:{...payment.message,successful_payment:{...payment.message.successful_payment,telegram_payment_charge_id:''}}},hook,400,0,0);
 await status('incomplete refund rejected', {message:{from:{id:123},refunded_payment:{currency:'XTR'}}},hook,400,0,0);
-const refund = {message:{from:{id:123},refunded_payment:{currency:'XTR',total_amount:25,invoice_payload:order.payload,telegram_payment_charge_id:'synthetic_charge'}}};
+const refund = {message:{from:{id:123},refunded_payment:{currency:'XTR',total_amount:100,invoice_payload:order.payload,telegram_payment_charge_id:'synthetic_charge'}}};
+for(const [body,results] of [[payment,[null,false,{}, {state:'pending'}]], [refund,[null,false,{}, {state:'paid'}]]]){
+  for(const result of results)await status('unconfirmed receipt',body,{webhook:true,config:{...deps,serverRpc:async()=>result}},503,0,0);
+  await status('durable review',body,{webhook:true,config:{...deps,serverRpc:async()=>({state:'review'})}},200,0,0);
+}
 await status('refund recorded on the server', refund, hook,200,1,0);
-assert.deepEqual(calls.at(-1),{name:'territory_stars_refund_v1',args:{p_charge:'synthetic_charge',p_telegram:123,p_currency:'XTR',p_amount:25}});
+assert.deepEqual(calls.at(-1),{name:'territory_stars_refund_v1',args:{p_charge:'synthetic_charge',p_telegram:123,p_currency:'XTR',p_amount:100}});
 fail=true;
 await status('refund outage causes retry', refund, hook,503,1,0);
 fail=false;

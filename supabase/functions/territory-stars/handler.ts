@@ -66,7 +66,7 @@ export function createStarsHandler(deps: StarsDependencies) {
           const queryId = typeof query.id === 'string' && query.id.length > 0 && query.id.length <= 256 ? query.id : '';
           if (!queryId) return reply({ error: 'invalid_precheckout' }, 400);
           let accepted = false;
-          if (deps.newPurchasesEnabled && id && validInt(from?.id) && query.currency === 'XTR' && validAmount(query.total_amount)) {
+          if (deps.newPurchasesEnabled && id && validInt(from?.id) && query.currency === 'XTR' && validAmount(query.total_amount) && Number(query.total_amount) >= 100) {
             try {
               accepted = await deps.serverRpc('territory_stars_precheckout_v1', { p_order: id, p_telegram: from!.id,
                 p_currency: query.currency, p_amount: query.total_amount, p_query: queryId }) === true;
@@ -81,8 +81,9 @@ export function createStarsHandler(deps: StarsDependencies) {
           const from = object(message?.from), id = orderFromPayload(payment.invoice_payload);
           if (!id || !validInt(from?.id) || payment.currency !== 'XTR' || !validAmount(payment.total_amount) ||
               typeof payment.telegram_payment_charge_id !== 'string' || !payment.telegram_payment_charge_id || payment.telegram_payment_charge_id.length > 256) return reply({ error: 'invalid_payment' }, 400);
-          await deps.serverRpc('territory_stars_fulfill_v1', { p_order: id, p_telegram: from!.id,
-            p_currency: payment.currency, p_amount: payment.total_amount, p_charge: payment.telegram_payment_charge_id });
+          const receipt = object(await deps.serverRpc('territory_stars_fulfill_v1', { p_order: id, p_telegram: from!.id,
+            p_currency: payment.currency, p_amount: payment.total_amount, p_charge: payment.telegram_payment_charge_id }));
+          if (receipt?.state !== 'paid' && receipt?.state !== 'review' && receipt?.state !== 'refunded') throw new Error('unconfirmed_payment');
           return reply({ ok: true });
         }
         // Refunds are recorded once and take back unspent Dark Stones (territory_stars_refund_v1).
@@ -92,8 +93,9 @@ export function createStarsHandler(deps: StarsDependencies) {
           if (!validInt(from?.id) || refund.currency !== 'XTR' || !validAmount(refund.total_amount) ||
               typeof refund.telegram_payment_charge_id !== 'string' || !refund.telegram_payment_charge_id ||
               refund.telegram_payment_charge_id.length > 256) return reply({ error: 'invalid_refund' }, 400);
-          await deps.serverRpc('territory_stars_refund_v1', { p_charge: refund.telegram_payment_charge_id,
-            p_telegram: from!.id, p_currency: refund.currency, p_amount: refund.total_amount });
+          const result = object(await deps.serverRpc('territory_stars_refund_v1', { p_charge: refund.telegram_payment_charge_id,
+            p_telegram: from!.id, p_currency: refund.currency, p_amount: refund.total_amount }));
+          if (result?.state !== 'refunded' && result?.state !== 'review') throw new Error('unconfirmed_refund');
           return reply({ ok: true });
         }
         return reply({ ok: true });
@@ -108,7 +110,7 @@ export function createStarsHandler(deps: StarsDependencies) {
           typeof body.operationId !== 'string' || !uuid.test(body.operationId)) return reply({ error: 'invalid_request' }, 400);
       if (!deps.newPurchasesEnabled) return reply({ error: 'payments_disabled' }, 503);
       const order = object(await deps.callerRpc(bearer, 'territory_stars_order_v1', { p_sku: body.sku, p_operation: body.operationId }));
-      if (!order || order.currency !== 'XTR' || !validAmount(order.amount) ||
+      if (!order || order.currency !== 'XTR' || !validAmount(order.amount) || Number(order.amount) < 100 || Number(order.amount) > 10000 ||
           typeof order.orderId !== 'string' || !uuid.test(order.orderId) || orderFromPayload(order.payload) !== order.orderId ||
           typeof order.title !== 'string' || order.title.length < 1 || order.title.length > 32 ||
           typeof order.description !== 'string' || order.description.length < 1 || order.description.length > 255) throw new Error('invalid_order');

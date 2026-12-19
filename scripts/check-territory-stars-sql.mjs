@@ -41,14 +41,14 @@ const precheck = (id, tg, amount, currency = 'XTR') =>
   server('SELECT public.territory_stars_precheckout_v1($1,$2,$3,$4,$5) r', [id, tg, currency, amount, 'q-' + randomUUID()]).then(x => x.r);
 const fulfill = (id, tg, amount, charge, currency = 'XTR') =>
   server('SELECT public.territory_stars_fulfill_v1($1,$2,$3,$4,$5) r', [id, tg, currency, amount, charge]).then(x => x.r);
-const refund = (charge, tg = 111, amount = 50) =>
+const refund = (charge, tg = 111, amount = 150) =>
   server('SELECT public.territory_stars_refund_v1($1,$2,$3,$4) r', [charge, tg, 'XTR', amount]).then(x => x.r);
 
 // Permissions: browsers cannot settle, the server key cannot read the tables directly.
 for (const role of ['anon', 'authenticated']) {
-  await rejects(as(role, owner, `SELECT public.territory_stars_fulfill_v1('${randomUUID()}',111,'XTR',50,'c')`), /permission denied/, role + ' fulfill');
-  await rejects(as(role, owner, `SELECT public.territory_stars_refund_v1('c',111,'XTR',50)`), /permission denied/, role + ' refund');
-  await rejects(as(role, owner, `SELECT public.territory_stars_precheckout_v1('${randomUUID()}',111,'XTR',50,'q')`), /permission denied/, role + ' precheckout');
+  await rejects(as(role, owner, `SELECT public.territory_stars_fulfill_v1('${randomUUID()}',111,'XTR',150,'c')`), /permission denied/, role + ' fulfill');
+  await rejects(as(role, owner, `SELECT public.territory_stars_refund_v1('c',111,'XTR',150)`), /permission denied/, role + ' refund');
+  await rejects(as(role, owner, `SELECT public.territory_stars_precheckout_v1('${randomUUID()}',111,'XTR',150,'q')`), /permission denied/, role + ' precheckout');
   await rejects(as(role, owner, 'SELECT * FROM territory_private.stars_orders_v1'), /permission denied/, role + ' orders');
 }
 await rejects(as('anon', null, 'SELECT public.territory_stars_order_v1($1,$2)', ['stones_10', randomUUID()]), /permission denied/, 'anon order');
@@ -69,68 +69,79 @@ await rejects(player(null, 'SELECT public.territory_stars_order_v1($1,$2)', ['st
 // Server price and payload; same operation returns the same order.
 const op = randomUUID();
 const a = await order(owner, 'stones_10', op);
-eq([a.amount, a.currency, a.payload], [50, 'XTR', 'territory:' + a.orderId]);
+eq([a.amount, a.currency, a.payload], [150, 'XTR', 'territory:' + a.orderId]);
 eq((await order(owner, 'stones_10', op)).orderId, a.orderId);
 await rejects(order(owner, 'stones_30', op), /operation_id_conflict/, 'operation reuse');
 
 // Pre-checkout binds payer, currency and price.
-eq(await precheck(a.orderId, 222, 50), false);
-eq(await precheck(a.orderId, 111, 49), false);
-eq(await precheck(a.orderId, 111, 50, 'USD'), false);
-eq(await precheck(randomUUID(), 111, 50), false);
-eq(await precheck(a.orderId, 111, 50), true);
+eq(await precheck(a.orderId, 222, 150), false);
+eq(await precheck(a.orderId, 111, 149), false);
+eq(await precheck(a.orderId, 111, 150, 'USD'), false);
+eq(await precheck(randomUUID(), 111, 150), false);
+eq(await precheck(a.orderId, 111, 150), true);
 
 // Payment pays once; a redelivered update changes nothing.
 const before = await balance(owner);
 eq(before, null);
-eq(await fulfill(a.orderId, 111, 50, 'charge-a'), { state: 'paid' });
+eq(await fulfill(a.orderId, 111, 150, 'charge-a'), { state: 'paid' });
 eq(await balance(owner), 15, 'first visit 5 + 10 bought');
-eq(await fulfill(a.orderId, 111, 50, 'charge-a'), { state: 'paid' });
+eq(await fulfill(a.orderId, 111, 150, 'charge-a'), { state: 'paid' });
 eq(await balance(owner), 15, 'redelivery pays nothing');
 eq((await player(owner, 'SELECT public.territory_stars_status_v1($1) r', [a.orderId])).r, { state: 'paid', darkStones: 10 });
 eq((await player(other, 'SELECT public.territory_stars_status_v1($1) r', [a.orderId])).r, { state: 'unknown' });
 await rejects(order(owner, 'stones_10', op), /order_closed/, 'paid operation');
-eq(await precheck(a.orderId, 111, 50), false);
+eq(await precheck(a.orderId, 111, 150), false);
 
 // A second charge for a paid order or the same charge on another order is kept for support, not paid.
-eq(await fulfill(a.orderId, 111, 50, 'charge-other'), { state: 'review' });
+eq(await fulfill(a.orderId, 111, 150, 'charge-other'), { state: 'review' });
 const b = await order(owner, 'stones_10');
-eq(await fulfill(b.orderId, 111, 50, 'charge-a'), { state: 'review' });
+eq(await fulfill(b.orderId, 111, 150, 'charge-a'), { state: 'review' });
 eq(await balance(owner), 15);
-eq(await fulfill(randomUUID(), 111, 50, 'charge-orphan'), { state: 'review' });
+eq(await fulfill(randomUUID(), 111, 150, 'charge-orphan'), { state: 'review' });
 eq(Number((await db.query('SELECT count(*) n FROM territory_private.stars_unmatched_v1')).rows[0].n), 3);
 
 // A payment whose price or payer differs is held, never paid.
 const c = await order(owner, 'stones_10');
-eq(await fulfill(c.orderId, 222, 50, 'charge-c'), { state: 'review' });
+eq(await fulfill(c.orderId, 222, 150, 'charge-c'), { state: 'review' });
 eq(await balance(owner), 15);
-eq(await fulfill(c.orderId, 111, 50, 'charge-c'), { state: 'review' });
+eq(await fulfill(c.orderId, 111, 150, 'charge-c'), { state: 'review' });
 eq(await balance(owner), 15);
 
 // Closing sales stops new orders and checkouts but still delivers taken Stars.
 const d = await order(owner, 'stones_30');
-eq(await precheck(d.orderId, 111, 130), true);
+eq(await precheck(d.orderId, 111, 390), true);
 await db.exec(`UPDATE territory_private.stars_catalog_v1 SET active = false`);
-eq(await precheck(d.orderId, 111, 130), false);
+eq(await precheck(d.orderId, 111, 390), false);
 await rejects(order(owner, 'stones_30'), /unknown_item/, 'closed sales');
-eq(await fulfill(d.orderId, 111, 130, 'charge-d'), { state: 'paid' });
+eq(await fulfill(d.orderId, 111, 390, 'charge-d'), { state: 'paid' });
 eq(await balance(owner), 45);
 await db.exec(`UPDATE territory_private.stars_catalog_v1 SET active = true`);
 
 // Starter pack: once per account, also not via a parallel open order.
 const s1 = await order(owner, 'starter_stones'), s2 = await order(owner, 'starter_stones');
-eq(await precheck(s1.orderId, 111, 25), true);
-eq(await fulfill(s1.orderId, 111, 25, 'charge-s1'), { state: 'paid' });
+eq(await precheck(s1.orderId, 111, 100), true);
+eq(await precheck(s2.orderId, 111, 100), false, 'starter reservation prevents parallel checkout');
+eq(await fulfill(s1.orderId, 111, 100, 'charge-s1'), { state: 'paid' });
 eq(await balance(owner), 55);
-eq(await precheck(s2.orderId, 111, 25), false);
+eq(await precheck(s2.orderId, 111, 100), false);
+eq(await fulfill(s2.orderId,111,100,'late-second-starter'),{state:'review'});
+eq(await balance(owner),55);
 await rejects(order(owner, 'starter_stones'), /purchase_limit/, 'starter twice');
 ok((await player(owner, 'SELECT public.territory_stars_catalog_v1() r')).r.items.find(x => x.sku === 'starter_stones').available === false);
 ok((await player(other, 'SELECT public.territory_stars_catalog_v1() r')).r.items.find(x => x.sku === 'starter_stones').available === true);
 
+await rejects(db.exec("UPDATE territory_private.stars_catalog_v1 SET amount=99 WHERE sku='stones_10'"), /check constraint/i, 'minimum Stars');
+eq(await refund('charge-d',222,390), {state:'review'});
+eq(await refund('charge-d',111,389), {state:'review'});
+eq(await balance(owner),55);
+const early=await order(owner,'stones_10');
+eq(await refund('early'),{state:'review'});
+eq(await fulfill(early.orderId,111,150,'early'),{state:'review'});
+eq(await balance(owner),55);
 // Refunds: once, and never below zero when stones were already spent.
-eq(await refund('charge-d', 111, 130), { state: 'refunded' });
+eq(await refund('charge-d', 111, 390), { state: 'refunded' });
 eq(await balance(owner), 25);
-eq(await refund('charge-d', 111, 130), { state: 'refunded' });
+eq(await refund('charge-d', 111, 390), { state: 'refunded' });
 eq(await balance(owner), 25, 'refund redelivery');
 eq((await db.query(`SELECT clawed_back FROM territory_private.stars_orders_v1 WHERE charge_id='charge-d'`)).rows[0].clawed_back, 30, 'refund record kept');
 await db.exec(`UPDATE territory_private.dark_stones_v1 SET balance = 3 WHERE player_id = '${owner}'`);
@@ -138,7 +149,7 @@ eq(await refund('charge-a'), { state: 'refunded' });
 eq(await balance(owner), 0);
 eq((await db.query(`SELECT clawed_back FROM territory_private.stars_orders_v1 WHERE charge_id='charge-a'`)).rows[0].clawed_back, 3);
 eq(await refund('charge-unknown'), { state: 'review' });
-eq(await fulfill(a.orderId, 111, 50, 'charge-a'), { state: 'refunded' }, 'payment after refund pays nothing');
+eq(await fulfill(a.orderId, 111, 150, 'charge-a'), { state: 'refunded' }, 'payment after refund pays nothing');
 eq(await balance(owner), 0);
 
 // Order flood limit.
