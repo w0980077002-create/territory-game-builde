@@ -7,7 +7,7 @@ if (Number(process.versions.node.split('.')[0]) >= 24) {
   ({ createStarsHandler } = await import(entry.href));
 } else {
   const { build } = await import('esbuild');
-  const { outputFiles } = await build({ entryPoints: [entry.pathname], write: false, format: 'esm' });
+  const { outputFiles } = await build({ entryPoints: [entry.pathname], write: false, format: 'esm', bundle: true });
   ({ createStarsHandler } = await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64')));
 }
 const id = randomUUID(), operation = randomUUID(), secret = 'synthetic_' + randomUUID().replaceAll('-', '');
@@ -35,7 +35,7 @@ const deps = {
   },
   telegram: async (name, args) => {
     telegram.push({name,args});
-    return name === 'createInvoiceLink' ? 'https://t.me/$TEST_01' : true;
+    return name === 'createInvoiceLink' ? 'https://t.me/$TEST_01' : name === 'getMe' ? { username: 'TestTerritoryBot' } : true;
   }
 };
 const send = (body, { webhook = false, token = 'synthetic-session', key = secret, config = deps, path, method = 'POST' } = {}) =>
@@ -114,5 +114,39 @@ assert.deepEqual(calls.at(-1),{name:'territory_stars_refund_v1',args:{p_charge:'
 fail=true;
 await status('refund outage causes retry', refund, hook,503,1,0);
 fail=false;
+// Bot commands share the only webhook. They never call the database.
+const chat = (text, extra = {}) => ({message:{message_id:1,chat:{id:555,type:'private'},from:{id:555,language_code:'ru'},text,...extra}});
+const lastSend = () => telegram.filter(c => c.name === 'sendMessage').at(-1).args;
+await status('/start without code', chat('/start'), hook,200,0,2);
+assert.equal(lastSend().chat_id,555);
+assert.equal(lastSend().reply_markup.inline_keyboard[0][0].url,'https://t.me/TestTerritoryBot?startapp=bot');
+assert.match(lastSend().text,/TERRITORY/);
+assert.doesNotMatch(lastSend().text,/пригласил/);
+await status('/start keeps a valid referral', chat('/start ref_0123456789abcd'), hook,200,0,2);
+assert.equal(lastSend().reply_markup.inline_keyboard[0][0].url,'https://t.me/TestTerritoryBot?startapp=ref_0123456789abcd');
+assert.match(lastSend().text,/пригласил/);
+for (const bad of ['ref_0123', 'ref_0123456789ABCD', 'ref_0123456789abcd&x=1', 'javascript:alert(1)']) {
+  await status('/start drops invalid code '+bad, chat('/start '+bad), hook,200,0,2);
+  assert.equal(lastSend().reply_markup.inline_keyboard[0][0].url,'https://t.me/TestTerritoryBot?startapp=bot');
+}
+await status('/start in English', chat('/start',{from:{id:555,language_code:'en'}}), hook,200,0,2);
+assert.equal(lastSend().reply_markup.inline_keyboard[0][0].text,'▶️ Play');
+await status('/paysupport answers without getMe', chat('/paysupport'), hook,200,0,1);
+assert.equal(lastSend().reply_markup.inline_keyboard[0][0].url,'https://t.me/Territory_Chat');
+await status('/terms', chat('/terms'), hook,200,0,1);
+assert.match(lastSend().text,/Stars/);
+await status('/help', chat('/help'), hook,200,0,2);
+await status('/start@OtherBot ignored', chat('/start@OtherBot'), hook,200,0,1);
+await status('/start@TestTerritoryBot', chat('/start@TestTerritoryBot'), hook,200,0,2);
+await status('group chat ignored', chat('/start',{chat:{id:-100,type:'supergroup'}}), hook,200,0,0);
+await status('bot sender ignored', chat('/start',{from:{id:9,is_bot:true}}), hook,200,0,0);
+await status('plain text ignored', chat('hello'), hook,200,0,0);
+await status('unknown command ignored', chat('/admin'), hook,200,0,0);
+await status('non-text message ignored', {message:{chat:{id:555,type:'private'},from:{id:555},sticker:{}}}, hook,200,0,0);
+await status('/start without webhook secret', chat('/start'), {webhook:true,key:'wrong_'+secret.slice(6)},401,0,0);
+// A Bot API outage is acknowledged once: Telegram must not resend the update forever.
+await status('/start Bot API outage is acknowledged', chat('/start'), {webhook:true,config:{...deps,telegram:async()=>{throw new Error('down');}}},200,0,0);
+await status('/start refuses an unsafe bot username', chat('/start'), {webhook:true,config:{...deps,telegram:async(name,args)=>{telegram.push({name,args});return name==='getMe'?{username:'x/../evil'}:true;}}},200,0,1);
+assert.equal(telegram.at(-1).name,'getMe');
 await status('oversized body', {data:'a'.repeat(65537)}, {},413,0,0);
 console.log('PASS '+checks+' TERRITORY Stars HTTP checks (synthetic adapters; no Telegram or database calls).');
