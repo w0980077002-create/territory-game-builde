@@ -1,3 +1,4 @@
+import { createBotCommands } from './bot.ts';
 /** Pure HTTP handler; all reward state transitions are one database transaction. */
 export interface StarsDependencies {
   webhookSecret: string;
@@ -42,6 +43,7 @@ async function boundedBody(request: Request): Promise<string> {
   } finally { reader.releaseLock(); }
 }
 export function createStarsHandler(deps: StarsDependencies) {
+  const botCommand = createBotCommands(deps.telegram);
   return async (request: Request): Promise<Response> => {
     const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: {
       'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': '*',
@@ -98,6 +100,8 @@ export function createStarsHandler(deps: StarsDependencies) {
           if (result?.state !== 'refunded' && result?.state !== 'review') throw new Error('unconfirmed_refund');
           return reply({ ok: true });
         }
+        // Private-chat commands (/start, /help, /paysupport, /terms). Always ACK.
+        if (message) await botCommand(message);
         return reply({ ok: true });
       }
       const bearer = request.headers.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1];
