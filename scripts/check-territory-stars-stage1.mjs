@@ -28,7 +28,8 @@ const deps = {
     if (name === 'territory_stars_precheckout_v1') return args.p_order === id && args.p_telegram === 123 && args.p_amount === 25;
     if (name === 'territory_stars_fulfill_v1') {
       // A fake adapter illustrating the required durable idempotency contract; not a SQL proof.
-      already.add(args.p_charge); return { id: args.p_order };
+      const replayed = already.has(args.p_charge);
+      already.add(args.p_charge); return { orderId: args.p_order, status: 'fulfilled', replayed };
     }
     if (name === 'territory_stars_refund_v1') return { state: 'refunded' };
     throw new Error('unexpected rpc');
@@ -92,6 +93,14 @@ await status('precheckout outage rejects', checkout, hook,200,1,1);
 assert.equal(telegram.at(-1).args.ok,false);
 await status('receipt outage causes retry', payment, hook,503,1,0);
 fail=false;
+for (const [label, result] of [
+  ['empty', null], ['negative', false], ['no status', {orderId:id}],
+  ['pending', {orderId:id,status:'pending'}], ['wrong order', {orderId:randomUUID(),status:'fulfilled'}],
+  ['no order', {status:'fulfilled'}]
+]) {
+  const config = {...deps, serverRpc: async (name,args) => {calls.push({name,args});return result;}};
+  await status('unconfirmed fulfillment: '+label,payment,{webhook:true,config},503,1,0);
+}
 await status('successful payment', payment, hook,200,1,0);
 assert.deepEqual(calls.at(-1).args,{p_order:id,p_telegram:123,p_currency:'XTR',p_amount:25,p_charge:'synthetic_charge'});
 await status('settle outstanding receipt when sales paused',payment,{webhook:true,config:{...deps,newPurchasesEnabled:false}},200,1,0);

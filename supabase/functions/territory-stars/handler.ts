@@ -81,8 +81,10 @@ export function createStarsHandler(deps: StarsDependencies) {
           const from = object(message?.from), id = orderFromPayload(payment.invoice_payload);
           if (!id || !validInt(from?.id) || payment.currency !== 'XTR' || !validAmount(payment.total_amount) ||
               typeof payment.telegram_payment_charge_id !== 'string' || !payment.telegram_payment_charge_id || payment.telegram_payment_charge_id.length > 256) return reply({ error: 'invalid_payment' }, 400);
-          await deps.serverRpc('territory_stars_fulfill_v1', { p_order: id, p_telegram: from!.id,
-            p_currency: payment.currency, p_amount: payment.total_amount, p_charge: payment.telegram_payment_charge_id });
+          const receipt = object(await deps.serverRpc('territory_stars_fulfill_v1', { p_order: id, p_telegram: from!.id,
+            p_currency: payment.currency, p_amount: payment.total_amount, p_charge: payment.telegram_payment_charge_id }));
+          // Both first delivery and replay must confirm fulfillment of this exact order.
+          if (receipt?.status !== 'fulfilled' || receipt.orderId !== id) throw new Error('unconfirmed_fulfillment');
           return reply({ ok: true });
         }
         // Refunds are recorded once and take back unspent Dark Stones (territory_stars_refund_v1).
@@ -117,7 +119,7 @@ export function createStarsHandler(deps: StarsDependencies) {
       if (typeof link !== 'string' || !/^https:\/\/t\.me\/\$[A-Za-z0-9_-]+$/.test(link)) throw new Error('invalid_invoice_link');
       return reply({ operationId: body.operationId, orderId: order.orderId, invoiceLink: link });
     } catch {
-      // A failed fulfillment returns 503 so Telegram retries. No successful-payment loss.
+      // Return 503 on failure so the sender can retry.
       return reply({ error: 'stars_unavailable' }, 503);
     }
   };
