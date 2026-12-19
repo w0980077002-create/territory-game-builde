@@ -37,8 +37,8 @@ const player = (uid, sql, params) => as('authenticated', uid, sql, params);
 const server = (sql, params) => as('service_role', null, sql, params);
 const balance = async uid => (await db.query('SELECT balance FROM territory_private.dark_stones_v1 WHERE player_id=$1', [uid])).rows[0]?.balance ?? null;
 const order = (uid, sku, op = randomUUID()) => player(uid, 'SELECT public.territory_stars_order_v1($1,$2) r', [sku, op]).then(x => x.r);
-const precheck = (id, tg, amount, currency = 'XTR') =>
-  server('SELECT public.territory_stars_precheckout_v1($1,$2,$3,$4,$5) r', [id, tg, currency, amount, 'q-' + randomUUID()]).then(x => x.r);
+const precheck = (id, tg, amount, currency = 'XTR', queryId = 'q-' + randomUUID()) =>
+  server('SELECT public.territory_stars_precheckout_v1($1,$2,$3,$4,$5) r', [id, tg, currency, amount, queryId]).then(x => x.r);
 const fulfill = (id, tg, amount, charge, currency = 'XTR') =>
   server('SELECT public.territory_stars_fulfill_v1($1,$2,$3,$4,$5) r', [id, tg, currency, amount, charge]).then(x => x.r);
 const refund = (charge, tg = 111, amount = 150) =>
@@ -119,7 +119,15 @@ await db.exec(`UPDATE territory_private.stars_catalog_v1 SET active = true`);
 
 // Starter pack: once per account, also not via a parallel open order.
 const s1 = await order(owner, 'starter_stones'), s2 = await order(owner, 'starter_stones');
-eq(await precheck(s1.orderId, 111, 100), true);
+// Telegram can retry the same pre-checkout. A different query must wait for expiry.
+const starterCheck = queryId => precheck(s1.orderId, 111, 100, 'XTR', queryId);
+eq(await starterCheck('original'), true);
+eq(await starterCheck('original'), true, 'same query is idempotent');
+eq(await starterCheck('competing'), false, 'cannot replace an active reservation on the same order');
+eq(await starterCheck('original'), true, 'rejected attempt preserves first query');
+await db.query("UPDATE territory_private.stars_orders_v1 SET reserved_until = clock_timestamp() - interval '1 second' WHERE id = $1", [s1.orderId]);
+eq(await starterCheck('competing'), true, 'expired reservation can be replaced');
+eq(await starterCheck('original'), false, 'old query cannot reclaim a renewed reservation');
 eq(await precheck(s2.orderId, 111, 100), false, 'starter reservation prevents parallel checkout');
 eq(await fulfill(s1.orderId, 111, 100, 'charge-s1'), { state: 'paid' });
 eq(await balance(owner), 55);
