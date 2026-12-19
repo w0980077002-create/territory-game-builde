@@ -11,6 +11,7 @@ import { equippedItems, loadoutTotals, UMBRA_SLOTS, umbraRank, umbraTemplate, ty
 import { gemTotals } from '@/game/cave/gems';
 import { CaveUmbraScreen } from './cave/CaveUmbraScreen';
 import { CaveVideo } from './cave/CaveVideo';
+import { CaveStars } from './cave/CaveStars';
 import { CaveFundPanel } from './cave/CavePanels';
 import { CaveGemsScreen } from './cave/CaveGemsScreen';
 import { setCavePreviewAssets } from './cave/caveShared';
@@ -482,6 +483,8 @@ export function CaveExpeditionPreview({ assetUrl = defaultUrl, onExit, onCity, o
       : panel === 'stones' ? <div className="cx-camp"><h1>{t('Тёмные камни', 'Dark Stones')}</h1><p>◆ {cloud?.dark_stones ?? '—'}</p><p>{t('5 при первом входе, затем +3 в сутки по UTC. Вход стоит 1 камень. При поражении или выходе камень возвращается один раз.', '5 on first entry, then +3 daily in UTC. Entry costs 1 Stone. Defeat or leaving refunds it once.')}</p>
         {import.meta.env.VITE_CAVE_VIDEO === 'true' && userId && cloud && !cloud.active_run_id && view.phase === 'LOBBY' &&
           <CaveVideo key={userId} owner={userId} en={en} refresh={refreshVideoBalance} />}
+        {import.meta.env.VITE_TERRITORY_STARS === 'true' && userId && cloud && !cloud.active_run_id && view.phase === 'LOBBY' &&
+          <CaveStars key={userId} en={en} refresh={refreshVideoBalance} />}
       </div>
       : panel === 'blessing' ? <BlessingPanel bank={bank} dispatch={dispatch} en={en} assetUrl={assetUrl} onNotice={setNotice} />
       : panel === 'settings' ? <div className="cx-camp"><h1>{t('Настройки', 'Settings')}</h1>

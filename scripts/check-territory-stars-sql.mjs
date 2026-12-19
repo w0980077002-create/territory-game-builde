@@ -1,0 +1,150 @@
+// Synthetic only: disposable PGlite, no Supabase, Telegram or player data.
+// Proves the Stars ledger: one charge pays one order once, sales stay closed
+// until activation, payer and price are bound on the server, refunds are idempotent.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { PGlite } from '@electric-sql/pglite';
+
+const db = new PGlite();
+const owner = randomUUID(), other = randomUUID(), banned = randomUUID(), noTelegram = randomUUID();
+await db.exec(`
+  CREATE SCHEMA territory_private;
+  CREATE SCHEMA auth;
+  CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;
+  GRANT USAGE ON SCHEMA auth, territory_private TO anon, authenticated, service_role;
+  CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS $$ SELECT nullif(current_setting('test.uid',true),'')::uuid $$;
+  GRANT EXECUTE ON FUNCTION auth.uid() TO anon, authenticated, service_role;
+  CREATE TABLE public.players(id uuid PRIMARY KEY, telegram_id bigint, banned boolean DEFAULT false);
+  INSERT INTO public.players(id,telegram_id,banned) VALUES
+    ('${owner}',111,false),('${other}',222,false),('${banned}',333,true),('${noTelegram}',0,false);
+`);
+const stones = readFileSync('supabase/staged/territory_dark_stones_20261030.sql', 'utf8');
+await db.exec(stones.slice(0, stones.indexOf('-- The player')));
+await db.exec(readFileSync('supabase/staged/territory_stars_v1.sql', 'utf8'));
+
+let checks = 0;
+const ok = (...a) => { assert.ok(...a); checks++; };
+const eq = (...a) => { assert.deepEqual(...a); checks++; };
+const rejects = async (p, re, label) => { await assert.rejects(p, re, label); checks++; };
+async function as(role, uid, sql, params = []) {
+  await db.exec(`SET ROLE ${role}`);
+  await db.query(`SELECT set_config('test.uid', $1, false)`, [uid ?? '']);
+  try { return (await db.query(sql, params)).rows[0]; }
+  finally { await db.exec('RESET ROLE'); }
+}
+const player = (uid, sql, params) => as('authenticated', uid, sql, params);
+const server = (sql, params) => as('service_role', null, sql, params);
+const balance = async uid => (await db.query('SELECT balance FROM territory_private.dark_stones_v1 WHERE player_id=$1', [uid])).rows[0]?.balance ?? null;
+const order = (uid, sku, op = randomUUID()) => player(uid, 'SELECT public.territory_stars_order_v1($1,$2) r', [sku, op]).then(x => x.r);
+const precheck = (id, tg, amount, currency = 'XTR') =>
+  server('SELECT public.territory_stars_precheckout_v1($1,$2,$3,$4,$5) r', [id, tg, currency, amount, 'q-' + randomUUID()]).then(x => x.r);
+const fulfill = (id, tg, amount, charge, currency = 'XTR') =>
+  server('SELECT public.territory_stars_fulfill_v1($1,$2,$3,$4,$5) r', [id, tg, currency, amount, charge]).then(x => x.r);
+const refund = (charge, tg = 111, amount = 50) =>
+  server('SELECT public.territory_stars_refund_v1($1,$2,$3,$4) r', [charge, tg, 'XTR', amount]).then(x => x.r);
+
+// Permissions: browsers cannot settle, the server key cannot read the tables directly.
+for (const role of ['anon', 'authenticated']) {
+  await rejects(as(role, owner, `SELECT public.territory_stars_fulfill_v1('${randomUUID()}',111,'XTR',50,'c')`), /permission denied/, role + ' fulfill');
+  await rejects(as(role, owner, `SELECT public.territory_stars_refund_v1('c',111,'XTR',50)`), /permission denied/, role + ' refund');
+  await rejects(as(role, owner, `SELECT public.territory_stars_precheckout_v1('${randomUUID()}',111,'XTR',50,'q')`), /permission denied/, role + ' precheckout');
+  await rejects(as(role, owner, 'SELECT * FROM territory_private.stars_orders_v1'), /permission denied/, role + ' orders');
+}
+await rejects(as('anon', null, 'SELECT public.territory_stars_order_v1($1,$2)', ['stones_10', randomUUID()]), /permission denied/, 'anon order');
+await rejects(server('SELECT * FROM territory_private.stars_catalog_v1'), /permission denied/, 'service table');
+
+// Closed by default: nothing listed, nothing orderable.
+eq((await player(owner, 'SELECT public.territory_stars_catalog_v1() r')).r, { items: [] });
+await rejects(order(owner, 'stones_10'), /unknown_item/, 'inactive pack');
+await db.exec(`UPDATE territory_private.stars_catalog_v1 SET active = true`);
+const catalog = (await player(owner, 'SELECT public.territory_stars_catalog_v1() r')).r.items;
+eq(catalog.map(x => x.sku), ['starter_stones', 'stones_10', 'stones_30']);
+ok(catalog.every(x => x.currency === 'XTR' && x.available === true));
+await rejects(order(owner, 'free_gems'), /unknown_item/, 'unknown sku');
+await rejects(order(banned, 'stones_10'), /telegram_account_required/, 'banned');
+await rejects(order(noTelegram, 'stones_10'), /telegram_account_required/, 'no Telegram');
+await rejects(player(null, 'SELECT public.territory_stars_order_v1($1,$2)', ['stones_10', randomUUID()]), /not_authenticated/, 'no session');
+
+// Server price and payload; same operation returns the same order.
+const op = randomUUID();
+const a = await order(owner, 'stones_10', op);
+eq([a.amount, a.currency, a.payload], [50, 'XTR', 'territory:' + a.orderId]);
+eq((await order(owner, 'stones_10', op)).orderId, a.orderId);
+await rejects(order(owner, 'stones_30', op), /operation_id_conflict/, 'operation reuse');
+
+// Pre-checkout binds payer, currency and price.
+eq(await precheck(a.orderId, 222, 50), false);
+eq(await precheck(a.orderId, 111, 49), false);
+eq(await precheck(a.orderId, 111, 50, 'USD'), false);
+eq(await precheck(randomUUID(), 111, 50), false);
+eq(await precheck(a.orderId, 111, 50), true);
+
+// Payment pays once; a redelivered update changes nothing.
+const before = await balance(owner);
+eq(before, null);
+eq(await fulfill(a.orderId, 111, 50, 'charge-a'), { state: 'paid' });
+eq(await balance(owner), 15, 'first visit 5 + 10 bought');
+eq(await fulfill(a.orderId, 111, 50, 'charge-a'), { state: 'paid' });
+eq(await balance(owner), 15, 'redelivery pays nothing');
+eq((await player(owner, 'SELECT public.territory_stars_status_v1($1) r', [a.orderId])).r, { state: 'paid', darkStones: 10 });
+eq((await player(other, 'SELECT public.territory_stars_status_v1($1) r', [a.orderId])).r, { state: 'unknown' });
+await rejects(order(owner, 'stones_10', op), /order_closed/, 'paid operation');
+eq(await precheck(a.orderId, 111, 50), false);
+
+// A second charge for a paid order or the same charge on another order is kept for support, not paid.
+eq(await fulfill(a.orderId, 111, 50, 'charge-other'), { state: 'review' });
+const b = await order(owner, 'stones_10');
+eq(await fulfill(b.orderId, 111, 50, 'charge-a'), { state: 'review' });
+eq(await balance(owner), 15);
+eq(await fulfill(randomUUID(), 111, 50, 'charge-orphan'), { state: 'review' });
+eq(Number((await db.query('SELECT count(*) n FROM territory_private.stars_unmatched_v1')).rows[0].n), 3);
+
+// A payment whose price or payer differs is held, never paid.
+const c = await order(owner, 'stones_10');
+eq(await fulfill(c.orderId, 222, 50, 'charge-c'), { state: 'review' });
+eq(await balance(owner), 15);
+eq(await fulfill(c.orderId, 111, 50, 'charge-c'), { state: 'review' });
+eq(await balance(owner), 15);
+
+// Closing sales stops new orders and checkouts but still delivers taken Stars.
+const d = await order(owner, 'stones_30');
+eq(await precheck(d.orderId, 111, 130), true);
+await db.exec(`UPDATE territory_private.stars_catalog_v1 SET active = false`);
+eq(await precheck(d.orderId, 111, 130), false);
+await rejects(order(owner, 'stones_30'), /unknown_item/, 'closed sales');
+eq(await fulfill(d.orderId, 111, 130, 'charge-d'), { state: 'paid' });
+eq(await balance(owner), 45);
+await db.exec(`UPDATE territory_private.stars_catalog_v1 SET active = true`);
+
+// Starter pack: once per account, also not via a parallel open order.
+const s1 = await order(owner, 'starter_stones'), s2 = await order(owner, 'starter_stones');
+eq(await precheck(s1.orderId, 111, 25), true);
+eq(await fulfill(s1.orderId, 111, 25, 'charge-s1'), { state: 'paid' });
+eq(await balance(owner), 55);
+eq(await precheck(s2.orderId, 111, 25), false);
+await rejects(order(owner, 'starter_stones'), /purchase_limit/, 'starter twice');
+ok((await player(owner, 'SELECT public.territory_stars_catalog_v1() r')).r.items.find(x => x.sku === 'starter_stones').available === false);
+ok((await player(other, 'SELECT public.territory_stars_catalog_v1() r')).r.items.find(x => x.sku === 'starter_stones').available === true);
+
+// Refunds: once, and never below zero when stones were already spent.
+eq(await refund('charge-d', 111, 130), { state: 'refunded' });
+eq(await balance(owner), 25);
+eq(await refund('charge-d', 111, 130), { state: 'refunded' });
+eq(await balance(owner), 25, 'refund redelivery');
+eq((await db.query(`SELECT clawed_back FROM territory_private.stars_orders_v1 WHERE charge_id='charge-d'`)).rows[0].clawed_back, 30, 'refund record kept');
+await db.exec(`UPDATE territory_private.dark_stones_v1 SET balance = 3 WHERE player_id = '${owner}'`);
+eq(await refund('charge-a'), { state: 'refunded' });
+eq(await balance(owner), 0);
+eq((await db.query(`SELECT clawed_back FROM territory_private.stars_orders_v1 WHERE charge_id='charge-a'`)).rows[0].clawed_back, 3);
+eq(await refund('charge-unknown'), { state: 'review' });
+eq(await fulfill(a.orderId, 111, 50, 'charge-a'), { state: 'refunded' }, 'payment after refund pays nothing');
+eq(await balance(owner), 0);
+
+// Order flood limit.
+for (let i = 0; i < 20; i++) await order(other, 'stones_10');
+await rejects(order(other, 'stones_10'), /too_many_orders/, 'flood').catch(async () => {
+  const n = Number((await db.query(`SELECT count(*) n FROM territory_private.stars_orders_v1 WHERE player_id='${other}'`)).rows[0].n);
+  throw new Error('flood limit not reached after ' + n);
+});
+console.log(`PASS ${checks} TERRITORY Stars ledger checks (disposable PGlite; no Supabase, Telegram or player data).`);

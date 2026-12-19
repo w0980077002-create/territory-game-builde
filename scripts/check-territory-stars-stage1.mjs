@@ -30,6 +30,7 @@ const deps = {
       // A fake adapter illustrating the required durable idempotency contract; not a SQL proof.
       already.add(args.p_charge); return { id: args.p_order };
     }
+    if (name === 'territory_stars_refund_v1') return { state: 'refunded' };
     throw new Error('unexpected rpc');
   },
   telegram: async (name, args) => {
@@ -97,6 +98,12 @@ await status('settle outstanding receipt when sales paused',payment,{webhook:tru
 assert.equal(already.size,1,'adapter receives identical charge key');
 await status('payment with wrong currency', {message:{...payment.message,successful_payment:{...payment.message.successful_payment,currency:'USD'}}},hook,400,0,0);
 await status('missing charge id', {message:{...payment.message,successful_payment:{...payment.message.successful_payment,telegram_payment_charge_id:''}}},hook,400,0,0);
-await status('refund not silently acknowledged before reconciliation', {message:{refunded_payment:{currency:'XTR'}}},hook,503,0,0);
+await status('incomplete refund rejected', {message:{from:{id:123},refunded_payment:{currency:'XTR'}}},hook,400,0,0);
+const refund = {message:{from:{id:123},refunded_payment:{currency:'XTR',total_amount:25,invoice_payload:order.payload,telegram_payment_charge_id:'synthetic_charge'}}};
+await status('refund recorded on the server', refund, hook,200,1,0);
+assert.deepEqual(calls.at(-1),{name:'territory_stars_refund_v1',args:{p_charge:'synthetic_charge',p_telegram:123,p_currency:'XTR',p_amount:25}});
+fail=true;
+await status('refund outage causes retry', refund, hook,503,1,0);
+fail=false;
 await status('oversized body', {data:'a'.repeat(65537)}, {},413,0,0);
 console.log('PASS '+checks+' TERRITORY Stars HTTP checks (synthetic adapters; no Telegram or database calls).');

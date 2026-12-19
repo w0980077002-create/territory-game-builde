@@ -85,9 +85,17 @@ export function createStarsHandler(deps: StarsDependencies) {
             p_currency: payment.currency, p_amount: payment.total_amount, p_charge: payment.telegram_payment_charge_id });
           return reply({ ok: true });
         }
-        // Refunds must be reconciled durably before this handler is ever deployed.
-        // Do not acknowledge them as processed by the not-yet-integrated stage.
-        if (object(message?.refunded_payment)) return reply({ error: 'refund_reconciliation_required' }, 503);
+        // Refunds are recorded once and take back unspent Dark Stones (territory_stars_refund_v1).
+        const refund = object(message?.refunded_payment);
+        if (refund) {
+          const from = object(message?.from);
+          if (!validInt(from?.id) || refund.currency !== 'XTR' || !validAmount(refund.total_amount) ||
+              typeof refund.telegram_payment_charge_id !== 'string' || !refund.telegram_payment_charge_id ||
+              refund.telegram_payment_charge_id.length > 256) return reply({ error: 'invalid_refund' }, 400);
+          await deps.serverRpc('territory_stars_refund_v1', { p_charge: refund.telegram_payment_charge_id,
+            p_telegram: from!.id, p_currency: refund.currency, p_amount: refund.total_amount });
+          return reply({ ok: true });
+        }
         return reply({ ok: true });
       }
       const bearer = request.headers.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1];
