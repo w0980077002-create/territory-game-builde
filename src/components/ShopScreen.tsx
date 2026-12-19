@@ -18,8 +18,10 @@ import { Currency, formatAmount } from './ui/Currency';
 import { IosGamePortal, Modal } from './ui/Modal';
 import './shopWoodFinish.css';
 import './shopCraftedControls.css';
+import './shopStars.css';
 import { useLive, SHOP_SALE_FACTOR } from '@/game/live';
 import { CaveElixirShelf } from '@/components/pve/cave/CavePanels';
+import { ShopStarsShelf } from '@/components/pve/cave/CaveStars';
 import { fetchShopStatus, purchaseServerStones, readPendingShop, keepPendingShop, type ShopStatus, type PendingShop } from '@/game/shopApi';
 import {
   MASTER_LICENSE_ART, MASTER_LICENSE_PRICE_RED,
@@ -396,6 +398,7 @@ export function ShopScreen({ initialTab = 'potions', onInventory, focusCave = fa
         })}
       </section>
       {tab === 'potions' && <CaveElixirShelf en={language === 'en'} focus={focusCave} />}
+      {tab === 'resources' && import.meta.env.VITE_TERRITORY_STARS === 'true' && <ShopStarsShelf en={language === 'en'} />}
 
       {purchaseError && <p role="alert" className="rounded-lg border border-red-500/40 bg-red-950/30 p-3 text-xs text-red-200">{purchaseError}</p>}
       {shopCheck==='error' && <p role="alert" className="rounded-lg border border-red-500/40 bg-red-950/30 p-3 text-xs text-red-200">{language==='en'?'Shop server unavailable. Purchases paused.':'Сервер магазина недоступен. Покупки остановлены.'}</p>}

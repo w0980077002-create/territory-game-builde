@@ -6,8 +6,8 @@ import { starsCatalog, starsInvoice, starsStatus, type StarsItem } from '@/game/
 let buying = false;
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-/** Dark Stones for Telegram Stars. Hidden unless the server lists an active pack. */
-export function CaveStars({ en, refresh }: { en: boolean; refresh: () => void }) {
+/** Purchase flow shared by the Cave and the shop. The server alone lists packs and credits stones. */
+export function useStarsPacks(en: boolean, refresh: () => void) {
   const [items, setItems] = useState<StarsItem[]>([]);
   const [mode, setMode] = useState<'idle' | 'opening' | 'checking' | 'paid' | 'pending' | 'failed'>('idle');
   const [gained, setGained] = useState(0);
@@ -60,19 +60,53 @@ export function CaveStars({ en, refresh }: { en: boolean; refresh: () => void })
     }
   }
 
-  if (!items.length && mode === 'idle') return null;
-  const messages = {
+  const messages: Record<Exclude<typeof mode, 'idle'>, string> = {
     opening: t('Открываем оплату…', 'Opening payment…'),
     checking: t('Проверяем оплату…', 'Checking payment…'),
     paid: t(`Оплата прошла: +${stones(gained)}.`, `Payment complete: +${stones(gained)}.`),
     pending: t('Оплата получена. Камни поступят в течение минуты — откройте раздел снова.', 'Payment received. Stones arrive within a minute — reopen this panel.'),
     failed: t('Оплата не прошла. Звёзды не списаны.', 'Payment failed. No Stars were charged.'),
   };
+  return {
+    items, buy, stones, t,
+    busy: mode === 'opening' || mode === 'checking',
+    hidden: !items.length && mode === 'idle',
+    message: mode === 'idle' ? null : messages[mode],
+    starter: (item: StarsItem) => item.sku === 'starter_stones',
+  };
+}
+
+/** Dark Stones for Telegram Stars. Hidden unless the server lists an active pack. */
+export function CaveStars({ en, refresh }: { en: boolean; refresh: () => void }) {
+  const packs = useStarsPacks(en, refresh);
+  const { t } = packs;
+  if (packs.hidden) return null;
   return <div className="cx-stars">
     <h2>{t('Купить за Telegram Stars', 'Buy with Telegram Stars')}</h2>
-    {items.map(item => <button key={item.sku} className="cx-primary" type="button" disabled={mode === 'opening' || mode === 'checking'} onClick={() => void buy(item)}>
-      {item.sku === 'starter_stones' ? t('Стартовый набор', 'Starter pack') + ' · ' : ''}{stones(item.darkStones)} · {item.amount} ⭐
+    {packs.items.map(item => <button key={item.sku} className="cx-primary" type="button" disabled={packs.busy} onClick={() => void packs.buy(item)}>
+      {packs.starter(item) ? t('Стартовый набор', 'Starter pack') + ' · ' : ''}{packs.stones(item.darkStones)} · {item.amount} ⭐
     </button>)}
-    {mode !== 'idle' && <p role="status">{messages[mode]}</p>}
+    {packs.message && <p role="status">{packs.message}</p>}
   </div>;
+}
+
+const noop = () => {};
+
+/** Shop shelf: the same server packs, with the one-time starter pack first. */
+export function ShopStarsShelf({ en }: { en: boolean }) {
+  const packs = useStarsPacks(en, noop);
+  const { t } = packs;
+  if (packs.hidden) return null;
+  const ordered = [...packs.items].sort((a, b) => Number(packs.starter(b)) - Number(packs.starter(a)) || a.amount - b.amount);
+  return <section className="territory-shop-stars" aria-label={t('Тёмные камни за Telegram Stars', 'Dark Stones for Telegram Stars')}>
+    <h3>{t('Тёмные камни · Telegram Stars', 'Dark Stones · Telegram Stars')}</h3>
+    <p>{t('Камни нужны для походов в Тёмную пещеру.', 'Stones are spent on Dark Cave runs.')}</p>
+    {ordered.map(item => <button key={item.sku} type="button" disabled={packs.busy}
+      className={'territory-shop-stars__pack' + (packs.starter(item) ? ' territory-shop-stars__pack--starter' : '')}
+      onClick={() => void packs.buy(item)}>
+      <span>{packs.starter(item) && <em>{t('Стартовый · один раз', 'Starter · once')}</em>}{packs.stones(item.darkStones)}</span>
+      <b>{item.amount} ⭐</b>
+    </button>)}
+    {packs.message && <p role="status">{packs.message}</p>}
+  </section>;
 }
