@@ -8,7 +8,7 @@ CREATE TABLE territory_private.stars_catalog_v1 (
   sku text PRIMARY KEY CHECK (sku ~ '^[a-z0-9][a-z0-9_-]{0,63}$'),
   title text NOT NULL CHECK (length(title) BETWEEN 1 AND 32),
   description text NOT NULL CHECK (length(description) BETWEEN 1 AND 255),
-  amount integer NOT NULL CHECK (amount BETWEEN 1 AND 10000),
+  amount integer NOT NULL CHECK (amount BETWEEN 100 AND 10000),
   dark_stones integer NOT NULL CHECK (dark_stones BETWEEN 1 AND 1000),
   per_player_limit integer CHECK (per_player_limit IS NULL OR per_player_limit > 0),
   sort integer NOT NULL DEFAULT 0,
@@ -20,11 +20,12 @@ CREATE TABLE territory_private.stars_orders_v1 (
   telegram_id bigint NOT NULL CHECK (telegram_id > 0),
   operation_id uuid NOT NULL,
   sku text NOT NULL REFERENCES territory_private.stars_catalog_v1(sku),
-  amount integer NOT NULL CHECK (amount > 0),
+  amount integer NOT NULL CHECK (amount BETWEEN 100 AND 10000),
   dark_stones integer NOT NULL CHECK (dark_stones > 0),
   state text NOT NULL DEFAULT 'created' CHECK (state IN ('created','paid','review','refunded')),
   created timestamptz NOT NULL DEFAULT clock_timestamp(),
   precheckout_query text,
+  reserved_until timestamptz,
   charge_id text UNIQUE CHECK (charge_id IS NULL OR length(charge_id) BETWEEN 1 AND 256),
   paid_at timestamptz,
   refunded_at timestamptz,
@@ -48,9 +49,9 @@ REVOKE ALL ON territory_private.stars_catalog_v1, territory_private.stars_orders
 
 -- Proposed packs; inactive. Prices are not approved and must not be shown.
 INSERT INTO territory_private.stars_catalog_v1(sku,title,description,amount,dark_stones,per_player_limit,sort) VALUES
-  ('starter_stones','Starter pack','10 Dark Stones for the Dark Cave. Once per account.',25,10,1,1),
-  ('stones_10','10 Dark Stones','10 Dark Stones for the Dark Cave.',50,10,NULL,2),
-  ('stones_30','30 Dark Stones','30 Dark Stones for the Dark Cave.',130,30,NULL,3);
+  ('starter_stones','Starter pack','10 Dark Stones for the Dark Cave. Once per account.',100,10,1,1),
+  ('stones_10','10 Dark Stones','10 Dark Stones for the Dark Cave.',150,10,NULL,2),
+  ('stones_30','30 Dark Stones','30 Dark Stones for the Dark Cave.',390,30,NULL,3);
 
 CREATE FUNCTION public.territory_stars_catalog_v1() RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
@@ -114,10 +115,16 @@ BEGIN
      AND NOT coalesce(banned,false)) THEN RETURN false; END IF;
   SELECT * INTO item FROM territory_private.stars_catalog_v1 WHERE sku = ord.sku AND active;
   IF NOT FOUND THEN RETURN false; END IF;
-  IF item.per_player_limit IS NOT NULL AND (SELECT count(*) FROM territory_private.stars_orders_v1
-      WHERE player_id = ord.player_id AND sku = ord.sku AND state IN ('paid','review')) >= item.per_player_limit
-    THEN RETURN false; END IF;
-  UPDATE territory_private.stars_orders_v1 SET precheckout_query = left(p_query, 256) WHERE id = p_order;
+  IF p_query IS NULL OR length(p_query) NOT BETWEEN 1 AND 256 THEN RETURN false; END IF;
+  IF ord.reserved_until > clock_timestamp() THEN RETURN ord.precheckout_query = p_query; END IF;
+  IF item.per_player_limit IS NOT NULL THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended(ord.player_id::text || ':' || ord.sku, 0));
+    IF (SELECT count(*) FROM territory_private.stars_orders_v1
+      WHERE player_id = ord.player_id AND sku = ord.sku AND id <> ord.id
+      AND (state IN ('paid','review') OR (state='created' AND reserved_until > clock_timestamp())))
+      >= item.per_player_limit THEN RETURN false; END IF;
+  END IF;
+  UPDATE territory_private.stars_orders_v1 SET precheckout_query = p_query, reserved_until = clock_timestamp() + interval '10 minutes' WHERE id = p_order;
   RETURN true;
 END $$;
 
@@ -129,6 +136,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 DECLARE ord territory_private.stars_orders_v1%ROWTYPE; clash uuid;
 BEGIN
   IF p_charge IS NULL OR length(p_charge) NOT BETWEEN 1 AND 256 THEN RAISE EXCEPTION 'invalid_charge'; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('stars-charge:' || p_charge, 0));
   SELECT id INTO clash FROM territory_private.stars_orders_v1 WHERE charge_id = p_charge;
   IF FOUND AND clash IS DISTINCT FROM p_order THEN
     INSERT INTO territory_private.stars_unmatched_v1(charge_id,kind,telegram_id,currency,amount,payload)
@@ -148,7 +156,11 @@ BEGIN
       VALUES (p_charge,'payment',p_telegram,p_currency,p_amount,'territory:'||p_order) ON CONFLICT DO NOTHING;
     RETURN jsonb_build_object('state','review');
   END IF;
-  IF ord.telegram_id IS DISTINCT FROM p_telegram OR p_currency IS DISTINCT FROM 'XTR'
+  PERFORM pg_advisory_xact_lock(hashtextextended(ord.player_id::text || ':' || ord.sku, 0));
+  IF (SELECT count(*) FROM territory_private.stars_orders_v1 WHERE player_id=ord.player_id AND sku=ord.sku AND state IN ('paid','review'))
+     >= (SELECT per_player_limit FROM territory_private.stars_catalog_v1 WHERE sku=ord.sku)
+     OR EXISTS (SELECT 1 FROM territory_private.stars_unmatched_v1 WHERE kind='refund' AND charge_id='refund:'||p_charge)
+     OR ord.telegram_id IS DISTINCT FROM p_telegram OR p_currency IS DISTINCT FROM 'XTR'
      OR ord.amount IS DISTINCT FROM p_amount THEN
     UPDATE territory_private.stars_orders_v1 SET state = 'review', charge_id = p_charge, paid_at = clock_timestamp()
       WHERE id = p_order;
@@ -168,8 +180,14 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 DECLARE ord territory_private.stars_orders_v1%ROWTYPE; taken integer;
 BEGIN
   IF p_charge IS NULL OR length(p_charge) NOT BETWEEN 1 AND 256 THEN RAISE EXCEPTION 'invalid_charge'; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('stars-charge:' || p_charge, 0));
   SELECT * INTO ord FROM territory_private.stars_orders_v1 WHERE charge_id = p_charge FOR UPDATE;
   IF NOT FOUND THEN
+    INSERT INTO territory_private.stars_unmatched_v1(charge_id,kind,telegram_id,currency,amount)
+      VALUES ('refund:'||p_charge,'refund',p_telegram,p_currency,p_amount) ON CONFLICT DO NOTHING;
+    RETURN jsonb_build_object('state','review');
+  END IF;
+  IF ord.telegram_id IS DISTINCT FROM p_telegram OR p_currency IS DISTINCT FROM 'XTR' OR ord.amount IS DISTINCT FROM p_amount THEN
     INSERT INTO territory_private.stars_unmatched_v1(charge_id,kind,telegram_id,currency,amount)
       VALUES ('refund:'||p_charge,'refund',p_telegram,p_currency,p_amount) ON CONFLICT DO NOTHING;
     RETURN jsonb_build_object('state','review');
