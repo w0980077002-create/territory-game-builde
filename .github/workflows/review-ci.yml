@@ -27,6 +27,7 @@ jobs:
       - run: node scripts/auth-mock-tests.cjs
       - run: node scripts/edge-initdata-tests.cjs
       - run: node scripts/edge-identity-tests.cjs
+      - run: node scripts/check-territory-stars-stage1.mjs
       - run: npm run typecheck
       - run: npm run test:owner-decisions
       - run: node scripts/check-analytics-funnel.mjs
