@@ -15,13 +15,14 @@ await db.exec(`
   GRANT USAGE ON SCHEMA auth, territory_private TO anon, authenticated, service_role;
   CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS $$ SELECT nullif(current_setting('test.uid',true),'')::uuid $$;
   GRANT EXECUTE ON FUNCTION auth.uid() TO anon, authenticated, service_role;
-  CREATE TABLE public.players(id uuid PRIMARY KEY, telegram_id bigint, banned boolean DEFAULT false);
+  CREATE TABLE public.players(id uuid PRIMARY KEY, telegram_id bigint, banned boolean DEFAULT false, last_seen_at timestamptz DEFAULT now());
   INSERT INTO public.players(id,telegram_id,banned) VALUES
     ('${owner}',111,false),('${other}',222,false),('${banned}',333,true),('${noTelegram}',0,false);
 `);
 const stones = readFileSync('supabase/staged/territory_dark_stones_20261030.sql', 'utf8');
 await db.exec(stones.slice(0, stones.indexOf('-- The player')));
 await db.exec(readFileSync('supabase/staged/territory_stars_v1.sql', 'utf8'));
+await db.exec(readFileSync('supabase/staged/territory_stars_admin_v1.sql', 'utf8'));
 
 let checks = 0;
 const ok = (...a) => { assert.ok(...a); checks++; };
@@ -166,4 +167,28 @@ await rejects(order(other, 'stones_10'), /too_many_orders/, 'flood').catch(async
   const n = Number((await db.query(`SELECT count(*) n FROM territory_private.stars_orders_v1 WHERE player_id='${other}'`)).rows[0].n);
   throw new Error('flood limit not reached after ' + n);
 });
+// Owner summary: service role only, aggregates only, numbers match the ledger.
+for (const role of ['anon', 'authenticated']) await rejects(as(role, owner, 'SELECT public.territory_admin_stars_summary_v1(30)'), /permission denied/, role + ' summary');
+const summary = (await server('SELECT public.territory_admin_stars_summary_v1(30) r')).r;
+const ledger = (await db.query(`SELECT
+  count(*) FILTER (WHERE state IN ('paid','refunded') AND paid_at IS NOT NULL)::int purchases,
+  count(DISTINCT player_id) FILTER (WHERE state IN ('paid','refunded') AND paid_at IS NOT NULL)::int buyers,
+  coalesce(sum(amount) FILTER (WHERE state IN ('paid','refunded') AND paid_at IS NOT NULL),0)::int gross,
+  count(*) FILTER (WHERE state='refunded')::int refunds,
+  coalesce(sum(amount) FILTER (WHERE state='refunded'),0)::int refunded,
+  count(*)::int created,
+  count(*) FILTER (WHERE state='review')::int review
+  FROM territory_private.stars_orders_v1`)).rows[0];
+const unmatched = Number((await db.query('SELECT count(*) n FROM territory_private.stars_unmatched_v1')).rows[0].n);
+ok(ledger.purchases > 0 && ledger.refunds > 0, 'fixture has sales and refunds');
+eq([summary.purchases, summary.buyers, Number(summary.starsGross), summary.refunds, Number(summary.starsRefunded), summary.ordersCreated, summary.review],
+  [ledger.purchases, ledger.buyers, ledger.gross, ledger.refunds, ledger.refunded, ledger.created, ledger.review + unmatched]);
+eq(summary.activePlayers, 3, 'banned players are not counted as active');
+eq(summary.byDay.reduce((n, d) => n + Number(d.stars), 0), ledger.gross);
+eq(summary.byPack.reduce((n, d) => n + d.purchases, 0), ledger.purchases);
+ok(!/telegram|charge|player_id|"name"/i.test(JSON.stringify(summary)), 'no identities in the summary');
+await db.exec(`UPDATE territory_private.stars_orders_v1 SET paid_at = paid_at - interval '40 days', created = created - interval '40 days', refunded_at = refunded_at - interval '40 days'`);
+const old = (await server('SELECT public.territory_admin_stars_summary_v1(30) r')).r;
+eq([old.purchases, old.refunds, old.ordersCreated, old.byDay], [0, 0, 0, []], 'window excludes older sales');
+eq((await server('SELECT public.territory_admin_stars_summary_v1(9999) r')).r.days, 365);
 console.log(`PASS ${checks} TERRITORY Stars ledger checks (disposable PGlite; no Supabase, Telegram or player data).`);
