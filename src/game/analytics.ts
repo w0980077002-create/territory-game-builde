@@ -16,6 +16,7 @@ const EVENT_NAMES = new Set([
   'territory_arena_fight_start', 'territory_quest_claim', 'territory_client_error',
   'territory_screen_dwell',
   'territory_events_action', 'territory_starter_step',
+  'territory_stars_checkout', 'territory_ad_video',
 ]);
 // Read-only starter milestones (starterJourney.ts): the newcomer funnel.
 const STARTER_STEPS = new Set(['first-fight', 'three-fights', 'first-equipment', 'level-five']);
@@ -27,7 +28,7 @@ const SCREENS = new Set([
   'professions','auction','friends','messages','events',
 ]);
 const MODES = new Set(['campaign','trial','duel','team','chaos','monopoly','treasury','dice','tower','targets','wheel','slots',
-  'daily-reward','hall-tickets','daily-quests','blessing','gather','mail','weekly-quests','arena-weekly','championship','clan']);
+  'daily-reward','hall-tickets','daily-quests','blessing','gather','mail','weekly-quests','arena-weekly','championship','clan','stars-pack','dark-stone-video']);
 
 // One random, anonymous install ID per device storage, so D1/D7/D30 can be
 // counted. It is never derived from or linked to Telegram or player IDs.
@@ -104,7 +105,8 @@ type GameEvent = 'territory_screen_open' | 'territory_battle_open'
   | 'territory_referral_reward_claim' | 'territory_profession_unlock'
   | 'territory_craft_completed' | 'territory_shop_purchase' | 'territory_salvage_completed'
   | 'territory_arena_fight_start' | 'territory_quest_claim' | 'territory_client_error'
-  | 'territory_screen_dwell' | 'territory_events_action' | 'territory_starter_step';
+  | 'territory_screen_dwell' | 'territory_events_action' | 'territory_starter_step'
+  | 'territory_stars_checkout' | 'territory_ad_video';
 type GameEventProps = {
   screen?: string;
   mode?: string;

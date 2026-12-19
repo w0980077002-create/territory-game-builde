@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { enPlural, ruPlural } from '@/game/plural';
+import { captureGameEvent } from '@/game/analytics';
 import { starsCatalog, starsInvoice, starsStatus, type StarsItem } from '@/game/starsApi';
 
 let buying = false;
@@ -31,7 +32,10 @@ export function CaveStars({ en, refresh }: { en: boolean; refresh: () => void })
       const outcome = await new Promise<string>(resolve => open(invoiceLink, resolve));
       if (!live.current) return;
       if (outcome === 'cancelled') return setMode('idle');
-      if (outcome === 'failed') return setMode('failed');
+      if (outcome === 'failed') {
+        captureGameEvent('territory_stars_checkout', { mode: 'stars-pack', outcome: 'error' });
+        return setMode('failed');
+      }
       setMode('checking');
       // Telegram confirms payment before the bot receives it; the server alone credits.
       for (const delay of [0, 1000, 2000, 4000, 8000]) {
@@ -39,6 +43,7 @@ export function CaveStars({ en, refresh }: { en: boolean; refresh: () => void })
         if (!live.current) return;
         const state = await starsStatus(orderId).catch(() => 'pending');
         if (state === 'paid') {
+          captureGameEvent('territory_stars_checkout', { mode: 'stars-pack', outcome: 'success' });
           setGained(item.darkStones);
           setMode('paid');
           refresh();

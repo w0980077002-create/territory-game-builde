@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { waitForVideo } from '@/game/caveVideoWait';
 import { caveVideo } from '@/game/caveCloudPve';
+import { captureGameEvent } from '@/game/analytics';
 
 type Show = (options: {ymid:string}) => Promise<unknown>;
 let showing = false;
@@ -93,6 +94,7 @@ export function CaveVideo({owner,en,refresh}:{owner:string; en:boolean; refresh:
       }
       if (!live.current) return;
       if (receipt.state === 'paid') {
+        captureGameEvent('territory_ad_video', { mode: 'dark-stone-video', outcome: 'success' });
         refresh();
         setMode('paid');
       } else setMode(receipt.state === 'pending' ? 'pending' : 'failed');
