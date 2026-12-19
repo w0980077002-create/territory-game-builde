@@ -38,6 +38,9 @@ export const supabase = {
 export const useLive = {get:()=>({goldX2:false})};
 // Isolated browser fixture: emulate cloud ACK with an exact owner-scoped readback.
 export const saveBlocked = new Set();
+export const movedPast = (a, b) => typeof a === 'string' && a !== b && Date.parse(a) >= Date.parse(b);
+export function observeSaveSend() {}
+export function unconfirmedSave() { return null; }
 export async function saveCloudSave(playerId, snapshot) {
   fixtureSaves.set(playerId, JSON.parse(JSON.stringify(snapshot)));
   saveTokens.set(playerId, '2026-11-04T06:01:00.000Z');
