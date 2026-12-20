@@ -1,5 +1,6 @@
 import {useGame} from '@/game/actions';
-import {saveCloudSave,acceptMonopolyClaimReceipt} from '@/game/cloud';
+import {saveCloudSave,acceptMonopolyClaimReceipt,saveTokens,saveBlocked,protectFortuneSave,releaseArenaRejectedAction} from '@/game/cloud';
+import {samePersistedState} from '../../game/persistedState';
 import { supabase } from '@/game/supabase';
 import { HALL_TICKET_MAX } from '@/game/gameHall';
 import type { HallState, HallResult, HallQuestion } from '@/game/gameHall';
@@ -45,16 +46,37 @@ export function bundlePrize(action:'quest'|'offer'|'milestone',value:number):Pri
 
 // A verified receipt contains the post-credit game state and revision, so no
 // Telegram Mini App reload is needed after gifting resources to the player.
+let claiming = false;
 export async function claimMonopolyRewards():Promise<Prize>{
- const {data:{user},error:authError}=await supabase.auth.getUser();
- if(authError||!user)throw new Error('hall_login_required');
- const snapshot=useGame.get();
- if(!await saveCloudSave(user.id,snapshot)||useGame.get()!==snapshot)throw new Error('monopoly_reload_required');
- const {data:row,error:readError}=await supabase.from('players').select('updated_at').eq('id',user.id).single();
- if(readError||!row?.updated_at||useGame.get()!==snapshot)throw new Error('monopoly_reload_required');
- const {data,error}=await supabase.rpc('territory_monopoly_claim_v2',{p_expected:row.updated_at,p_snapshot:snapshot});
- if(error)throw new Error(error.message);
- const newState=acceptMonopolyClaimReceipt(user.id,data);
- useGame.set(newState);
- return (data?.awards??{}) as Prize;
+ if(claiming)throw new Error('monopoly_claim_busy');
+ claiming=true;
+ try {
+  const {data:{user},error:authError}=await supabase.auth.getUser();
+  if(authError||!user)throw new Error('hall_login_required');
+  const snapshot=useGame.get();
+  if(!await saveCloudSave(user.id,snapshot)||useGame.get()!==snapshot)throw new Error('monopoly_reload_required');
+  const expected=saveTokens.get(user.id);
+  if(!expected||saveBlocked.has(user.id))throw new Error('monopoly_reload_required');
+  // The acknowledged write carries a server-normalized JSON snapshot and a
+  // unique saveWriteId. Compare the progress, then send the exact stored JSON.
+  // Never adopt a newer revision from another device as our acknowledged save.
+  const {data:row,error:readError}=await supabase.from('players').select('updated_at,game_state').eq('id',user.id).single();
+  if(readError||row?.updated_at!==expected||!row?.game_state||
+   !samePersistedState(row.game_state,snapshot)||useGame.get()!==snapshot||
+   saveTokens.get(user.id)!==expected||saveBlocked.has(user.id))throw new Error('monopoly_reload_required');
+  protectFortuneSave(user.id);
+  const {data,error}=await supabase.rpc('territory_monopoly_claim_v2',{p_expected:expected,p_snapshot:row.game_state});
+  if(error){
+   // Only a definite rejection rolled back the transaction; a lost reply
+   // might have awarded the prize and must retain the save fence.
+   if(error.code==='P0001'&&saveTokens.get(user.id)===expected)releaseArenaRejectedAction(user.id);
+   throw new Error(error.message);
+  }
+  const {data:current,error:sessionError}=await supabase.auth.getUser();
+  if(sessionError||current.user?.id!==user.id||useGame.get()!==snapshot||
+   saveTokens.get(user.id)!==expected)throw new Error('monopoly_reload_required');
+  const newState=acceptMonopolyClaimReceipt(user.id,data);
+  useGame.set(newState);
+  return (data?.awards??{}) as Prize;
+ } finally { claiming=false; }
 }
