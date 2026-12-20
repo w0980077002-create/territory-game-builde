@@ -79,7 +79,7 @@ function mergeWithDefaults(saved: Partial<GameState> | null, name: string): Game
   };
 }
 
-export async function loadCloudSave(userId: string, displayName: string): Promise<CloudProfile> {
+export async function loadCloudSave(userId: string, displayName: string, existingOnly = false): Promise<CloudProfile> {
   const { data, error } = await supabase
     .from('players')
     .select('game_state, gold, gems, arena_rating, arena_wins, arena_losses, display_name, vip_level, photo_url, updated_at')
@@ -89,6 +89,9 @@ export async function loadCloudSave(userId: string, displayName: string): Promis
   if (error) throw new Error(error.message);
 
   if (!data) {
+    // Recovery must never manufacture a replacement hero if an existing row
+    // is unavailable (for example, due to an expired or mismatched session).
+    if (existingOnly) throw new Error('Existing cloud save unavailable');
     const state = mergeWithDefaults(null, displayName);
     const { data: inserted, error: insertError } = await supabase
       .from('players')
