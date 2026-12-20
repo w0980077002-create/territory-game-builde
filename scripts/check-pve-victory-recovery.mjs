@@ -37,6 +37,7 @@ const mocks = {
     " return true;",
     "}",
   ].join('\n'),
+  './pveVictoryArchive': 'export async function backupPveVictoryJournal(id, raw) { return globalThis.__mockArchive?.(id,raw) ?? false; }',
   './saveToken': "export const validSaveToken = value => typeof value === 'string' && Number.isFinite(Date.parse(value));",
   './economyInvariant': "export const validEconomySnapshot = s => !!s && !!s.player && Number.isSafeInteger(s.player.gold) && s.player.gold >= 0 && Number.isSafeInteger(s.player.gems) && s.player.gems >= 0;",
   './supabase': [
@@ -85,6 +86,7 @@ const reset = () => {
   globalThis.__mockWrites = 0;
   globalThis.__mockMode = 'normal';
   globalThis.__mockOffline = false;
+  globalThis.__mockArchive = undefined;
   globalThis.__mockTokens.set('hero-a', baseRevision);
   globalThis.__mockTokens.set('hero-b', baseRevision);
   globalThis.__mockServer = {revision:baseRevision,state:original(),gold:10,gems:2};
@@ -378,29 +380,66 @@ const directWal = entries.get('territory:pve-victory-wal:v1:hero-a');
 globalThis.__mockServer = {revision:nextRevision,state:original(),gold:10,gems:2};
 globalThis.__mockTokens.set('hero-a', nextRevision);
 globalThis.__mockMode = 'failed';
-assert.deepEqual(continuePveVictoryFromCloud('hero-a', profile()), {state:original(),archived:true});
+assert.deepEqual(await continuePveVictoryFromCloud('hero-a', profile()), {state:original(),archived:true});
 assert.equal(globalThis.__mockWrites, 0);
 assert.equal(pendingPveVictoryJournal('hero-a'), false);
 assert.equal(entries.get('territory:pve-victory-unresolved:v1:hero-a:0'),directWal);
-assert.deepEqual(continuePveVictoryFromCloud('hero-a', profile()), {state:original(),archived:false});
+assert.deepEqual(await continuePveVictoryFromCloud('hero-a', profile()), {state:original(),archived:false});
 reset();
 assert.equal(stagePveVictoryJournal('hero-a', victory()), true);
 globalThis.__mockServer = {revision:nextRevision,state:victory(),gold:30,gems:2};
 globalThis.__mockTokens.set('hero-a',nextRevision);
-assert.deepEqual(continuePveVictoryFromCloud('hero-a',profile()),{state:victory(),archived:false});
+assert.deepEqual(await continuePveVictoryFromCloud('hero-a',profile()),{state:victory(),archived:false});
 assert.equal(globalThis.__mockWrites,0);
 assert.equal(hasUnresolvedPveVictoryArchive('hero-a'),false);
 reset();
 assert.equal(stagePveVictoryJournal('hero-a',victory()),true);
 globalThis.__mockServer = {revision:nextRevision,state:original(),gold:10,gems:2};
-assert.equal(continuePveVictoryFromCloud('hero-a',profile()),null,'Stale token must not release WAL');
+assert.equal(await continuePveVictoryFromCloud('hero-a',profile()),null,'Stale token must not release WAL');
 globalThis.__mockTokens.set('hero-a',nextRevision);
-assert.equal(continuePveVictoryFromCloud('hero-a',{...profile(),savedGameState:null}),null);
-assert.equal(continuePveVictoryFromCloud('hero-a',{...profile(),walletGold:99}),null);
+assert.equal(await continuePveVictoryFromCloud('hero-a',{...profile(),savedGameState:null}),null);
+assert.equal(await continuePveVictoryFromCloud('hero-a',{...profile(),walletGold:99}),null);
 const saveArchive = localStorage.setItem;
 localStorage.setItem = () => {throw Error('quota');};
-assert.equal(continuePveVictoryFromCloud('hero-a',profile()),null);
+assert.equal(await continuePveVictoryFromCloud('hero-a',profile()),null);
 localStorage.setItem = saveArchive;
+assert.equal(pendingPveVictoryJournal('hero-a'),true);
+assert.equal(globalThis.__mockWrites,0);
+// Secondary archive: a full primary archive must not strand a verified hero.
+// Backup is owner-scoped, byte-exact, and must not issue any cloud write.
+const fallbackWal = entries.get('territory:pve-victory-wal:v1:hero-a');
+for (let i=0; i<16; i++) entries.set('territory:pve-victory-unresolved:v1:hero-a:'+i, 'older-'+i);
+let fallbackRecord;
+globalThis.__mockArchive = async (id, raw) => { fallbackRecord={id,raw}; return true; };
+assert.deepEqual(await continuePveVictoryFromCloud('hero-a',profile()),{state:original(),archived:true});
+assert.deepEqual(fallbackRecord,{id:'hero-a',raw:fallbackWal});
+assert.equal(pendingPveVictoryJournal('hero-a'),false);
+assert.equal(globalThis.__mockWrites,0);
+assert.equal(entries.get('territory:pve-victory-unresolved:v1:hero-a:0'),'older-0');
+// A quota error on the archive write must also take the secondary path.
+reset();
+assert.equal(stagePveVictoryJournal('hero-a',victory()),true);
+const quotaWal = entries.get('territory:pve-victory-wal:v1:hero-a');
+const primaryWrite = localStorage.setItem;
+localStorage.setItem=(k,v)=>{if(k.startsWith('territory:pve-victory-unresolved'))throw Error('quota');return primaryWrite(k,v);};
+globalThis.__mockArchive=async (id,raw)=>id==='hero-a'&&raw===quotaWal;
+assert.deepEqual(await continuePveVictoryFromCloud('hero-a',profile()),{state:original(),archived:true});
+localStorage.setItem=primaryWrite;
+assert.equal(pendingPveVictoryJournal('hero-a'),false);
+assert.equal(globalThis.__mockWrites,0);
+// If another operation changes the WAL or cloud revision during backup,
+// do not remove the new local record or permit entry from a stale profile.
+reset();
+assert.equal(stagePveVictoryJournal('hero-a',victory()),true);
+for (let i=0; i<16; i++) entries.set('territory:pve-victory-unresolved:v1:hero-a:'+i, 'older-'+i);
+globalThis.__mockArchive = async () => { entries.set('territory:pve-victory-wal:v1:hero-a','newer'); return true; };
+assert.equal(await continuePveVictoryFromCloud('hero-a',profile()),null);
+assert.equal(entries.get('territory:pve-victory-wal:v1:hero-a'),'newer');
+reset();
+assert.equal(stagePveVictoryJournal('hero-a',victory()),true);
+for (let i=0; i<16; i++) entries.set('territory:pve-victory-unresolved:v1:hero-a:'+i, 'older-'+i);
+globalThis.__mockArchive = async () => { globalThis.__mockTokens.set('hero-a',nextRevision); return true; };
+assert.equal(await continuePveVictoryFromCloud('hero-a',profile()),null);
 assert.equal(pendingPveVictoryJournal('hero-a'),true);
 assert.equal(globalThis.__mockWrites,0);
 // Restore the original explicit-entry fixture for the distinct-WAL test below.
@@ -468,9 +507,67 @@ assert.match(app, /setLoadRetry\(attempt => attempt \+ 1\)/,
   'Retry must rerun cloud load and exact victory recovery without deleting WAL');
 assert.match(app, /\[user\.id, user\.displayName, loadRetry\]/,
   'Retry must rerun authenticated bootstrap without bypassing recovery guard');
-assert.match(app, /cloudEntry\s*\? continuePveVictoryFromCloud\(user\.id, profile\)\s*: await recoverPveVictoryOnBoot/);
+assert.match(app, /cloudEntry\s*\? await continuePveVictoryFromCloud\(user\.id, profile\)\s*: await recoverPveVictoryOnBoot/);
 assert.match(app, /loadCloudSave\(user\.id, user\.displayName, existingOnly\)/);
 assert.match(app, /const existingOnly = cloudEntry \|\| pendingPveVictoryJournal\(user\.id\)/);
 assert.match(cloud, /if \(existingOnly\) throw new Error\('Existing cloud save unavailable'\)/);
 assert.match(cloud, /\.eq\('updated_at', expected\)/);
 console.log('PvE restart recovery PASS: crash, lost ACK, stale conflict, exact save, two users, offline, corrupt WAL and storage denial.');
+
+// Exercise the real IndexedDB adapter's commit/readback contract without
+// sending player data or relying on browser storage in CI.
+const archiveBundle = await build({
+  entryPoints: ['src/game/pveVictoryArchive.ts'], bundle: true, write: false,
+  format: 'esm', platform: 'node',
+});
+const { backupPveVictoryJournal } = await import('data:text/javascript;base64,' +
+  Buffer.from(archiveBundle.outputFiles[0].text).toString('base64'));
+const previousIndexedDB = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
+for (const mode of ['ok', 'writeAbort', 'mismatch', 'blocked']) {
+  let committed = false;
+  let closed = false;
+  let stored;
+  const fakeDb = {
+    close() { closed = true; },
+    transaction(_store, permission) {
+      const tx = {
+        objectStore() {
+          return {
+            add(value) {
+              stored = structuredClone(value);
+              queueMicrotask(() => {
+                if (mode === 'writeAbort') tx.onabort();
+                else { committed = true; tx.oncomplete(); }
+              });
+              return { result: 1 };
+            },
+            get(key) {
+              assert.equal(key, 1);
+              assert.equal(committed, true, 'Never read back before write commits');
+              queueMicrotask(() => tx.oncomplete());
+              return { result: mode === 'mismatch' ? {...stored,raw:'wrong'} : stored };
+            },
+          };
+        },
+      };
+      assert.ok(permission === 'readonly' || permission === 'readwrite');
+      return tx;
+    },
+  };
+  Object.defineProperty(globalThis, 'indexedDB', {configurable:true, value:{
+    open() {
+      const request = {result:fakeDb};
+      queueMicrotask(() => mode === 'blocked' ? request.onblocked() : request.onsuccess());
+      return request;
+    },
+  }});
+  assert.equal(await backupPveVictoryJournal('fixture-owner', 'original WAL bytes'), mode === 'ok');
+  if (mode !== 'blocked') assert.equal(closed, true);
+  if (mode === 'ok') {
+    assert.equal(stored.raw, 'original WAL bytes');
+    assert.equal(stored.playerId, 'fixture-owner');
+  }
+}
+if (previousIndexedDB) Object.defineProperty(globalThis, 'indexedDB', previousIndexedDB);
+else delete globalThis.indexedDB;
+console.log('PvE secondary archive PASS: committed exact readback, write abort, mismatched readback, blocked database.');

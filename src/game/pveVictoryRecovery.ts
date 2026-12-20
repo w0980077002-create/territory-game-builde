@@ -4,6 +4,7 @@ import { localSaveChain, type WalletVersion } from './walletVersion';
 import { validSaveToken } from './saveToken';
 import { validEconomySnapshot } from './economyInvariant';
 import { supabase } from './supabase';
+import { backupPveVictoryJournal } from './pveVictoryArchive';
 import { sameJson, samePersistedState as samePersistedVictory } from './persistedState';
 
 /**
@@ -402,10 +403,10 @@ export async function recoverPveVictoryOnBoot(
  * This path is read-only on the server: do not try another victory write before
  * entry, since it may hang or conflict again. Preserve any unresolved WAL.
  */
-export function continuePveVictoryFromCloud(
+export async function continuePveVictoryFromCloud(
   playerId: string,
   profile: RecoveryProfile,
-): { state: GameState; archived: boolean } | null {
+): Promise<{ state: GameState; archived: boolean } | null> {
   if (!validSaveToken(profile.saveRevision) || saveTokens.get(playerId) !== profile.saveRevision
     || !validEconomySnapshot(profile.state)
     || !validEconomySnapshot(profile.savedGameState as GameState)
@@ -418,8 +419,20 @@ export function continuePveVictoryFromCloud(
     && profile.walletGold === stored.journal.snapshot.player.gold
     && profile.walletGems === stored.journal.snapshot.player.gems
     && clearMatchingJournal(playerId, stored)) return { state: profile.state, archived: false };
-  return archiveUnresolvedPveVictoryForCloudEntry(playerId)
-    ? { state: profile.state, archived: true } : null;
+  if (archiveUnresolvedPveVictoryForCloudEntry(playerId)) return { state: profile.state, archived: true };
+  // A full localStorage archive/quota must not strand a verified hero if a
+  // separate durable browser store can preserve the exact pending checkpoint.
+  // Never discard the WAL on a failed backup, a changed revision or a race.
+  const sourceKey = key(playerId);
+  try {
+    const original = localStorage.getItem(sourceKey);
+    if (original === null || !await backupPveVictoryJournal(playerId, original)) return null;
+    if (saveTokens.get(playerId) !== profile.saveRevision || localStorage.getItem(sourceKey) !== original) return null;
+    localStorage.removeItem(sourceKey);
+    const evidence = readEvidence(playerId);
+    if (evidence?.entry.journal === original) removeEvidence(playerId, evidence.raw);
+    return localStorage.getItem(sourceKey) === null ? { state: profile.state, archived: true } : null;
+  } catch { return null; }
 }
 
 type LockManagerLike = {

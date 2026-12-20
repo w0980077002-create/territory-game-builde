@@ -351,7 +351,7 @@ for (const change of ['peerDuringSave', 'walletDuringSave']) {
   const s = await scenario('busy');
   const writes = s.writes;
   const entry = boot(s.disk, s.transport, s.locks);
-  const out = entry.continuePveVictoryFromCloud(playerId, await s.load(entry));
+  const out = await entry.continuePveVictoryFromCloud(playerId, await s.load(entry));
   assert.equal(out?.archived, true);
   assert.equal(s.disk.getItem(WAL), null);
   assert.equal(s.disk.getItem('territory:pve-victory-unresolved:v1:' + playerId + ':0'), s.journal);
