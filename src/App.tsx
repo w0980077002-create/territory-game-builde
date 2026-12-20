@@ -156,7 +156,7 @@ function Splash({ text, onRetry, retryLabel, onContinue, continueLabel, onContin
     <div className="min-h-screen flex flex-col items-center justify-center px-5 text-center" style={{ background: 'var(--color-bg)' }}>
       <img src={import.meta.env.BASE_URL + 'assets/territory/characters/heroes/male_viking/idle.webp'} alt="" className="w-28 h-28 object-contain mb-4 animate-float" />
       <h1 className="text-2xl font-bold text-white mb-2">Territory</h1>
-      <p className="text-gray-400 text-sm max-w-sm leading-6">{text}</p>
+      <p role="status" className="text-gray-400 text-sm max-w-sm leading-6">{text}</p>
       {onContinueConfirmed && <div className="mt-4 max-w-sm rounded-xl border border-amber-700/50 bg-amber-950/50 p-4 text-sm text-amber-100">
         <p className="leading-6">{warning}</p>
         <button type="button" disabled={busy} onClick={onContinueConfirmed} className="mt-4 w-full min-h-11 rounded-lg border border-amber-500 bg-amber-900/70 font-bold disabled:opacity-50">{confirmLabel}</button>
@@ -371,7 +371,7 @@ function GameShell({ user, isAdmin }: { user: AuthUser; isAdmin: boolean }) {
         // Cloud entry is an explicit, read-only recovery path. It must not
         // repeat the write that failed on the initial safe recovery attempt.
         const recovery = cloudEntry
-          ? continuePveVictoryFromCloud(user.id, profile)
+          ? await continuePveVictoryFromCloud(user.id, profile)
           : await recoverPveVictoryOnBoot(user.id, profile);
         if (cancelled) return;
         if (!recovery) {
@@ -496,7 +496,9 @@ function GameShell({ user, isAdmin }: { user: AuthUser; isAdmin: boolean }) {
       ? 'You can enter with your confirmed cloud save. An unverified victory is kept on this device for support and its rewards may be missing. Do not clear Telegram data.'
       : 'Можно войти с подтверждённого серверного сохранения. Неподтверждённая победа останется на устройстве для поддержки, но её награда может отсутствовать. Не очищайте данные Telegram.'}
     text={loadError === 'failedLoad' ? translate('failedLoad') : loadError === 'adventure_storage_unavailable' ? (language === 'en' ? 'Cannot safely restore adventure. Reopen Telegram.' : 'Не удалось безопасно восстановить приключение. Перезапусти Telegram.') : loadError === 'pve_cloud_entry_failed' ? (language === 'en' ? 'Could not verify the cloud save or preserve the local record. Try again or contact support; do not clear Telegram data.' : 'Не удалось подтвердить серверное сохранение или создать резервную копию. Повторите попытку или обратитесь в поддержку. Не очищайте данные Telegram.') : loadError === 'pve_recovery_pending' ? (language === 'en' ? 'A previous PvE victory needs safe recovery. Choose cloud entry below or retry the victory.' : 'Предыдущая победа ожидает восстановления. Войдите с серверного сохранения или повторите восстановление победы.') : loadError} />;
-  if (!loaded) return <Splash text={translate('loadingHero')} />;
+  if (!loaded) return <Splash text={loadRetry > 0
+    ? (language === 'en' ? 'Checking your save and preserving recovery data…' : 'Проверяем сохранение и сохраняем данные восстановления…')
+    : translate('loadingHero')} />;
 
   const sub = SUB_SCREENS[screen as SubScreen];
   const navActive: NavId = screen === 'runes' ? 'map' : screen === 'hall-play' ? 'games' : screen === 'arena' ? 'battle' : sub ? 'city' : (screen as NavId);
