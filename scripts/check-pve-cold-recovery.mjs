@@ -345,4 +345,18 @@ for (const change of ['peerDuringSave', 'walletDuringSave']) {
   assert.deepEqual(plain && {recovered: plain.recovered, wins: plain.state.chapterWins}, {recovered: false, wins: 1});
   console.log('PASS #466 offline victory write retried on next boot, applied once');
 }
+{
+  // #649: cold recovery declined, the player enters with the cloud save.
+  // The WAL is archived verbatim, nothing is written, the evidence is retired.
+  const s = await scenario('busy');
+  const writes = s.writes;
+  const entry = boot(s.disk, s.transport, s.locks);
+  const out = entry.continuePveVictoryFromCloud(playerId, await s.load(entry));
+  assert.equal(out?.archived, true);
+  assert.equal(s.disk.getItem(WAL), null);
+  assert.equal(s.disk.getItem('territory:pve-victory-unresolved:v1:' + playerId + ':0'), s.journal);
+  assert.equal(s.disk.getItem(EVIDENCE), null);
+  assert.equal(s.writes, writes);
+  console.log('PASS #466/#649 cloud entry archives the WAL and retires its evidence');
+}
 console.log('PASS #466 production cold recovery: own predecessor continued, every unproven case blocked');
