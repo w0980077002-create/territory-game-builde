@@ -6,7 +6,7 @@ let state={player:{gold:100,gems:7},inventory:[],forgeMaterials:1},revision='202
 let serverState=structuredClone(state),serverRevision=revision,receipt=null,tickets=4,mode='normal',calls=[],deferred=null;
 const seen=new Map();
 const data=()=>({success:true,updated_at:serverRevision,game_state:structuredClone(serverState),wallet_gold:serverState.player.gold,wallet_gems:serverState.player.gems,tickets,common:0,rare:0,golden_key:0,vip:0,vip_until:null,server_now:serverRevision,receipt});
-const fixture={useGame:{get:()=>state,set:s=>{state=s;}},useAccount:{set:()=>{}},saveTokens:new Map([['A',revision]]),blocked:false,saves:0,installs:0,
+const fixture={useGame:{get:()=>state,set:s=>{state=s;}},useAccount:{set:()=>{}},saveTokens:new Map([['A',revision]]),blocked:false,saves:0,installs:0,saveBlocked:{has:()=>fixture.blocked},releaseArenaRejectedAction:()=>{fixture.blocked=false;},
  saveCloudSave:async()=>{fixture.saves++;return true;},claimHallGoldCloud:async()=>({state,gold:0}),protectFortuneSave:()=>{fixture.blocked=true;},acceptMonopolyClaimReceipt:(id,r)=>{fixture.installs++;fixture.blocked=false;fixture.saveTokens.set(id,r.updated_at);return r.game_state;},
  supabase:{rpc:async(name,args)=>{
   if(name==='territory_fortune_entitlement_v1')return {data:{vip:0,permanent_vip:0,server_now:serverRevision,vip_until:null}};
@@ -27,7 +27,7 @@ const fixture={useGame:{get:()=>state,set:s=>{state=s;}},useAccount:{set:()=>{}}
   return {data:data()};
  }}};
 globalThis.__fortuneFixture=fixture;
-const stub=`const f=globalThis.__fortuneFixture;export const {useGame,useAccount,saveTokens,saveCloudSave,claimHallGoldCloud,protectFortuneSave,acceptMonopolyClaimReceipt,supabase}=f;`;
+const stub=`const f=globalThis.__fortuneFixture;export const {useGame,useAccount,saveTokens,saveCloudSave,claimHallGoldCloud,protectFortuneSave,acceptMonopolyClaimReceipt,saveBlocked,releaseArenaRejectedAction,supabase}=f;`;
 const result=await build({entryPoints:['src/game/fortune.ts'],bundle:true,write:false,format:'esm',platform:'node',plugins:[{name:'client-fixtures',setup(b){b.onResolve({filter:/^\.\/(cloud|actions|supabase)$/},()=>({path:'stub',namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:stub}));}}]});
 let moduleCount=0;const load=()=>import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64')+'#'+(++moduleCount));
 let api=await load();
