@@ -31,7 +31,7 @@ const mock = {
     export async function saveCloudSave(){return true}`,
   '@/game/pveVictoryRecovery': `export function pendingPveVictoryJournal(){return null}
     export async function recoverPveVictoryOnBoot(id,p){return {state:p.state}}
-    export function archiveUnresolvedPveVictoryForCloudEntry(){return false}`,
+    export function continuePveVictoryFromCloud(id,p){return {state:p.state,archived:false}}`,
   '@/game/live': `export {useLive} from '${src}/game/live';
     export function useLiveSync(){};export async function fetchMaintenance(){return false}`,
   '@/admin/api': `export async function isVerifiedAdmin(){return false}`,

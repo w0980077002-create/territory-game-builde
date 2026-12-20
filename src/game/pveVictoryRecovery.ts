@@ -393,6 +393,32 @@ export async function recoverPveVictoryOnBoot(
   return { state: snapshot, recovered: true };
 }
 
+/**
+ * Explicit cloud continuation after the player has accepted the recovery notice.
+ * The caller must have freshly loaded an EXISTING authenticated player row.
+ * This path is read-only on the server: do not try another victory write before
+ * entry, since it may hang or conflict again. Preserve any unresolved WAL.
+ */
+export function continuePveVictoryFromCloud(
+  playerId: string,
+  profile: RecoveryProfile,
+): { state: GameState; archived: boolean } | null {
+  if (!validSaveToken(profile.saveRevision) || saveTokens.get(playerId) !== profile.saveRevision
+    || !validEconomySnapshot(profile.state)
+    || !validEconomySnapshot(profile.savedGameState as GameState)
+    || profile.state.player.gold !== profile.walletGold
+    || profile.state.player.gems !== profile.walletGems) return null;
+  const stored = readJournal(playerId);
+  if (stored === null) return { state: profile.state, archived: false };
+  if (stored !== 'invalid'
+    && samePersistedVictory(profile.savedGameState, stored.journal.snapshot)
+    && profile.walletGold === stored.journal.snapshot.player.gold
+    && profile.walletGems === stored.journal.snapshot.player.gems
+    && clearMatchingJournal(playerId, stored)) return { state: profile.state, archived: false };
+  return archiveUnresolvedPveVictoryForCloudEntry(playerId)
+    ? { state: profile.state, archived: true } : null;
+}
+
 type LockManagerLike = {
   request(name: string, options: { ifAvailable: boolean; mode: 'exclusive' },
     callback: (lock: unknown) => Promise<unknown>): Promise<unknown>;

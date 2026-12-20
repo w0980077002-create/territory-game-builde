@@ -8,7 +8,7 @@ import { useAuth, type AuthUser } from '@/game/auth';
 import { useGame, useArena, useAccount, applyTimeEffects } from '@/game/actions';
 import { reconcileLockedBelt } from '@/game/belt';
 import { loadCloudSave, saveCloudSave } from '@/game/cloud';
-import { pendingPveVictoryJournal, recoverPveVictoryOnBoot, archiveUnresolvedPveVictoryForCloudEntry } from '@/game/pveVictoryRecovery';
+import { pendingPveVictoryJournal, recoverPveVictoryOnBoot, continuePveVictoryFromCloud } from '@/game/pveVictoryRecovery';
 import { pveVictorySaveState, subscribePveVictorySave } from '@/game/pveVictorySaveFence';
 import { readPumpkinWitchEntitlement, installVerifiedPumpkinWitch } from '@/game/halloweenCompanion2026';
 import { watchPumpkinEntitlement } from '@/game/halloweenCompanionRefresh';
@@ -157,12 +157,12 @@ function Splash({ text, onRetry, retryLabel, onContinue, continueLabel, onContin
       <img src={import.meta.env.BASE_URL + 'assets/territory/characters/heroes/male_viking/idle.webp'} alt="" className="w-28 h-28 object-contain mb-4 animate-float" />
       <h1 className="text-2xl font-bold text-white mb-2">Territory</h1>
       <p className="text-gray-400 text-sm max-w-sm leading-6">{text}</p>
-      {onRetry && <button type="button" disabled={busy} onClick={onRetry} className="mt-6 px-6 py-3 rounded-lg border border-amber-600 bg-amber-900/40 text-amber-100 font-semibold disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-300">{retryLabel}</button>}
-      {onContinue && <button type="button" disabled={busy} onClick={onContinue} className="mt-3 block mx-auto text-sm text-gray-300 underline underline-offset-4 disabled:opacity-50">{continueLabel}</button>}
       {onContinueConfirmed && <div className="mt-4 max-w-sm rounded-xl border border-amber-700/50 bg-amber-950/50 p-4 text-sm text-amber-100">
         <p className="leading-6">{warning}</p>
         <button type="button" disabled={busy} onClick={onContinueConfirmed} className="mt-4 w-full min-h-11 rounded-lg border border-amber-500 bg-amber-900/70 font-bold disabled:opacity-50">{confirmLabel}</button>
       </div>}
+      {onRetry && <button type="button" disabled={busy} onClick={onRetry} className={onContinueConfirmed ? "mt-3 min-h-11 px-4 text-sm text-gray-300 underline underline-offset-4 disabled:opacity-50" : "mt-6 px-6 py-3 rounded-lg border border-amber-600 bg-amber-900/40 text-amber-100 font-semibold disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-300"}>{retryLabel}</button>}
+      {onContinue && <button type="button" disabled={busy} onClick={onContinue} className="mt-3 block mx-auto text-sm text-gray-300 underline underline-offset-4 disabled:opacity-50">{continueLabel}</button>}
     </div>
   );
 }
@@ -219,8 +219,8 @@ function GameShell({ user, isAdmin }: { user: AuthUser; isAdmin: boolean }) {
   const needsInitialSave = useRef(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadRetry, setLoadRetry] = useState(0);
-  const [recoveryArchiveConfirm, setRecoveryArchiveConfirm] = useState(false);
-  const [recoveryArchiveBusy, setRecoveryArchiveBusy] = useState(false);
+  const cloudEntryRequested = useRef(false);
+  const [recoveryArchived, setRecoveryArchived] = useState(false);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved');
   const live = useStore(useLive);
   const game = useStore(useGame);
@@ -356,7 +356,9 @@ function GameShell({ user, isAdmin }: { user: AuthUser; isAdmin: boolean }) {
   useEffect(() => {
     let cancelled = false;
     let removeCompanionOnline = () => {};
-    loadCloudSave(user.id, user.displayName)
+    const cloudEntry = cloudEntryRequested.current;
+    const existingOnly = cloudEntry || pendingPveVictoryJournal(user.id);
+    loadCloudSave(user.id, user.displayName, existingOnly)
       .then(async (profile) => {
         if (cancelled) return;
         // Always restore durable server-adventure fences before any autosave.
@@ -366,12 +368,17 @@ function GameShell({ user, isAdmin }: { user: AuthUser; isAdmin: boolean }) {
         restoreAdventureStartFence(user.id);
         // Reconcile an interrupted classic victory BEFORE any game hydration,
         // time effects or automatic cloud writes. Never overwrite a newer row.
-        const recovery = await recoverPveVictoryOnBoot(user.id, profile);
+        // Cloud entry is an explicit, read-only recovery path. It must not
+        // repeat the write that failed on the initial safe recovery attempt.
+        const recovery = cloudEntry
+          ? continuePveVictoryFromCloud(user.id, profile)
+          : await recoverPveVictoryOnBoot(user.id, profile);
         if (cancelled) return;
         if (!recovery) {
-          setLoadError('pve_recovery_pending');
+          setLoadError(cloudEntry ? 'pve_cloud_entry_failed' : 'pve_recovery_pending');
           return;
         }
+        if ('archived' in recovery && recovery.archived) setRecoveryArchived(true);
         const bootState = recovery.state;
         const timedState = applyTimeEffects(bootState);
         // Historic belt slots can become locked by harder win requirements.
@@ -402,7 +409,7 @@ function GameShell({ user, isAdmin }: { user: AuthUser; isAdmin: boolean }) {
             useGame.set((current) => installVerifiedPumpkinWitch(current));
         });
       })
-      .catch(() => !cancelled && setLoadError('failedLoad'));
+      .catch(() => !cancelled && setLoadError(cloudEntry ? 'pve_cloud_entry_failed' : existingOnly ? 'pve_recovery_pending' : 'failedLoad'));
     return () => {
       cancelled = true;
       removeCompanionOnline();
@@ -473,36 +480,22 @@ function GameShell({ user, isAdmin }: { user: AuthUser; isAdmin: boolean }) {
   if (live.banned) return <BannedScreen />;
   if (live.maintenance && !isAdmin) return <MaintenanceScreen />;
   if (loadError) return <Splash
-    onRetry={loadError === 'pve_recovery_pending' || loadError === 'failedLoad' ? () => { setLoadError(null); setLoadRetry(attempt => attempt + 1); } : undefined}
-    retryLabel={language === 'en' ? 'Retry safe recovery' : 'Повторить безопасное восстановление'}
-    onContinue={loadError === 'pve_recovery_pending' && !recoveryArchiveConfirm ? () => setRecoveryArchiveConfirm(true) : undefined}
-    continueLabel={language === 'en' ? 'Continue from cloud save' : 'Войти с серверного сохранения'}
-    onContinueConfirmed={loadError === 'pve_recovery_pending' && recoveryArchiveConfirm ? () => {
-      if (recoveryArchiveBusy) return;
-      setRecoveryArchiveBusy(true);
-      void loadCloudSave(user.id, user.displayName)
-        .then(async profile => {
-          // Prefer confirmed exact recovery, even if the cloud row changed while
-          // this splash was open. Archive only after an authenticated fresh read.
-          const exact = await recoverPveVictoryOnBoot(user.id, profile);
-          if (exact || archiveUnresolvedPveVictoryForCloudEntry(user.id)) {
-            setLoadError(null);
-            setLoadRetry(attempt => attempt + 1);
-          } else {
-            setLoadError('pve_recovery_pending');
-          }
-        })
-        .catch(() => setLoadError('failedLoad'))
-        .finally(() => setRecoveryArchiveBusy(false));
+    onRetry={loadError === 'pve_recovery_pending' || loadError === 'pve_cloud_entry_failed' || loadError === 'failedLoad' ? () => {
+      cloudEntryRequested.current = false;
+      setLoadError(null);
+      setLoadRetry(attempt => attempt + 1);
     } : undefined}
-    confirmLabel={recoveryArchiveBusy
-      ? (language === 'en' ? 'Checking cloud save…' : 'Проверяем сохранение…')
-      : (language === 'en' ? 'Confirm cloud continuation' : 'Подтвердить вход')}
+    retryLabel={language === 'en' ? 'Retry safe recovery' : 'Повторить безопасное восстановление'}
+    onContinueConfirmed={loadError === 'pve_recovery_pending' || loadError === 'pve_cloud_entry_failed' ? () => {
+      cloudEntryRequested.current = true;
+      setLoadError(null);
+      setLoadRetry(attempt => attempt + 1);
+    } : undefined}
+    confirmLabel={language === 'en' ? 'Continue from cloud save' : 'Войти с серверного сохранения'}
     warning={language === 'en'
-      ? 'An unverified victory will be archived on this device for support. The game will use your confirmed cloud save without granting any reward twice. Do not clear Telegram data.'
-      : 'Неподтверждённая победа останется в резервной копии на этом устройстве для проверки поддержкой. Игра загрузит подтверждённое серверное сохранение без повторной выдачи наград. Не очищай данные Telegram.'}
-    busy={recoveryArchiveBusy}
-    text={loadError === 'failedLoad' ? translate('failedLoad') : loadError === 'adventure_storage_unavailable' ? (language === 'en' ? 'Cannot safely restore adventure. Reopen Telegram.' : 'Не удалось безопасно восстановить приключение. Перезапусти Telegram.') : loadError === 'pve_recovery_pending' ? (language === 'en' ? 'A previous PvE victory needs safe recovery. Your local checkpoint was kept. Check connection and reopen Telegram; if it repeats, contact game support without clearing browser data.' : 'Победа в Походе или Испытаниях ожидает безопасного восстановления. Локальная запись сохранена. Проверь интернет и перезапусти Telegram. Если ошибка повторяется, обратись в поддержку игры, не очищая данные браузера.') : loadError} />;
+      ? 'You can enter with your confirmed cloud save. An unverified victory is kept on this device for support and its rewards may be missing. Do not clear Telegram data.'
+      : 'Можно войти с подтверждённого серверного сохранения. Неподтверждённая победа останется на устройстве для поддержки, но её награда может отсутствовать. Не очищайте данные Telegram.'}
+    text={loadError === 'failedLoad' ? translate('failedLoad') : loadError === 'adventure_storage_unavailable' ? (language === 'en' ? 'Cannot safely restore adventure. Reopen Telegram.' : 'Не удалось безопасно восстановить приключение. Перезапусти Telegram.') : loadError === 'pve_cloud_entry_failed' ? (language === 'en' ? 'Could not verify the cloud save or preserve the local record. Try again or contact support; do not clear Telegram data.' : 'Не удалось подтвердить серверное сохранение или создать резервную копию. Повторите попытку или обратитесь в поддержку. Не очищайте данные Telegram.') : loadError === 'pve_recovery_pending' ? (language === 'en' ? 'A previous PvE victory needs safe recovery. Choose cloud entry below or retry the victory.' : 'Предыдущая победа ожидает восстановления. Войдите с серверного сохранения или повторите восстановление победы.') : loadError} />;
   if (!loaded) return <Splash text={translate('loadingHero')} />;
 
   const sub = SUB_SCREENS[screen as SubScreen];
@@ -545,6 +538,14 @@ function GameShell({ user, isAdmin }: { user: AuthUser; isAdmin: boolean }) {
       {live.maintenance && (
         <div className="shrink-0 z-40 flex items-center justify-center gap-1.5 bg-amber-500 py-1 text-[11px] font-bold text-black">
           <Wrench className="w-3 h-3" /> {translate('maintenance')}
+        </div>
+      )}
+      {recoveryArchived && (
+        <div role="status" className="shrink-0 z-40 flex items-center gap-2 border-b border-amber-700 bg-amber-950 px-3 py-2 text-xs text-amber-100">
+          <span className="flex-1">{language === 'en'
+            ? 'Cloud save loaded. A local victory was kept for support; report any missing reward.'
+            : 'Серверное сохранение загружено. Победа сохранена в резерве: если награды не хватает, обратитесь в поддержку.'}</span>
+          <button type="button" onClick={() => setRecoveryArchived(false)} className="min-h-8 px-2 underline">{language === 'en' ? 'OK' : 'Понятно'}</button>
         </div>
       )}
       {saveStatus === 'error' && !pendingPveVictoryJournal(user.id) && (

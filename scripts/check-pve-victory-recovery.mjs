@@ -68,7 +68,7 @@ const bundle = await build({
 const {
   canJournalPveVictory, pendingPveVictoryJournal, stagePveVictoryJournal,
   persistPveVictoryJournal, retryPveVictoryJournal, recoverPveVictoryOnBoot,
-  archiveUnresolvedPveVictoryForCloudEntry, hasUnresolvedPveVictoryArchive,
+  archiveUnresolvedPveVictoryForCloudEntry, hasUnresolvedPveVictoryArchive, continuePveVictoryFromCloud,
 } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 
 const original = () => ({player:{gold:10,gems:2},chapterWins:0});
@@ -370,6 +370,44 @@ assert.deepEqual(await recoverPveVictoryOnBoot('hero-a', profile()), {
 assert.equal(globalThis.__mockWrites, beforeCloudEntry,
   'Continuing from cloud cannot issue a local PvE reward or cloud write');
 
+// Explicit cloud entry must not retry a conflicting/hanging write, and must
+// preserve the exact unresolved bytes before letting the hero into the game.
+reset();
+assert.equal(stagePveVictoryJournal('hero-a', victory()), true);
+const directWal = entries.get('territory:pve-victory-wal:v1:hero-a');
+globalThis.__mockServer = {revision:nextRevision,state:original(),gold:10,gems:2};
+globalThis.__mockTokens.set('hero-a', nextRevision);
+globalThis.__mockMode = 'failed';
+assert.deepEqual(continuePveVictoryFromCloud('hero-a', profile()), {state:original(),archived:true});
+assert.equal(globalThis.__mockWrites, 0);
+assert.equal(pendingPveVictoryJournal('hero-a'), false);
+assert.equal(entries.get('territory:pve-victory-unresolved:v1:hero-a:0'),directWal);
+assert.deepEqual(continuePveVictoryFromCloud('hero-a', profile()), {state:original(),archived:false});
+reset();
+assert.equal(stagePveVictoryJournal('hero-a', victory()), true);
+globalThis.__mockServer = {revision:nextRevision,state:victory(),gold:30,gems:2};
+globalThis.__mockTokens.set('hero-a',nextRevision);
+assert.deepEqual(continuePveVictoryFromCloud('hero-a',profile()),{state:victory(),archived:false});
+assert.equal(globalThis.__mockWrites,0);
+assert.equal(hasUnresolvedPveVictoryArchive('hero-a'),false);
+reset();
+assert.equal(stagePveVictoryJournal('hero-a',victory()),true);
+globalThis.__mockServer = {revision:nextRevision,state:original(),gold:10,gems:2};
+assert.equal(continuePveVictoryFromCloud('hero-a',profile()),null,'Stale token must not release WAL');
+globalThis.__mockTokens.set('hero-a',nextRevision);
+assert.equal(continuePveVictoryFromCloud('hero-a',{...profile(),savedGameState:null}),null);
+assert.equal(continuePveVictoryFromCloud('hero-a',{...profile(),walletGold:99}),null);
+const saveArchive = localStorage.setItem;
+localStorage.setItem = () => {throw Error('quota');};
+assert.equal(continuePveVictoryFromCloud('hero-a',profile()),null);
+localStorage.setItem = saveArchive;
+assert.equal(pendingPveVictoryJournal('hero-a'),true);
+assert.equal(globalThis.__mockWrites,0);
+// Restore the original explicit-entry fixture for the distinct-WAL test below.
+reset();
+assert.equal(stagePveVictoryJournal('hero-a',victory()),true);
+assert.equal(archiveUnresolvedPveVictoryForCloudEntry('hero-a'),true);
+
 // Never overwrite the backup when a later, distinct WAL needs separate help.
 globalThis.__mockServer = {revision:baseRevision,state:original(),gold:10,gems:2};
 globalThis.__mockTokens.set('hero-a', baseRevision);
@@ -430,5 +468,9 @@ assert.match(app, /setLoadRetry\(attempt => attempt \+ 1\)/,
   'Retry must rerun cloud load and exact victory recovery without deleting WAL');
 assert.match(app, /\[user\.id, user\.displayName, loadRetry\]/,
   'Retry must rerun authenticated bootstrap without bypassing recovery guard');
+assert.match(app, /cloudEntry\s*\? continuePveVictoryFromCloud\(user\.id, profile\)\s*: await recoverPveVictoryOnBoot/);
+assert.match(app, /loadCloudSave\(user\.id, user\.displayName, existingOnly\)/);
+assert.match(app, /const existingOnly = cloudEntry \|\| pendingPveVictoryJournal\(user\.id\)/);
+assert.match(cloud, /if \(existingOnly\) throw new Error\('Existing cloud save unavailable'\)/);
 assert.match(cloud, /\.eq\('updated_at', expected\)/);
 console.log('PvE restart recovery PASS: crash, lost ACK, stale conflict, exact save, two users, offline, corrupt WAL and storage denial.');
