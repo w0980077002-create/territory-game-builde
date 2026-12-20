@@ -135,6 +135,9 @@ export function archiveUnresolvedPveVictoryForCloudEntry(playerId: string): bool
     if (!destination || localStorage.getItem(destination) !== original
       || localStorage.getItem(sourceKey) !== original) return false;
     localStorage.removeItem(sourceKey);
+    // #466: crash evidence bound to these exact WAL bytes has no further use.
+    const evidence = readEvidence(playerId);
+    if (evidence?.entry.journal === original) removeEvidence(playerId, evidence.raw);
     return localStorage.getItem(sourceKey) === null
       && localStorage.getItem(destination) === original;
   } catch {
