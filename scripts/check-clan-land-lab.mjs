@@ -113,4 +113,8 @@ try {
   await assert.rejects(snapshot(B),/land_permission/);
   await assert.rejects(claim(A,id(27),'lab_pass',1),/land_not_neutral/);
   console.log('Clan land lab PASS: read-only snapshots, orphan fail-closed, ACL, membership, version conflict, ownership, shared UTC quota, replay, rollback, unchanged player/clan rows.');
+  await db.exec(read('supabase/staged/territory_clan_expansion_lab.sql'));
+  for(const fn of ['request_alliance(uuid,uuid)','respond_alliance(uuid,boolean)','end_alliance(uuid)','begin_fortification(uuid,text,bigint)','complete_fortification(uuid)','expansion_snapshot(int)'])
+    assert.equal((await q("SELECT has_function_privilege('authenticated',$1,'EXECUTE') AS ok",['territory_clan_land_lab.'+fn]))[0].ok,false);
+  console.log('Clan expansion lab SQL and ACL PASS');
 } finally { await db.close(); }

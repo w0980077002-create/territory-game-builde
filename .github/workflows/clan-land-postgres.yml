@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'supabase/staged/territory_clan_land_lab.sql'
+      - 'supabase/staged/territory_clan_expansion_lab.sql'
       - 'supabase/migrations/20261017_clans_schema_v1.sql'
       - 'scripts/check-clan-land-pg17.mjs'
       - '.github/workflows/clan-land-postgres.yml'

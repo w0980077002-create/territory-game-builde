@@ -548,6 +548,173 @@ try {
   assert.equal((await view(second,G)).find(row=>row.region_id==='lab_pass').status,'unavailable');
   assert.deepEqual(await finish(id(233)),orphanReceipt);
   console.log('PG17 PASS: full opt-in territory war, actual server strikes/resolver, transfer, draw, defense, cancellation, concurrent replay and no double rewards');
+
+  // Expansion is installed AFTER all base war tests: additive and isolated.
+  await admin.query(read('supabase/staged/territory_clan_expansion_lab.sql'));
+  const sigs=['expansion_captain()','request_alliance(uuid,uuid)','respond_alliance(uuid,boolean)','end_alliance(uuid)',
+    'begin_fortification(uuid,text,bigint)','complete_fortification(uuid)','expansion_snapshot(int)'];
+  for(const sig of sigs) for(const role of ['authenticated','anon'])
+    assert.equal((await q(admin,"SELECT has_function_privilege($1,$2,'EXECUTE') AS ok",[role,'territory_clan_land_lab.'+sig]))[0].ok,false);
+  await admin.query(`GRANT EXECUTE ON FUNCTION territory_clan_land_lab.request_alliance(uuid,uuid),
+    territory_clan_land_lab.respond_alliance(uuid,boolean),territory_clan_land_lab.end_alliance(uuid),
+    territory_clan_land_lab.begin_fortification(uuid,text,bigint),territory_clan_land_lab.complete_fortification(uuid),
+    territory_clan_land_lab.expansion_snapshot(int) TO authenticated`);
+  for(const table of ['alliances','fortification_builds','season_ledger'])
+    assert.equal((await q(admin,"SELECT has_table_privilege('authenticated',$1,'INSERT') AS ok",['territory_clan_land_lab.'+table]))[0].ok,false);
+  await clearLab();
+  const K=id(301),L=id(302),M=id(303),N=id(304),O=id(305),CK=id(311),CL=id(312),CM=id(313),CN=id(314);
+  for(const actor of [K,L,M,N,O]) await q(admin,'INSERT INTO public.players(id) VALUES($1)',[actor]);
+  for(const [clan,actor,name,tag] of [[CK,K,'Iron','IRON'],[CL,L,'Oak','OAK'],[CM,M,'Falcon','FALC'],[CN,N,'Stone','STONE']]) {
+    await q(admin,'INSERT INTO public.clans(id,name,tag,leader_id) VALUES($1,$2,$3,$4)',[clan,name,tag,actor]);
+    await q(admin,"INSERT INTO public.clan_members(clan_id,player_id,role) VALUES($1,$2,'leader')",[clan,actor]);
+  }
+  await q(admin,"INSERT INTO public.clan_members(clan_id,player_id,role) VALUES($1,$2,'member')",[CK,O]);
+  async function expCall(c,actor,fn,args=[]) {
+    await beginActor(c,actor);
+    const result=await settle(q(c,'SELECT territory_clan_land_lab.'+fn+'('+args.map((_,i)=>'$'+(i+1)).join(',')+') AS value',args).then(rows=>rows[0].value));
+    await c.query(result.error?'ROLLBACK':'COMMIT');
+    return result;
+  }
+  const req=(actor,op,target)=>expCall(second,actor,'request_alliance',[op,target]);
+  const response=(actor,op,yes)=>expCall(second,actor,'respond_alliance',[op,yes]);
+  const end=(actor,op)=>expCall(second,actor,'end_alliance',[op]);
+  const beginFort=(actor,op,region,rev=1)=>expCall(second,actor,'begin_fortification',[op,region,rev]);
+  const completeFort=(actor,op)=>expCall(second,actor,'complete_fortification',[op]);
+  const expSnapshot=async(actor,season=998)=>(await expCall(second,actor,'expansion_snapshot',[season])).value;
+  const stablePlayers=await q(admin,'SELECT * FROM public.players ORDER BY id');
+  const stableClans=await q(admin,'SELECT * FROM public.clans ORDER BY id');
+  assert.equal((await runActor(first,K,id(321),'lab_north')).value?.owner_clan_id,CK);
+  assert.equal((await runActor(first,L,id(322),'lab_pass')).value?.owner_clan_id,CL);
+  assert.equal((await runActor(first,M,id(323),'lab_watch')).value?.owner_clan_id,CM);
+  await admin.query("UPDATE territory_clan_land_lab.regions SET protected_until=clock_timestamp()-interval '1 second'");
+  err(await req(O,id(324),CL),'land_permission');
+  err(await req(K,id(324),CK),'land_bad_request');
+  await beginActor(first,K);
+  assert.equal((await q(first,'SELECT territory_clan_land_lab.request_alliance($1,$2) AS value',[id(324),CL]))[0].value,id(324));
+  assertRetry(await req(L,id(325),CK));
+  await first.query('COMMIT');
+  assert.equal((await req(K,id(324),CL)).value,id(324));
+  err(await req(L,id(325),CK),'land_alliance_busy');
+  err(await response(K,id(324),true),'land_permission');
+  err(await response(M,id(324),true),'land_permission');
+  assert.equal((await response(L,id(324),true)).value,'active');
+  const allianceBefore=await q(admin,'SELECT * FROM territory_clan_land_lab.alliances WHERE operation_id=$1',[id(324)]);
+  assert.equal((await response(L,id(324),true)).value,'active');
+  assert.deepEqual(await q(admin,'SELECT * FROM territory_clan_land_lab.alliances WHERE operation_id=$1',[id(324)]),allianceBefore);
+  err(await reserve(second,K,id(326),'lab_pass'),'land_allied');
+  assert.equal((await req(K,id(327),CM)).value,id(327));
+  assert.equal((await response(M,id(327),true)).value,'active');
+  assert.equal((await req(K,id(328),CN)).value,id(328));
+  err(await response(N,id(328),true),'land_alliance_limit');
+  assert.equal((await end(K,id(327))).value,'ended');
+  assert.equal((await response(N,id(328),true)).value,'active');
+  assert.equal((await end(L,id(324))).value,'ended');
+  assert.equal((await end(L,id(324))).value,'ended');
+  // Ally acceptance may not overlap a pending territorial contest.
+  assert.equal((await req(K,id(329),CL)).value,id(329));
+  assert.equal((await reserve(second,K,id(330),'lab_pass')).value,id(330));
+  err(await response(L,id(329),true),'land_alliance_conflict');
+  assert.equal((await response(L,id(329),false)).value,'rejected');
+  await q(admin,"UPDATE territory_clan_land_lab.contests SET opened_at=clock_timestamp()-interval '20 minutes',expires_at=clock_timestamp()-interval '1 minute' WHERE operation_id=$1",[id(330)]);
+  assert.equal((await cancel(id(330))).outcome,'cancelled');
+  const allied=(await expSnapshot(K)).alliances;
+  assert.ok(allied.some(x=>x.state==='active'&&x.name==='Stone'));
+  assert.ok((await expSnapshot(M)).alliances.every(x=>x.state!=='active'));
+  assert.ok(allied.every(x=>!('actor_id' in x)));
+  assert.deepEqual(await q(admin,'SELECT * FROM public.clans ORDER BY id'),stableClans);
+
+  // Forts attach to ownership revision, no treasury or permanent shield stacking.
+  err(await beginFort(O,id(331),'lab_north'),'land_permission');
+  err(await beginFort(K,id(331),'lab_pass'),'land_stale_revision');
+  await beginActor(first,K);
+  assert.equal((await q(first,'SELECT territory_clan_land_lab.begin_fortification($1,$2,$3) AS value',[id(331),'lab_north',1]))[0].value,id(331));
+  assertRetry(await beginFort(K,id(332),'lab_north'));
+  await first.query('COMMIT');
+  assert.equal((await beginFort(K,id(331),'lab_north')).value,id(331));
+  err(await beginFort(K,id(332),'lab_north'),'land_fort_busy');
+  err(await completeFort(K,id(331)),'land_fort_not_ready');
+  err(await completeFort(L,id(331)),'land_permission');
+  async function ready(op) {
+    await q(admin,"UPDATE territory_clan_land_lab.fortification_builds SET started_at=clock_timestamp()-interval '13 hours',ready_at=clock_timestamp()-interval '1 minute' WHERE operation_id=$1",[op]);
+  }
+  await ready(id(331));
+  const beforeClock=Number((await q(admin,'SELECT (extract(epoch FROM clock_timestamp())*1000)::bigint AS ms'))[0].ms);
+  assert.equal((await completeFort(K,id(331))).value,1);
+  const [shieldOne]=await q(admin,"SELECT (extract(epoch FROM protected_until)*1000)::bigint AS ms FROM territory_clan_land_lab.regions WHERE region_id='lab_north'");
+  assert.ok(Number(shieldOne.ms)>=beforeClock+6*3600000-1);
+  assert.equal((await completeFort(K,id(331))).value,1);
+  assert.deepEqual((await q(admin,"SELECT (extract(epoch FROM protected_until)*1000)::bigint AS ms FROM territory_clan_land_lab.regions WHERE region_id='lab_north'"))[0],shieldOne);
+  for(const [op,lvl] of [[id(332),2],[id(333),3]]) {
+    assert.equal((await beginFort(K,op,'lab_north')).value,op);
+    await ready(op);
+    assert.equal((await completeFort(K,op)).value,lvl);
+  }
+  err(await beginFort(K,id(334),'lab_north'),'land_fort_max');
+  assert.equal((await expSnapshot(K)).fortifications.find(x=>x.region_id==='lab_north').level,3);
+  assert.equal((await beginFort(L,id(335),'lab_pass')).value,id(335));
+  await ready(id(335));
+  assert.equal((await reserve(second,K,id(336),'lab_pass')).value,id(336));
+  err(await completeFort(L,id(335)),'land_contest_busy');
+  await q(admin,"UPDATE territory_clan_land_lab.contests SET opened_at=clock_timestamp()-interval '20 minutes',expires_at=clock_timestamp()-interval '1 minute' WHERE operation_id=$1",[id(336)]);
+  await cancel(id(336));
+  assert.equal((await completeFort(L,id(335))).value,1);
+  assert.deepEqual(await q(admin,'SELECT * FROM public.clans ORDER BY id'),stableClans);
+  assert.deepEqual(await q(admin,'SELECT * FROM public.players ORDER BY id'),stablePlayers);
+
+  // Existing calendar, real existing strike/resolver, additive score receipt.
+  await q(admin,"INSERT INTO public.clan_seasons(id,started_at,ends_at) VALUES (998,clock_timestamp()-interval '1 day',clock_timestamp()+interval '1 day')");
+  await admin.query("UPDATE territory_clan_land_lab.regions SET protected_until=clock_timestamp()-interval '1 second' WHERE region_id='lab_pass'");
+  assert.equal((await reserve(second,K,id(337),'lab_pass')).value,id(337));
+  await callRpc(second,L,'SELECT territory_clan_land_lab.accept_contest($1)',[id(337)]);
+  const seasonWar=await startWar(id(337));
+  await delay(20);
+  await callRpc(second,K,'SELECT public.clan_war_strike($1)',[CK]);
+  await expireWar(seasonWar,id(337));
+  const legacyBeforeSeason=await snapshotCore();
+  // Rollover lock makes settlement retry; no partial ownership or points.
+  await first.query('BEGIN');
+  await first.query('SELECT pg_advisory_xact_lock(174901,1)');
+  await assert.rejects(finish(id(337)),e=>e.code==='55P03');
+  await first.query('ROLLBACK');
+  assert.equal((await q(admin,"SELECT owner_clan_id FROM territory_clan_land_lab.regions WHERE region_id='lab_pass'"))[0].owner_clan_id,CL);
+  assert.equal((await q(admin,'SELECT count(*)::int AS n FROM territory_clan_land_lab.season_ledger'))[0].n,0);
+  const scoredResult=await finish(id(337));
+  assert.equal(scoredResult.outcome,'captured');
+  assert.deepEqual(await finish(id(337)),scoredResult);
+  assert.deepEqual(await snapshotCore(),legacyBeforeSeason);
+  const newFort=(await expSnapshot(K)).fortifications.find(x=>x.region_id==='lab_pass');
+  assert.deepEqual(newFort,{region_id:'lab_pass',revision:2,level:0,build_until_ms:null});
+  err(await beginFort(L,id(338),'lab_pass'),'land_stale_revision');
+  // Real draw credits both once.
+  await admin.query("UPDATE territory_clan_land_lab.regions SET protected_until=clock_timestamp()-interval '1 second' WHERE region_id='lab_watch'");
+  assert.equal((await reserve(second,K,id(339),'lab_watch')).value,id(339));
+  await callRpc(second,M,'SELECT territory_clan_land_lab.accept_contest($1)',[id(339)]);
+  const drawSeasonWar=await startWar(id(339));
+  await expireWar(drawSeasonWar,id(339));
+  assert.equal((await finish(id(339))).outcome,'draw');
+  // Defense gives the defender points, no ownership change.
+  assert.equal((await reserve(second,K,id(340),'lab_watch')).value,id(340));
+  await callRpc(second,M,'SELECT territory_clan_land_lab.accept_contest($1)',[id(340)]);
+  const defenseSeasonWar=await startWar(id(340));
+  await delay(20);
+  await callRpc(second,M,'SELECT public.clan_war_strike($1)',[CM]);
+  await expireWar(defenseSeasonWar,id(340));
+  assert.equal((await finish(id(340))).outcome,'defended');
+  const standings=(await expSnapshot(K)).standings;
+  assert.deepEqual(standings,[{name:'Iron',tag:'IRON',points:4,captures:1,defenses:0,draws:1},{name:'Falcon',tag:'FALC',points:3,captures:0,defenses:1,draws:1}]);
+  assert.deepEqual((await expSnapshot(K,999)).standings,[]);
+  // Archived calendar remains read-only and is never reset by this feature.
+  await admin.query('UPDATE public.clan_seasons SET archived=true WHERE id=998');
+  assert.equal((await expSnapshot(K)).season.archived,true);
+  assert.deepEqual((await expSnapshot(K)).standings,standings);
+  assert.equal((await reserve(second,K,id(341),'lab_watch')).value,id(341));
+  await callRpc(second,M,'SELECT territory_clan_land_lab.accept_contest($1)',[id(341)]);
+  const noSeasonWar=await startWar(id(341));
+  await expireWar(noSeasonWar,id(341));
+  assert.equal((await finish(id(341))).outcome,'draw');
+  assert.deepEqual((await expSnapshot(K)).standings,standings);
+  assert.deepEqual(await q(admin,'SELECT * FROM public.players ORDER BY id'),stablePlayers);
+  console.log('PG17 PASS: bilateral diplomacy, collision and caps, ally territorial guard, construction timer/replay/revision, season points/rollover/archived standings, no player writes');
 } finally {
   // Closing each session rolls back its transaction even on assertion failure.
   await Promise.allSettled(clients.map(c=>c.end()));
