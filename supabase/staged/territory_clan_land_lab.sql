@@ -48,17 +48,22 @@ BEGIN
     RAISE EXCEPTION 'land_bad_request';
   END IF;
 
-  -- Serialize membership and role changes, then claims by the same clan.
-  -- Lock order must be independently reviewed before any production integration.
-  SELECT m.clan_id, m.role INTO v_clan, v_role
-    FROM public.clan_members m WHERE m.player_id = v_actor FOR UPDATE;
-  IF NOT FOUND OR v_role NOT IN ('leader','deputy') THEN
-    RAISE EXCEPTION 'land_permission';
-  END IF;
-  PERFORM 1 FROM public.players p WHERE p.id = v_actor AND NOT p.banned FOR UPDATE;
-  IF NOT FOUND THEN RAISE EXCEPTION 'land_permission'; END IF;
-  PERFORM 1 FROM public.clans c WHERE c.id = v_clan FOR UPDATE;
-  IF NOT FOUND THEN RAISE EXCEPTION 'land_permission'; END IF;
+  -- Existing RPCs acquire player/clan/member locks in inconsistent orders.
+  -- Never wait for another legacy row while holding a legacy row lock; fail closed with retryable 55P03.
+  -- The exception subtransaction releases any partial legacy lock acquisition.
+  BEGIN
+    SELECT m.clan_id, m.role INTO v_clan, v_role
+      FROM public.clan_members m WHERE m.player_id = v_actor FOR UPDATE NOWAIT;
+    IF NOT FOUND OR v_role NOT IN ('leader','deputy') THEN
+      RAISE EXCEPTION 'land_permission';
+    END IF;
+    PERFORM 1 FROM public.players p WHERE p.id = v_actor AND NOT p.banned FOR UPDATE NOWAIT;
+    IF NOT FOUND THEN RAISE EXCEPTION 'land_permission'; END IF;
+    PERFORM 1 FROM public.clans c WHERE c.id = v_clan FOR UPDATE NOWAIT;
+    IF NOT FOUND THEN RAISE EXCEPTION 'land_permission'; END IF;
+  EXCEPTION WHEN lock_not_available THEN
+    RAISE EXCEPTION 'land_retry' USING ERRCODE = '55P03';
+  END;
 
   SELECT * INTO v_receipt FROM territory_clan_land_lab.receipts
     WHERE actor_id = v_actor AND operation_id = p_operation;

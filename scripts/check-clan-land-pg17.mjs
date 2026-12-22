@@ -50,6 +50,27 @@ async function assertOwnership(region,clan,count=1) {
   assert.deepEqual(row,{owner_clan_id:clan,revision:1});
   assert.equal((await q(admin,'SELECT count(*)::int AS n FROM territory_clan_land_lab.receipts'))[0].n,count);
 }
+function assertRetry(outcome) {
+  assert.equal(outcome.error?.code,'55P03');
+  assert.match(outcome.error?.message??'',/land_retry/);
+}
+async function runActor(c,actor,op,region) {
+  await beginActor(c,actor);
+  const outcome=await settle(capture(c,op,region));
+  await c.query(outcome.error?'ROLLBACK':'COMMIT');
+  return outcome;
+}
+async function busyRace({actor1,actor2,op1,op2,region1,region2}) {
+  await beginActor(first,actor1);
+  const a=await capture(first,op1,region1);
+  // Under same-actor or same-clan legacy row locks the second request must
+  // return retry *before* first can commit, not wait in a mixed lock order.
+  const blocked=await runActor(second,actor2,op2,region2);
+  assertRetry(blocked);
+  await first.query('COMMIT');
+  const b=await runActor(second,actor2,op2,region2);
+  return {a,b};
+}
 async function race({actor1,actor2,op1,op2,region1,region2,rollback=false}) {
   await beginActor(first,actor1);
   await beginActor(second,actor2);
@@ -93,14 +114,14 @@ try {
   console.log('PG17 PASS: competing clans, one owner and receipt');
 
   await clearLab();
-  result=await race({actor1:A,actor2:C,op1:id(23),op2:id(24),region1:'lab_north',region2:'lab_pass'});
+  result=await busyRace({actor1:A,actor2:C,op1:id(23),op2:id(24),region1:'lab_north',region2:'lab_pass'});
   assert.match(result.b.error?.message??'',/land_daily_limit/);
   await assertOwnership('lab_north',CA);
   assert.equal((await q(admin,"SELECT owner_clan_id FROM territory_clan_land_lab.regions WHERE region_id='lab_pass'"))[0].owner_clan_id,null);
   console.log('PG17 PASS: two members share clan quota');
 
   await clearLab();
-  result=await race({actor1:A,actor2:A,op1:id(25),op2:id(25),region1:'lab_north',region2:'lab_north'});
+  result=await busyRace({actor1:A,actor2:A,op1:id(25),op2:id(25),region1:'lab_north',region2:'lab_north'});
   assert.deepEqual(result.b.value,result.a);
   await assertOwnership('lab_north',CA);
   console.log('PG17 PASS: same operation concurrent replay');
@@ -114,18 +135,28 @@ try {
   assert.deepEqual(await q(admin,'SELECT * FROM public.players ORDER BY id'),originalPlayers);
   assert.deepEqual(await q(admin,'SELECT * FROM public.clans ORDER BY id'),originalClans);
   assert.deepEqual(await q(admin,'SELECT * FROM public.clan_members ORDER BY player_id'),originalMembers);
+  // Existing contribution path holds clan, then player, then member.
+  // A claim must release its partial player/member locks before it returns
+  // retry, so the pre-existing transaction can complete without a deadlock.
+  await clearLab();
+  await first.query('BEGIN');
+  await first.query('SELECT id FROM public.clans WHERE id=$1 FOR UPDATE',[CA]);
+  assertRetry(await runActor(second,A,id(31),'lab_north'));
+  await first.query('SELECT id FROM public.players WHERE id=$1 FOR UPDATE NOWAIT',[A]);
+  await first.query('SELECT player_id FROM public.clan_members WHERE player_id=$1 FOR UPDATE NOWAIT',[A]);
+  await first.query('ROLLBACK');
+  assert.equal((await runActor(second,A,id(31),'lab_north')).value?.owner_clan_id,CA);
+  console.log('PG17 PASS: legacy clan-first path avoids partial-lock deadlock; retry succeeds');
   // Lifecycle fixture changes below are deliberate, not claims. The actual
   // production leave/transfer/disband RPC lock order remains a separate gate.
   async function deniedAfterMutation(mutation,params,actor,op) {
     await clearLab();
     await first.query('BEGIN');
     await first.query(mutation,params);
-    await beginActor(second,actor);
-    const {pid1,pid2}=await blockedBy(first,second);
-    const pending=settle(capture(second,op,'lab_north'));
-    try{await waitLock(pid1,pid2)}finally{await first.query('COMMIT')}
-    const denied=await pending;
-    await second.query(denied.error?'ROLLBACK':'COMMIT');
+    const blocked=await runActor(second,actor,op,'lab_north');
+    assertRetry(blocked);
+    await first.query('COMMIT');
+    const denied=await runActor(second,actor,op,'lab_north');
     assert.match(denied.error?.message??'',/land_permission/);
     assert.equal((await q(admin,'SELECT count(*)::int AS n FROM territory_clan_land_lab.receipts'))[0].n,0);
   }
