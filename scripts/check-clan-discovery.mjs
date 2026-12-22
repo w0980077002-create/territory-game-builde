@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
+
+const source=readFileSync('src/game/clanDiscovery.ts','utf8');
+const compiled=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+const {getClanAccess,filterClanCatalog}=await import('data:text/javascript;base64,'+Buffer.from(compiled).toString('base64'));
+const open={id:'open',members:1,capacity:10,min_level:15,join_mode:'open'};
+const apply={...open,id:'apply',min_level:30,join_mode:'apply'};
+const full={...open,id:'full',members:10,join_mode:'apply'};
+const closed={...open,id:'closed',join_mode:'closed'};
+const high={...open,id:'high',min_level:31};
+const results=[full,open,high,closed,apply];
+const original=structuredClone(results);
+
+assert.deepEqual(getClanAccess(open,15),{full:false,levelTooLow:false,closed:false,available:true});
+assert.equal(getClanAccess(high,30).levelTooLow,true);
+assert.equal(getClanAccess(full,30).full,true);
+assert.equal(getClanAccess(closed,30).closed,true);
+assert.deepEqual(filterClanCatalog(results,[],30,false),results);
+assert.deepEqual(filterClanCatalog(results,[],30,true),[open,apply]);
+assert.deepEqual(filterClanCatalog(results,['full','closed','high'],30,true),results,'Pending applications remain available for cancellation');
+assert.deepEqual(filterClanCatalog(results,[],1,true),[]);
+assert.deepEqual(filterClanCatalog([],['unknown'],30,true),[]);
+assert.deepEqual(filterClanCatalog(results,['missing'],30,true),[open,apply]);
+assert.deepEqual(results,original,'Never reorder or mutate the original server results');
+const ui=readFileSync('src/components/ClanScreen.tsx','utf8');
+assert.match(ui,/filterClanCatalog\(dir\.clans, dir\.my_applications, player\.level, availableOnly\)/);
+assert.match(ui,/applied \? \([\s\S]*?clanCancelApplication\(c\.id\)[\s\S]*?c\.join_mode === 'open'/);
+assert.match(ui,/m\.contributed_gold\.toLocaleString\(\)/);
+assert.match(ui,/m\.contributed_points\.toLocaleString\(\)/);
+assert.doesNotMatch(source,/supabase|useGame|fetch\(/,'Discovery is display only');
+console.log('Clan discovery PASS: capacity, minimum level, closed clan, pending cancellation, server order, immutable input and contribution rendering.');
