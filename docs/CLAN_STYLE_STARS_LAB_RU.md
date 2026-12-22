@@ -65,7 +65,7 @@ Telegram invoice и не заявляет оплату. Нет автомати�
 ### Release train
 1. Полный CI точного SHA, независимый review, совместимость с #657/#659/#661,
    повтор CI после устранения пересечений test:clans и preview fixtures.
-2. PG17 race для router/legacy, проверка rollback, support reconciliation (review
+2. PG17 race для router/legacy добавлен: два направления общей charge гонки, rollback legacy credit и refund isolation. Перед релизом подтвердить CI, support reconciliation (review
    записи, операторский процесс возврата, не выдавать предмет из review).
 3. Согласовать цены и тексты, deployment SQL/Edge на отдельном staging: никаких
    секретов в git, verify grants, dry run обоих маршрутов с отключёнными продажами.

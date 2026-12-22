@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - 'supabase/staged/territory_clan_style_lab.sql'
+      - 'supabase/staged/territory_clan_style_stars_bridge_lab.sql'
+      - 'supabase/staged/territory_stars_v1.sql'
       - 'scripts/check-clan-style-pg17.mjs'
       - '.github/workflows/clan-style-postgres.yml'
   workflow_dispatch:

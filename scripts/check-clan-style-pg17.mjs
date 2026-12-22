@@ -38,7 +38,7 @@ try{
  CREATE SCHEMA auth; CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;
  GRANT USAGE ON SCHEMA auth TO anon,authenticated,service_role;
  CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS $$ SELECT nullif(current_setting('test.uid',true),'')::uuid $$;
- CREATE TABLE public.players(id uuid PRIMARY KEY,telegram_id bigint,banned boolean NOT NULL DEFAULT false,gold bigint NOT NULL DEFAULT 700);
+ CREATE TABLE public.players(id uuid PRIMARY KEY,telegram_id bigint,banned boolean NOT NULL DEFAULT false,last_seen_at timestamptz DEFAULT now(),gold bigint NOT NULL DEFAULT 700);
  CREATE TABLE public.clans(id uuid PRIMARY KEY,emblem int NOT NULL DEFAULT 4,treasury_gold int DEFAULT 500);
  CREATE TABLE public.clan_members(clan_id uuid,player_id uuid PRIMARY KEY,role text);
  INSERT INTO public.players(id,telegram_id) VALUES ('${a}',11),('${b}',22);
@@ -91,6 +91,51 @@ try{
  assert.deepEqual(await q(admin,'SELECT * FROM public.players ORDER BY id'),stablePlayers);
  assert.deepEqual(await q(admin,'SELECT * FROM public.clans ORDER BY id'),stableClans);
  console.log('PG17 PASS: concurrent same-SKU orders, CAS replay, cross-clan charge uniqueness, refund vs selection and no live writes');
+
+ // Real legacy ledger + bridge in the SAME PG17 database, not a mocked charge table.
+ await admin.query('CREATE SCHEMA territory_private; GRANT USAGE ON SCHEMA territory_private TO authenticated,service_role');
+ const stones=readFileSync('supabase/staged/territory_dark_stones_20261030.sql','utf8');
+ await admin.query(stones.slice(0,stones.indexOf('-- The player')));
+ await admin.query(readFileSync('supabase/staged/territory_stars_v1.sql','utf8'));
+ await admin.query(readFileSync('supabase/staged/territory_clan_style_stars_bridge_lab.sql','utf8'));
+ await admin.query(`GRANT EXECUTE ON FUNCTION public.territory_clan_style_order_v1(text,uuid) TO authenticated;
+ GRANT EXECUTE ON FUNCTION public.territory_clan_style_precheckout_v1(uuid,bigint,text,int,text),
+ public.territory_stars_dispatch_payment_v2(text,uuid,bigint,text,int,text),
+ public.territory_stars_dispatch_refund_v2(text,bigint,text,int,text) TO service_role;
+ UPDATE territory_private.stars_catalog_v1 SET active=true;`);
+ const publicCall=async(c,fn,args)=>(await q(c,'SELECT public.'+fn+'('+args.map((_,i)=>'$'+(i+1)).join(',')+') AS r',args))[0].r;
+ const publicActor=async(c,role,uid,fn,args)=>{
+  await begin(c,role,uid);const r=await settle(publicCall(c,fn,args));await c.query(r.error?'ROLLBACK':'COMMIT');return r;
+ };
+ const style=(sku)=>publicActor(first,'authenticated',a,'territory_clan_style_order_v1',[sku,randomUUID()]);
+ const legacy=()=>publicActor(first,'authenticated',b,'territory_stars_order_v1',['stones_10',randomUUID()]);
+ const dispatch=(c,product,id,tg,amount,charge)=>publicActor(c,'service_role',null,'territory_stars_dispatch_payment_v2',[product,id,tg,'XTR',amount,charge]);
+ const s1=(await style('crest_royal')).value,l1=(await legacy()).value;
+ assert.equal((await publicActor(first,'service_role',null,'territory_clan_style_precheckout_v1',[s1.orderId,11,'XTR',150,'pg-q1'])).value,true);
+ await begin(first,'service_role',null);
+ assert.deepEqual(await publicCall(first,'territory_stars_dispatch_payment_v2',['clan_style',s1.orderId,11,'XTR',150,'cross-one']),{state:'paid'});
+ next=publicActor(second,'service_role',null,'territory_stars_fulfill_v1',[l1.orderId,22,'XTR',150,'cross-one']);
+ await waitLock();await first.query('COMMIT');
+ failed(await next,/style_cross_product_charge/);
+ assert.equal((await q(admin,'SELECT state FROM territory_private.stars_orders_v1 WHERE id=$1',[l1.orderId]))[0].state,'created');
+ assert.equal((await q(admin,'SELECT count(*)::int n FROM territory_private.dark_stones_v1'))[0].n,0);
+ assert.deepEqual((await dispatch(first,'stones',l1.orderId,22,150,'cross-one')).value,{state:'review'});
+ // Legacy wins another shared charge; style waits and enters durable review, no entitlement.
+ const s2=(await style('capital_citadel')).value;
+ assert.equal((await publicActor(first,'service_role',null,'territory_clan_style_precheckout_v1',[s2.orderId,11,'XTR',200,'pg-q2'])).value,true);
+ await begin(first,'service_role',null);
+ assert.deepEqual(await publicCall(first,'territory_stars_fulfill_v1',[l1.orderId,22,'XTR',150,'cross-two']),{state:'paid'});
+ next=dispatch(second,'clan_style',s2.orderId,11,200,'cross-two');
+ await waitLock();await first.query('COMMIT');
+ assert.deepEqual((await next).value,{state:'review'});
+ assert.equal((await q(admin,`SELECT state FROM ${lab}.orders WHERE id=$1`,[s2.orderId]))[0].state,'approved');
+ assert.equal((await q(admin,`SELECT count(*)::int n FROM ${lab}.payment_review`))[0].n,2);
+ const oldBalance=await q(admin,'SELECT * FROM territory_private.dark_stones_v1');
+ assert.deepEqual((await publicActor(first,'service_role',null,'territory_stars_dispatch_refund_v2',['cross-one',11,'XTR',150,null])).value,{state:'refunded'});
+ assert.deepEqual(await q(admin,'SELECT * FROM territory_private.dark_stones_v1'),oldBalance);
+ assert.deepEqual(await q(admin,'SELECT * FROM public.players ORDER BY id'),stablePlayers);
+ assert.deepEqual(await q(admin,'SELECT * FROM public.clans ORDER BY id'),stableClans);
+ console.log('PG17 PASS: shared charge races in both directions across real legacy and cosmetics ledgers; refund dispatch isolates old balance');
  async function waitLock(){
   for(let i=0;i<50;i++){const [s]=await q(admin,'SELECT wait_event_type FROM pg_stat_activity WHERE pid=$1',[second.processID]);if(s?.wait_event_type==='Lock')return;await pause(20);}
   throw Error('Expected waiter on PostgreSQL lock');
