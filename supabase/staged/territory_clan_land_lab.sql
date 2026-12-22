@@ -98,7 +98,7 @@ REVOKE ALL ON FUNCTION territory_clan_land_lab.claim_neutral(uuid,text,bigint) F
 -- STABLE uses a single statement snapshot for membership and ownership.
 CREATE FUNCTION territory_clan_land_lab.ownership_snapshot()
 RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = ''
-AS $
+AS $land_snapshot$
 DECLARE
   v_clan uuid;
   v_result jsonb;
@@ -123,6 +123,6 @@ BEGIN
   FROM territory_clan_land_lab.regions r
   LEFT JOIN public.clans c ON c.id = r.owner_clan_id;
   RETURN v_result;
-END $;
+END $land_snapshot$;
 REVOKE ALL ON FUNCTION territory_clan_land_lab.ownership_snapshot() FROM PUBLIC, anon, authenticated;
 COMMIT;
