@@ -173,6 +173,39 @@ with sync_playwright() as p:
         expect(page.get_by_text('Вперёд, воины!',exact=True)).to_be_visible()
         check(page,f'clan-detail-{width}');shot(page,f'clan-detail-{width}')
         assert page.evaluate("window.__uiCalls.some(c=>c.name==='accept_invite')&&window.__uiCalls.some(c=>c.name==='invite_player')&&window.__uiCalls.some(c=>c.name==='chat_send')")
+        # Capital is the real screen, with isolated fixture RPCs.
+        capital=page.get_by_test_id('clan-capital')
+        expect(capital).to_be_visible()
+        upgrade=capital.get_by_role('button',name='Улучшить: Зал',exact=True)
+        upgrade.click()
+        dialog=capital.get_by_role('dialog',name='Подтверждение улучшения')
+        expect(dialog).to_contain_text('2400')
+        expect(dialog).to_contain_text('60 очков')
+        # Real clans have six buildings: the card must not open below the screen.
+        expect(dialog).to_be_in_viewport(ratio=1)
+        dialog.get_by_role('button',name='Отмена',exact=True).click()
+        expect(dialog).to_have_count(0)
+        assert page.evaluate("window.__uiCalls.filter(c=>c.name==='clanBuildingUpgrade').length")==0
+        upgrade.click()
+        dialog.get_by_role('button',name='Подтвердить',exact=True).click()
+        expect(capital).to_be_visible()
+        assert page.evaluate("window.__uiCalls.filter(c=>c.name==='clanBuildingUpgrade')")==[{'name':'clanBuildingUpgrade','args':['clan1','hall']}]
+        check(page,f'clan-capital-{width}');shot(page,f'clan-capital-{width}')
+        capital.get_by_role('button',name='Улучшить: Кузница',exact=True).click()
+        expect(dialog).to_contain_text('Сначала улучши Зал до 3 уровня.')
+        expect(dialog.get_by_role('button',name='Подтвердить',exact=True)).to_be_disabled()
+        for scenario in ('poor','refused'):
+            page=load(browser,width,height,'clan&member=1&clanScenario='+scenario)
+            capital=page.get_by_test_id('clan-capital')
+            capital.get_by_role('button',name='Улучшить: Зал',exact=True).click()
+            confirm=capital.get_by_role('button',name='Подтвердить',exact=True)
+            if scenario=='poor':
+                expect(capital.get_by_role('dialog')).to_contain_text('В казне не хватает: 1400 золота.')
+                expect(confirm).to_be_disabled()
+            else:
+                confirm.click()
+                expect(page.get_by_role('alert')).to_have_text('В казне клана не хватает золота или очков.')
+                expect(capital).to_be_visible()
         page=load(browser,width,height,'auction')
         expect(page.get_by_role('heading',name='Аукционный дом')).to_be_visible()
         page.get_by_label('Поиск предмета или продавца').fill('Секира')
