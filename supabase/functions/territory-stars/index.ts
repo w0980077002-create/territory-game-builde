@@ -10,6 +10,8 @@ const caller = (bearer: string) => createClient(url, anon, { global: { headers: 
 const handler = createStarsHandler({
   webhookSecret: secret,
   newPurchasesEnabled: Deno.env.get('TERRITORY_STARS_ENABLED') === 'true',
+  clanStyleRoutingEnabled: Deno.env.get('TERRITORY_CLAN_STYLE_ROUTING') === 'true',
+  clanStylePurchasesEnabled: Deno.env.get('TERRITORY_CLAN_STYLE_SALES') === 'true',
   async authenticate(bearer) { const { data, error } = await caller(bearer).auth.getUser(bearer); return !error && !!data.user; },
   async callerRpc(bearer, name, args) { const { data, error } = await caller(bearer).rpc(name, args); if (error) throw error; return data; },
   async serverRpc(name, args) { const { data, error } = await backend().rpc(name, args); if (error) throw error; return data; },

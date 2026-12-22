@@ -82,6 +82,42 @@ with sync_playwright() as p:
             invalid=load(browser,width,height,'clan-expansion-invalid',english=english,mobile=True)
             expect(invalid.get_by_text('Data unavailable' if english else 'Данные недоступны',exact=True)).to_be_visible()
             invalid.close()
+    # Isolated workshop: every local preview is safe and no purchase is sent.
+    for width,height in [(320,640),(360,740),(390,844),(430,740)]:
+        for english in (False,True):
+            page=load(browser,width,height,'clan-style',english=english,mobile=True)
+            expect(page.get_by_role('heading',name='Clan workshop' if english else 'Мастерская клана')).to_be_visible()
+            before=page.evaluate('window.__uiCalls?.length ?? 0')
+            choice=page.get_by_role('button',name=re.compile('Sun banner' if english else 'Солнечное знамя'))
+            expect(choice).to_contain_text('100 Stars')
+            choice.click()
+            expect(choice).to_have_attribute('aria-pressed','true')
+            page.get_by_role('button',name='Restore current appearance' if english else 'Вернуть текущее оформление').click()
+            expect(choice).to_have_attribute('aria-pressed','false')
+            expect(page.get_by_text('Purchases unavailable in test mode' if english else 'Покупки недоступны в тестовом режиме',exact=True)).to_be_visible()
+            assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+            assert page.evaluate('window.__uiCalls?.length ?? 0')==before
+            shot(page,f'clan-style-{width}-'+('en' if english else 'ru'))
+            page.close()
+            invalid=load(browser,width,height,'clan-style-invalid',english=english,mobile=True)
+            expect(invalid.get_by_text('Appearance data unavailable' if english else 'Данные оформления недоступны',exact=True)).to_be_visible()
+            invalid.close()
+    # Combined release review: all three staged feature surfaces coexist without live calls.
+    for width,height in [(320,640),(390,844)]:
+        for english in (False,True):
+            page=load(browser,width,height,'clan-release-review',english=english,mobile=True)
+            expect(page.get_by_role('heading',name='Clan lands' if english else 'Клановые владения')).to_be_visible()
+            expect(page.get_by_role('heading',name='Clan diplomacy' if english else 'Клановая дипломатия')).to_be_visible()
+            expect(page.get_by_role('heading',name='Clan workshop' if english else 'Мастерская клана')).to_be_visible()
+            choice=page.get_by_role('button',name=re.compile('Sun banner' if english else 'Солнечное знамя'))
+            choice.click()
+            expect(choice).to_have_attribute('aria-pressed','true')
+            expect(page.get_by_text('Land captured by challenger' if english else 'Земля перешла претенденту',exact=True)).to_be_visible()
+            expect(page.get_by_text('Purchases unavailable in test mode' if english else 'Покупки недоступны в тестовом режиме',exact=True)).to_be_visible()
+            assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+            assert page.evaluate('window.__uiCalls.length===0')
+            shot(page,f'clan-release-review-{width}-'+('en' if english else 'ru'))
+            page.close()
     # HQ acceptance: the real component reads fixture RPC data; navigation must never mutate it.
     scenarios = [
         ('war', 'Go to war', 'К войне', 'clan-war', '3/5'),

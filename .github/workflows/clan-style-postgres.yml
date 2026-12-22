@@ -1,0 +1,42 @@
+name: Clan style PostgreSQL 17 race lab
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'supabase/staged/territory_clan_style_lab.sql'
+      - 'supabase/staged/territory_clan_style_stars_bridge_lab.sql'
+      - 'supabase/staged/territory_stars_v1.sql'
+      - 'scripts/check-clan-style-pg17.mjs'
+      - '.github/workflows/clan-style-postgres.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  clan-style-race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: territory_clan_style_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d territory_clan_style_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Verify orders, CAS, charge uniqueness and refunds on dedicated PG17
+        run: node scripts/check-clan-style-pg17.mjs
+        env:
+          CLAN_STYLE_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/territory_clan_style_ci
