@@ -43,6 +43,9 @@ function errKey(error: string): string {
   if (/clan_chat_slow/.test(key)) return 'clanErrChatSlow';
   if (/clan_quest_locked/.test(key)) return 'clanErrQuestLocked';
   if (/clan_boss_claimed|no_damage/.test(key)) return 'clanErrBossClaimed';
+  if (/clan_treasury_low/.test(key)) return 'clanErrTreasury';
+  if (/clan_building_locked/.test(key)) return 'clanErrBuildingLocked';
+  if (/clan_building_(busy|max)/.test(key)) return 'clanErrBuildingBusy';
   if (/clan_leader_must_transfer/.test(key)) return 'clanErrTransfer';
   if (/clan_rewards_pending/.test(key)) return 'clan_rewards_pending';
   if (/clan_war_active/.test(key)) return 'clan_war_active';
@@ -245,6 +248,14 @@ export function ClanScreen({ userId, notify, onNavigate }: Props) {
     const r = await fn();
     if (!r.ok) throw new Error(r.error);
     if (after) await after();
+  });
+
+  // A refused upgrade is ordinary: say why and keep the clan on screen.
+  const doUpgrade = (key: string) => runMutation(async () => {
+    if (!clanId) return;
+    const r = await clanBuildingUpgrade(clanId, key);
+    await loadState(clanId);
+    if (!r.ok) setError(errKey(r.error));
   });
 
   const doTransfer = () => {
@@ -571,8 +582,8 @@ export function ClanScreen({ userId, notify, onNavigate }: Props) {
             </button>
           )}
 
-          <ClanCapital buildings={state.buildings} role={state.my_role} busy={busy}
-            onUpgrade={(key) => void simple(() => clanBuildingUpgrade(clanId!, key), () => loadState(clanId!))}
+          <ClanCapital buildings={state.buildings} clan={state.clan} role={state.my_role} busy={busy}
+            onUpgrade={(key) => void doUpgrade(key)}
             onCollect={() => void simple(() => clanBuildingCollect(clanId!), () => loadState(clanId!))} />
 
           <div id="clan-quests" className="rounded-2xl border border-white/10 bg-white/[0.04] p-3">

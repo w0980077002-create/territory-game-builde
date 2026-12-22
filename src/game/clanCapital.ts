@@ -21,3 +21,17 @@ export function getBuildingPlan(key: string, building: ClanBuilding, role: strin
     gold: next === null ? null : next * 800, points: next === null ? null : next * 20,
     minutes: next === null ? null : next * 10 };
 }
+
+export type UpgradeBlock = { reason: 'clan-level'; need: number } | { reason: 'hall-level'; need: number } | { reason: 'treasury'; gold: number; points: number };
+
+/** Why the server would refuse now (20261204190000), from the loaded clan state. */
+export function getUpgradeBlock(key: string, buildings: Record<string, ClanBuilding>,
+  clan: { level: number; treasury_gold: number; treasury_points: number }): UpgradeBlock | null {
+  const level = buildings[key]?.lvl ?? 0;
+  const hall = key === 'hall' ? level : buildings.hall?.lvl ?? 1;
+  if (clan.level < hall) return { reason: 'clan-level', need: hall };
+  if (key !== 'hall' && level >= hall) return { reason: 'hall-level', need: level + 1 };
+  const gold = Math.max(0, (level + 1) * 800 - clan.treasury_gold);
+  const points = Math.max(0, (level + 1) * 20 - clan.treasury_points);
+  return gold > 0 || points > 0 ? { reason: 'treasury', gold, points } : null;
+}

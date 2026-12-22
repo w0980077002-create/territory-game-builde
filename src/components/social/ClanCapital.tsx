@@ -1,17 +1,29 @@
 import { useState } from 'react';
 import { useLanguage } from '@/game/i18n';
-import { getBuildingPlan, type ClanBuilding } from '@/game/clanCapital';
+import { getBuildingPlan, getUpgradeBlock, type ClanBuilding, type UpgradeBlock } from '@/game/clanCapital';
 
 const icons: Record<string, string> = { hall: '🏰', forge: '⚒️', library: '📚', treasury: '💰', tower: '🗼', heroes: '🗿' };
 
-export function ClanCapital({ buildings, role, busy, onUpgrade, onCollect }: {
-  buildings: Record<string, ClanBuilding>; role: string; busy: boolean;
+// Six buildings fill a phone screen, so bring the opened card into view once.
+const reveal = (node: HTMLElement | null) => node?.scrollIntoView({ block: 'center' });
+
+const blockText = (block: UpgradeBlock, en: boolean) => {
+  if (block.reason === 'clan-level') return en ? `Clan level ${block.need} required.` : `Нужен ${block.need} уровень клана.`;
+  if (block.reason === 'hall-level') return en ? `Upgrade the Hall to level ${block.need} first.` : `Сначала улучши Зал до ${block.need} уровня.`;
+  const missing = [block.gold > 0 && `${block.gold} ${en ? 'gold' : 'золота'}`, block.points > 0 && `${block.points} ${en ? 'points' : 'очков'}`]
+    .filter(Boolean).join(' · ');
+  return en ? `The treasury is short of ${missing}.` : `В казне не хватает: ${missing}.`;
+};
+
+export function ClanCapital({ buildings, clan, role, busy, onUpgrade, onCollect }: {
+  buildings: Record<string, ClanBuilding>; clan: Parameters<typeof getUpgradeBlock>[2]; role: string; busy: boolean;
   onUpgrade: (key: string) => void; onCollect: () => void;
 }) {
   const { language, t } = useLanguage();
   const en = language === 'en';
   const [selected, setSelected] = useState<string | null>(null);
   const plan = selected && buildings[selected] ? getBuildingPlan(selected, buildings[selected], role) : null;
+  const block = selected && plan?.canRequest ? getUpgradeBlock(selected, buildings, clan) : null;
   const pending = Object.values(buildings).filter(b => b.until != null).length;
   const label = (key: string) => t(`clanB_${key}`) || key;
   return (
@@ -49,13 +61,14 @@ export function ClanCapital({ buildings, role, busy, onUpgrade, onCollect }: {
         {en ? 'Only the leader or deputy can request an upgrade.' : 'Улучшения запускают глава или заместитель.'}
       </p>}
       {selected !== null && plan?.canRequest && (
-        <div role="dialog" aria-label={en ? 'Confirm building upgrade' : 'Подтверждение улучшения'} className="mt-3 rounded-xl border border-amber-400/50 bg-black/30 p-3">
+        <div ref={reveal} role="dialog" aria-label={en ? 'Confirm building upgrade' : 'Подтверждение улучшения'} className="mt-3 rounded-xl border border-amber-400/50 bg-black/30 p-3">
           <p className="text-sm font-bold text-amber-100">{label(selected)} · {t('clanLvl')} {plan.next}</p>
           <p className="mt-1 text-xs text-gray-200">{en ? 'Estimated clan treasury cost:' : 'Расчётная стоимость из казны:'} {plan.gold} {en ? 'gold' : 'золота'} · {plan.points} {en ? 'points' : 'очков'} · {plan.minutes} {en ? 'min' : 'мин'}</p>
+          {block && <p role="status" className="mt-1 text-xs font-bold text-amber-300">{blockText(block, en)}</p>}
           <p className="mt-1 text-xs text-gray-300">{en ? 'The server checks eligibility and resources.' : 'Условия и ресурсы проверяет сервер.'}</p>
           <div className="mt-2 flex gap-2">
             <button type="button" disabled={busy} onClick={() => setSelected(null)} className="min-h-11 flex-1 rounded-lg border border-white/20 px-2 text-xs font-bold text-white">{en ? 'Cancel' : 'Отмена'}</button>
-            <button type="button" disabled={busy} onClick={() => { const key = selected; setSelected(null); onUpgrade(key); }} className="min-h-11 flex-1 rounded-lg bg-amber-500/30 px-2 text-xs font-bold text-amber-100 disabled:opacity-40">{en ? 'Confirm' : 'Подтвердить'}</button>
+            <button type="button" disabled={busy || block !== null} onClick={() => { const key = selected; setSelected(null); onUpgrade(key); }} className="min-h-11 flex-1 rounded-lg bg-amber-500/30 px-2 text-xs font-bold text-amber-100 disabled:opacity-40">{en ? 'Confirm' : 'Подтвердить'}</button>
           </div>
         </div>
       )}
