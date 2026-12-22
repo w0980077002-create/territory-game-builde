@@ -291,10 +291,10 @@ try {
   for(const [clan,actor,role] of [[GA,G,'leader'],[GB,H,'leader'],[GC,I,'leader'],[GA,J,'member']])
     await q(admin,'INSERT INTO public.clan_members(clan_id,player_id,role) VALUES($1,$2,$3)',[clan,actor,role]);
   for(const role of ['authenticated','anon']) {
-    for(const fn of ['open_contest(uuid,text,bigint)','bind_contest_war(uuid,bigint)'])
+    for(const fn of ['open_contest(uuid,text,bigint)','bind_contest_war(uuid,bigint)','accept_contest(uuid)','start_contest_war(uuid)','settle_contest(uuid)','cancel_contest(uuid)'])
       assert.equal((await q(admin,"SELECT has_function_privilege($1,$2,'EXECUTE') AS ok",[role,'territory_clan_land_lab.'+fn]))[0].ok,false);
   }
-  await admin.query('GRANT EXECUTE ON FUNCTION territory_clan_land_lab.open_contest(uuid,text,bigint) TO authenticated');
+  await admin.query('GRANT EXECUTE ON FUNCTION territory_clan_land_lab.open_contest(uuid,text,bigint),territory_clan_land_lab.accept_contest(uuid) TO authenticated');
   const open=async(c,op,region,rev=1)=>(await q(c,'SELECT territory_clan_land_lab.open_contest($1,$2,$3) AS value',[op,region,rev]))[0].value;
   async function reserve(c,actor,op,region,rev=1) {
     await beginActor(c,actor);
@@ -324,6 +324,10 @@ try {
   assert.equal((await reserve(second,G,id(224),'lab_north')).value,id(224));
   assert.deepEqual((await q(admin,'SELECT * FROM territory_clan_land_lab.contests WHERE operation_id=$1',[id(224)]))[0],original);
   err(await reserve(second,G,id(224),'lab_pass'),'land_operation_conflict');
+  await assert.rejects(bind(id(224),oldWar.id),/land_consent_required/);
+  await assert.rejects(callRpc(second,G,'SELECT territory_clan_land_lab.accept_contest($1)',[id(224)]),/land_permission/);
+  await assert.rejects(callRpc(second,I,'SELECT territory_clan_land_lab.accept_contest($1)',[id(224)]),/land_permission/);
+  await callRpc(second,H,'SELECT territory_clan_land_lab.accept_contest($1)',[id(224)]);
   await assert.rejects(bind(id(224),oldWar.id),/land_war_mismatch/);
   // An expired pending reservation does not extend on retry and can be replaced.
   await q(admin,"UPDATE territory_clan_land_lab.contests SET opened_at=clock_timestamp()-interval '20 minutes',expires_at=clock_timestamp()-interval '1 minute' WHERE operation_id=$1",[id(224)]);
@@ -332,6 +336,11 @@ try {
   assert.equal((await reserve(second,G,id(226),'lab_north')).value,id(226));
   assert.equal((await q(admin,'SELECT state FROM territory_clan_land_lab.contests WHERE operation_id=$1',[id(224)]))[0].state,'expired');
   assert.equal((await reserve(second,G,id(227),'lab_pass')).value,id(227));
+  await callRpc(second,H,'SELECT territory_clan_land_lab.accept_contest($1)',[id(226)]);
+  const accepted=await q(admin,'SELECT accepted_at FROM territory_clan_land_lab.contests WHERE operation_id=$1',[id(226)]);
+  await callRpc(second,H,'SELECT territory_clan_land_lab.accept_contest($1)',[id(226)]);
+  assert.deepEqual(await q(admin,'SELECT accepted_at FROM territory_clan_land_lab.contests WHERE operation_id=$1',[id(226)]),accepted);
+  await callRpc(second,H,'SELECT territory_clan_land_lab.accept_contest($1)',[id(227)]);
   // A normal authenticated client cannot attach even a known valid war.
   await beginActor(second,G);
   await assert.rejects(q(second,'SELECT territory_clan_land_lab.bind_contest_war($1,$2)',[id(226),oldWar.id]),/permission denied/);
@@ -377,6 +386,168 @@ try {
   assert.deepEqual(await q(admin,'SELECT * FROM public.players ORDER BY id'),contestPlayers);
   assert.deepEqual(await q(admin,'SELECT * FROM public.clans ORDER BY id'),contestClans);
   console.log('PG17 PASS: contest reservation, shield, race, expiry, auth, exact one-war binding and rollback; no ownership/war changes');
+
+  // Install just the exact existing war RPCs and the columns they require in
+  // this disposable database. No edits to existing staged install or rules.
+  for(const name of ['clan_xp_add','clan_war_strike','clan_war_resolve_if_done']) {
+    const start=artifact.lastIndexOf('CREATE OR REPLACE FUNCTION public.'+name+'(');
+    const end=artifact.indexOf('$function$;',start);
+    assert.ok(start>=0 && end>start,'Missing staged RPC '+name);
+    await admin.query(artifact.slice(start,end+'$function$;'.length));
+  }
+  await admin.query(`ALTER TABLE public.players ADD COLUMN attack int NOT NULL DEFAULT 10, ADD COLUMN level int NOT NULL DEFAULT 15;
+    ALTER TABLE public.clan_wars ADD COLUMN clan_a_name text NOT NULL DEFAULT '', ADD COLUMN clan_b_name text NOT NULL DEFAULT '';
+    REVOKE ALL ON FUNCTION public.clan_xp_add(uuid,int), public.clan_war_resolve_if_done(), public.clan_war_strike(uuid) FROM PUBLIC,anon,authenticated;
+    GRANT EXECUTE ON FUNCTION public.clan_war_strike(uuid) TO authenticated;`);
+  const startWar=async op=>(await q(admin,'SELECT territory_clan_land_lab.start_contest_war($1) AS value',[op]))[0].value;
+  const finish=async op=>(await q(admin,'SELECT territory_clan_land_lab.settle_contest($1) AS value',[op]))[0].value;
+  const cancel=async op=>(await q(admin,'SELECT territory_clan_land_lab.cancel_contest($1) AS value',[op]))[0].value;
+  const snapshotCore=async()=>({
+    players:await q(admin,'SELECT * FROM public.players ORDER BY id'),
+    clans:await q(admin,'SELECT * FROM public.clans ORDER BY id'),
+    wars:await q(admin,'SELECT * FROM public.clan_wars ORDER BY id'),
+    strikes:await q(admin,'SELECT * FROM public.clan_war_strikes ORDER BY id'),
+    receipts:await q(admin,'SELECT * FROM territory_clan_land_lab.receipts ORDER BY actor_id,operation_id'),
+  });
+  // Exact resolver sees fixture-ended war, with original server-generated strikes.
+  // The test advances BOTH recorded deadlines together, not the live clock.
+  async function expireWar(warId,op) {
+    await delay(20);
+    const [row]=await q(admin,"UPDATE public.clan_wars SET ends_at=clock_timestamp()-interval '1 millisecond' WHERE id=$1 RETURNING ends_at",[warId]);
+    await q(admin,'UPDATE territory_clan_land_lab.contests SET war_ends_at=(SELECT ends_at FROM public.clan_wars WHERE id=$1) WHERE operation_id=$2',[warId,op]);
+    assert.ok(row.ends_at);
+    await admin.query('SELECT public.clan_war_resolve_if_done()');
+  }
+  // Cancelled/expired callback idempotency; active wars cannot be cancelled.
+  const cancelled=await cancel(id(224));
+  assert.equal(cancelled.outcome,'cancelled');
+  assert.deepEqual(await cancel(id(224)),cancelled);
+  await assert.rejects(cancel(id(226)),/land_war_not_cancelled/);
+  await assert.rejects(finish(id(226)),/land_war_unresolved/);
+  await assert.rejects(startWar(id(227)),/land_match_busy/);
+  await beginActor(second,G);
+  for(const fn of ['start_contest_war','settle_contest','cancel_contest']) {
+    await assert.rejects(q(second,'SELECT territory_clan_land_lab.'+fn+'($1)',[id(226)]),/permission denied|current transaction is aborted/);
+  }
+  await second.query('ROLLBACK');
+  // Remove conflicting fixture-only wars so the exact strike function sees
+  // the one bound active war. No lab callback writes these legacy records.
+  await q(admin,"UPDATE public.clan_wars SET status='cancelled' WHERE id<>$1 AND status='active'",[war]);
+  await delay(20);
+  await callRpc(second,G,'SELECT public.clan_war_strike($1)',[GA]);
+  await expireWar(war,id(226));
+  const [{winner}]=await q(admin,'SELECT winner FROM public.clan_wars WHERE id=$1',[war]);
+  assert.equal(winner,GA);
+  // A forged aggregate or mismatching winner is rejected even by the trusted callback.
+  await q(admin,'UPDATE public.clan_wars SET score_a=score_a+1 WHERE id=$1',[war]);
+  await assert.rejects(finish(id(226)),/land_war_score_mismatch/);
+  await q(admin,'UPDATE public.clan_wars SET score_a=score_a-1 WHERE id=$1',[war]);
+  const coreBefore=await snapshotCore();
+  await admin.query('BEGIN');
+  assert.equal((await finish(id(226))).outcome,'captured');
+  await admin.query('ROLLBACK');
+  assert.equal((await q(admin,"SELECT owner_clan_id FROM territory_clan_land_lab.regions WHERE region_id='lab_north'"))[0].owner_clan_id,GB);
+  // Concurrent settlement callback cannot double-transfer.
+  await first.query('BEGIN');
+  const captureReceipt=(await q(first,'SELECT territory_clan_land_lab.settle_contest($1) AS value',[id(226)]))[0].value;
+  await assert.rejects(finish(id(226)),e=>e.code==='55P03');
+  await first.query('COMMIT');
+  assert.equal(captureReceipt.outcome,'captured');
+  assert.equal(captureReceipt.owner_clan_id,GA);
+  assert.equal(captureReceipt.revision,2);
+  assert.deepEqual(await finish(id(226)),captureReceipt);
+  assert.deepEqual(await snapshotCore(),coreBefore,'settlement cannot award legacy XP/rating/currency twice');
+  const north=(await view(second,G)).find(row=>row.region_id==='lab_north');
+  assert.equal(north.status,'own');
+  assert.equal(north.protection,'active');
+  assert.equal(north.revision,2);
+
+  // Real dedicated start callback shares the normal match lock and persists
+  // names/time; no duplicate war on replay or failed bind.
+  await q(admin,"INSERT INTO public.clan_war_signups(war_key,clan_id,rating) VALUES ('lab-test',$1,1000)",[GA]);
+  await assert.rejects(startWar(id(227)),/land_match_busy/);
+  await q(admin,'DELETE FROM public.clan_war_signups WHERE clan_id=$1',[GA]);
+  const warsBeforeStart=await q(admin,'SELECT * FROM public.clan_wars ORDER BY id');
+  await q(admin,"UPDATE public.clan_members SET role='member' WHERE player_id=$1",[H]);
+  await assert.rejects(startWar(id(227)),/land_permission/);
+  assert.deepEqual(await q(admin,'SELECT * FROM public.clan_wars ORDER BY id'),warsBeforeStart);
+  await q(admin,"UPDATE public.clan_members SET role='leader' WHERE player_id=$1",[H]);
+  await first.query('BEGIN');
+  await first.query('SELECT pg_advisory_xact_lock(174901,2)');
+  await assert.rejects(startWar(id(227)),e=>e.code==='55P03');
+  await first.query('ROLLBACK');
+  const defendedWar=await startWar(id(227));
+  assert.equal(await startWar(id(227)),defendedWar);
+  const [created]=await q(admin,'SELECT clan_a_name,clan_b_name,status FROM public.clan_wars WHERE id=$1',[defendedWar]);
+  assert.deepEqual(created,{clan_a_name:'Gold',clan_b_name:'Blue',status:'active'});
+  await delay(20);
+  await callRpc(second,H,'SELECT public.clan_war_strike($1)',[GB]);
+  await expireWar(defendedWar,id(227));
+  const defendedBefore=await snapshotCore();
+  const defended=await finish(id(227));
+  assert.equal(defended.outcome,'defended');
+  assert.equal(defended.owner_clan_id,GB);
+  assert.equal(defended.revision,1);
+  assert.deepEqual(await snapshotCore(),defendedBefore);
+  // A draw and cancellation release reservation without altering territory.
+  assert.equal((await reserve(second,G,id(230),'lab_pass')).value,id(230));
+  await callRpc(second,H,'SELECT territory_clan_land_lab.accept_contest($1)',[id(230)]);
+  const drawWar=await startWar(id(230));
+  await expireWar(drawWar,id(230));
+  const draw=await finish(id(230));
+  assert.equal(draw.outcome,'draw');
+  assert.equal(draw.owner_clan_id,GB);
+  assert.equal(draw.revision,1);
+  assert.equal((await reserve(second,G,id(231),'lab_pass')).value,id(231));
+  await callRpc(second,H,'SELECT territory_clan_land_lab.accept_contest($1)',[id(231)]);
+  const cancelWar=await startWar(id(231));
+  await q(admin,"UPDATE public.clan_wars SET status='cancelled' WHERE id=$1",[cancelWar]);
+  const cancelReceipt=await cancel(id(231));
+  assert.equal(cancelReceipt.outcome,'cancelled');
+  assert.deepEqual(await finish(id(231)),cancelReceipt);
+  const [{owner_clan_id,revision}]=await q(admin,"SELECT owner_clan_id,revision::int AS revision FROM territory_clan_land_lab.regions WHERE region_id='lab_pass'");
+  assert.deepEqual({owner_clan_id,revision},{owner_clan_id:GB,revision:1});
+  assert.equal((await reserve(second,G,id(232),'lab_pass')).value,id(232));
+  await callRpc(second,H,'SELECT territory_clan_land_lab.accept_contest($1)',[id(232)]);
+  const staleWar=await startWar(id(232));
+  await delay(20);
+  await callRpc(second,G,'SELECT public.clan_war_strike($1)',[GA]);
+  await expireWar(staleWar,id(232));
+  // Simulated revision change by another server operation: stale win must not transfer.
+  await q(admin,"UPDATE territory_clan_land_lab.regions SET revision=revision+1 WHERE region_id='lab_pass'");
+  const stale=await finish(id(232));
+  assert.equal(stale.outcome,'stale');
+  assert.equal(stale.owner_clan_id,GB);
+  assert.equal(stale.revision,2);
+  assert.equal((await q(admin,"SELECT has_function_privilege('authenticated','territory_clan_land_lab.contest_snapshot()','EXECUTE') AS ok"))[0].ok,false);
+  await admin.query('GRANT EXECUTE ON FUNCTION territory_clan_land_lab.contest_snapshot() TO authenticated');
+  async function history(c,actor) {
+    await beginActor(c,actor);
+    try { const result=(await q(c,'SELECT territory_clan_land_lab.contest_snapshot() AS value'))[0].value; await c.query('COMMIT'); return result; }
+    catch(e) { await c.query('ROLLBACK'); throw e; }
+  }
+  const historyG=await history(second,G),historyH=await history(second,H);
+  assert.equal(historyG.find(row=>row.id===id(226)).outcome,'captured');
+  assert.equal(historyH.find(row=>row.id===id(226)).side,'defender');
+  assert.equal(historyG.find(row=>row.id===id(231)).state,'cancelled');
+  assert.deepEqual(await history(second,I),[]);
+  await assert.rejects(history(second,W),/land_permission/);
+  assert.ok(historyG.every(row=>!('actor_id' in row) && !('owner_clan_id' in row)));
+  assert.equal((await reserve(second,G,id(233),'lab_pass',2)).value,id(233));
+  await callRpc(second,H,'SELECT territory_clan_land_lab.accept_contest($1)',[id(233)]);
+  const orphanWar=await startWar(id(233));
+  await delay(20);
+  await callRpc(second,G,'SELECT public.clan_war_strike($1)',[GA]);
+  await expireWar(orphanWar,id(233));
+  // Simulated existing clan deletion after legacy resolution.
+  await q(admin,'DELETE FROM public.clans WHERE id=$1',[GB]);
+  const orphanReceipt=await finish(id(233));
+  assert.equal(orphanReceipt.outcome,'orphan');
+  assert.equal(orphanReceipt.owner_clan_id,GB);
+  assert.equal(orphanReceipt.revision,2);
+  assert.equal((await view(second,G)).find(row=>row.region_id==='lab_pass').status,'unavailable');
+  assert.deepEqual(await finish(id(233)),orphanReceipt);
+  console.log('PG17 PASS: full opt-in territory war, actual server strikes/resolver, transfer, draw, defense, cancellation, concurrent replay and no double rewards');
 } finally {
   // Closing each session rolls back its transaction even on assertion failure.
   await Promise.allSettled(clients.map(c=>c.end()));

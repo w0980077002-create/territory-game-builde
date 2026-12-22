@@ -10,7 +10,7 @@ const source=readFileSync('src/components/clans/ClanLandPreview.tsx','utf8');
 const compiled=ts.transpileModule(source,{fileName:'ClanLandPreview.tsx',compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020,jsx:ts.JsxEmit.ReactJSX}}).outputText;
 const mod={exports:{}};
 new Function('require','module','exports',compiled)(require,mod,mod.exports);
-const {parseClanLandPreview,ClanLandPreview}=mod.exports;
+const {parseClanLandPreview,ClanLandPreview,parseContestHistory,ClanContestHistory}=mod.exports;
 const fixture=[
   {region_id:'lab_north',revision:0,status:'neutral',owner_name:null,owner_tag:null,protection:'none',protected_until_ms:null},
   {region_id:'lab_pass',revision:1,status:'own',owner_name:'North <script>',owner_tag:'N',protection:'active',protected_until_ms:1798000000000},
@@ -45,3 +45,19 @@ assert.doesNotMatch(invalid,/Neutral land/);
 for(const file of ['src/App.tsx','src/components/MapScreen.tsx','src/components/WorldMapCanvas.tsx'])
   assert.doesNotMatch(readFileSync(file,'utf8'),/ClanLandPreview|ownership_snapshot/);
 console.log('Clan land preview PASS: safe snapshots, RU/EN, escaped owners, no actionable/live UI');
+
+const historyFixture=[
+  {id:'10000000-0000-0000-0000-000000000001',region_id:'lab_north',side:'attacker',state:'settled',accepted:true,opponent_name:'Blue <script>',opponent_tag:'B',outcome:'captured',opened_ms:1797000000000},
+  {id:'10000000-0000-0000-0000-000000000002',region_id:'lab_pass',side:'defender',state:'pending',accepted:true,opponent_name:null,opponent_tag:null,outcome:null,opened_ms:1798000000000},
+];
+assert.deepEqual(parseContestHistory(historyFixture),historyFixture);
+assert.deepEqual(parseContestHistory([]),[]);
+for(const invalid of [null,[...historyFixture,historyFixture[0]],[{...historyFixture[0],accepted:false}],[{...historyFixture[0],outcome:null}],[{...historyFixture[1],outcome:'captured'}]])assert.equal(parseContestHistory(invalid),null);
+const history=(snapshot,language)=>renderToStaticMarkup(React.createElement(ClanContestHistory,{snapshot,language}));
+assert.match(history(historyFixture,'ru'),/Земля перешла претенденту/);
+assert.match(history(historyFixture,'ru'),/Обе стороны подтвердили/);
+assert.match(history(historyFixture,'en'),/Blue &lt;script&gt;/);
+assert.match(history([],'en'),/No requests or wars/);
+assert.match(history(null,'ru'),/История недоступна/);
+assert.doesNotMatch(history(historyFixture,'ru'),/<(?:button|a|form|script)\b/);
+console.log('Clan contest history PASS: participant history states, RU/EN and fail closed rendering');

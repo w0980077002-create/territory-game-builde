@@ -75,3 +75,48 @@ export function ClanLandPreview({ snapshot, language }: { snapshot: unknown; lan
     </section>
   );
 }
+
+type ContestState = 'pending' | 'bound' | 'expired' | 'settled' | 'cancelled';
+type ContestOutcome = 'captured' | 'defended' | 'draw' | 'stale' | 'orphan' | 'cancelled';
+type ContestRow = { id: string; region_id: Region; side: 'attacker' | 'defender'; state: ContestState; accepted: boolean;
+  opponent_name: string | null; opponent_tag: string | null; outcome: ContestOutcome | null; opened_ms: number };
+const historyText = {
+  ru: { title:'История борьбы за земли', empty:'Нет заявок и войн', error:'История недоступна', pending:'Ожидает подтверждения', ready:'Обе стороны подтвердили', bound:'Война идёт', expired:'Резерв истёк', settled:'Завершено', cancelled:'Отменено', captured:'Земля перешла претенденту', defended:'Владелец отстоял землю', draw:'Ничья', stale:'Владение изменилось', orphan:'Клан недоступен', attacker:'Мы претенденты', defender:'Мы защищаемся', unknown:'Клан недоступен' },
+  en: { title:'Land contest history', empty:'No requests or wars', error:'History unavailable', pending:'Awaiting consent', ready:'Both sides accepted', bound:'War in progress', expired:'Reservation expired', settled:'Completed', cancelled:'Cancelled', captured:'Land captured by challenger', defended:'Owner held the land', draw:'Draw', stale:'Ownership changed', orphan:'Clan unavailable', attacker:'We challenge', defender:'We defend', unknown:'Clan unavailable' },
+} as const;
+export function parseContestHistory(value: unknown): ContestRow[] | null {
+  if (!Array.isArray(value) || value.length > 20) return null;
+  const seen = new Set<string>(), result: ContestRow[] = [];
+  for (const raw of value) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const {id,region_id,side,state,accepted,opponent_name,opponent_tag,outcome,opened_ms} = raw as Record<string,unknown>;
+    if (typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) || seen.has(id)) return null;
+    if (typeof region_id !== 'string' || !Object.prototype.hasOwnProperty.call(labels,region_id) ||
+      (side !== 'attacker' && side !== 'defender') || typeof accepted !== 'boolean') return null;
+    if (state !== 'pending' && state !== 'bound' && state !== 'expired' && state !== 'settled' && state !== 'cancelled') return null;
+    if ((state === 'bound' || state === 'settled') && !accepted) return null;
+    if (state === 'settled') {
+      if (outcome !== 'captured' && outcome !== 'defended' && outcome !== 'draw' && outcome !== 'stale' && outcome !== 'orphan') return null;
+    } else if (state === 'cancelled' ? outcome !== 'cancelled' : outcome !== null) return null;
+    if (opponent_name === null ? opponent_tag !== null : typeof opponent_name !== 'string' || !opponent_name.trim() ||
+      opponent_name.length > 100 || typeof opponent_tag !== 'string' || !opponent_tag.trim() || opponent_tag.length > 20) return null;
+    if (typeof opened_ms !== 'number' || !Number.isSafeInteger(opened_ms) || opened_ms <= 0 || opened_ms > 8640000000000000) return null;
+    seen.add(id);
+    result.push({id,region_id,side,state,accepted,opponent_name,opponent_tag,outcome,opened_ms} as ContestRow);
+  }
+  return result;
+}
+// Read-only prototype: no game import, no fake action buttons.
+export function ClanContestHistory({snapshot,language}:{snapshot:unknown;language:Language}) {
+  const rows=parseContestHistory(snapshot), t=historyText[language];
+  return <section aria-label={t.title} className="rounded-xl border border-amber-800/60 bg-slate-950 p-3 text-amber-50">
+    <h2 className="text-base font-bold">{t.title}</h2>
+    {rows === null ? <p role="status" className="mt-2 text-sm">{t.error}</p> : rows.length===0 ? <p className="mt-2 text-sm">{t.empty}</p> :
+      <ul className="mt-2 grid gap-2">{rows.map(row=><li key={row.id} className="min-w-0 rounded-lg border border-amber-800/60 bg-slate-900 p-3">
+        <h3 className="text-sm font-bold">{labels[row.region_id][language]}</h3>
+        <p className="mt-1 text-xs">{t[row.side]} · {row.state==='pending' && row.accepted ? t.ready : t[row.state]}</p>
+        <p className="mt-1 break-words text-sm">{row.opponent_name===null ? t.unknown : row.opponent_name+' ['+row.opponent_tag+']'}</p>
+        {row.outcome !== null && <p className="mt-1 text-sm text-amber-100">{t[row.outcome]}</p>}
+      </li>)}</ul>}
+  </section>;
+}

@@ -48,7 +48,7 @@ try {
   for(const role of ['authenticated','anon']) {
     assert.equal((await q("SELECT has_function_privilege($1,'territory_clan_land_lab.ownership_snapshot()','EXECUTE') AS ok",[role]))[0].ok,false);
   }
-  for(const fn of ['open_contest(uuid,text,bigint)','bind_contest_war(uuid,bigint)']) {
+  for(const fn of ['open_contest(uuid,text,bigint)','bind_contest_war(uuid,bigint)','accept_contest(uuid)','start_contest_war(uuid)','settle_contest(uuid)','cancel_contest(uuid)']) {
     assert.equal((await q("SELECT has_function_privilege('authenticated',$1,'EXECUTE') AS ok",['territory_clan_land_lab.'+fn]))[0].ok,false);
   }
   // The harness alone enables RPC execution; staged SQL exposes nothing.
