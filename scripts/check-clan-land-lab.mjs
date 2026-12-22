@@ -48,6 +48,9 @@ try {
   for(const role of ['authenticated','anon']) {
     assert.equal((await q("SELECT has_function_privilege($1,'territory_clan_land_lab.ownership_snapshot()','EXECUTE') AS ok",[role]))[0].ok,false);
   }
+  for(const fn of ['open_contest(uuid,text,bigint)','bind_contest_war(uuid,bigint)']) {
+    assert.equal((await q("SELECT has_function_privilege('authenticated',$1,'EXECUTE') AS ok",['territory_clan_land_lab.'+fn]))[0].ok,false);
+  }
   // The harness alone enables RPC execution; staged SQL exposes nothing.
   await db.exec('GRANT USAGE ON SCHEMA territory_clan_land_lab TO authenticated; GRANT EXECUTE ON FUNCTION territory_clan_land_lab.claim_neutral(uuid,text,bigint) TO authenticated; GRANT EXECUTE ON FUNCTION territory_clan_land_lab.ownership_snapshot() TO authenticated');
   await assert.rejects(snapshot(A,'anon'),/permission denied/);

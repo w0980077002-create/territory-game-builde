@@ -145,4 +145,131 @@ BEGIN
   RETURN v_result;
 END $land_snapshot$;
 REVOKE ALL ON FUNCTION territory_clan_land_lab.ownership_snapshot() FROM PUBLIC, anon, authenticated;
+-- Phase 2B.6: lab-only stake reservation; DOES NOT create or resolve a war.
+CREATE TABLE territory_clan_land_lab.contests (
+  operation_id uuid PRIMARY KEY,
+  actor_id uuid NOT NULL,
+  attacker_clan_id uuid NOT NULL,
+  defender_clan_id uuid NOT NULL,
+  region_id text NOT NULL REFERENCES territory_clan_land_lab.regions(region_id),
+  expected_revision bigint NOT NULL CHECK (expected_revision > 0),
+  opened_at timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL CHECK (expires_at > opened_at),
+  state text NOT NULL CHECK (state IN ('pending','bound','expired')),
+  war_id bigint UNIQUE,
+  CHECK (attacker_clan_id <> defender_clan_id),
+  CHECK ((state = 'bound' AND war_id IS NOT NULL) OR (state <> 'bound' AND war_id IS NULL))
+);
+CREATE UNIQUE INDEX contests_one_region ON territory_clan_land_lab.contests(region_id)
+WHERE state IN ('pending','bound');
+ALTER TABLE territory_clan_land_lab.contests ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE territory_clan_land_lab.contests FROM PUBLIC, anon, authenticated;
+
+CREATE FUNCTION territory_clan_land_lab.open_contest(p_operation uuid, p_region text, p_expected bigint)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $land_open$
+DECLARE
+  v_actor uuid := auth.uid();
+  v_clan uuid;
+  v_role text;
+  v_now timestamptz;
+  v_region territory_clan_land_lab.regions%ROWTYPE;
+  v_old territory_clan_land_lab.contests%ROWTYPE;
+BEGIN
+  IF v_actor IS NULL OR p_operation IS NULL OR p_region IS NULL OR p_expected IS NULL OR p_expected <= 0 THEN
+    RAISE EXCEPTION 'land_bad_request';
+  END IF;
+  SELECT m.clan_id, m.role INTO v_clan, v_role FROM public.clan_members m
+    WHERE m.player_id = v_actor FOR UPDATE NOWAIT;
+  IF NOT FOUND OR v_role NOT IN ('leader','deputy') THEN RAISE EXCEPTION 'land_permission'; END IF;
+  PERFORM 1 FROM public.players WHERE id = v_actor AND NOT banned FOR UPDATE NOWAIT;
+  IF NOT FOUND THEN RAISE EXCEPTION 'land_permission'; END IF;
+  PERFORM 1 FROM public.clans WHERE id = v_clan FOR UPDATE NOWAIT;
+  IF NOT FOUND THEN RAISE EXCEPTION 'land_permission'; END IF;
+  SELECT * INTO v_old FROM territory_clan_land_lab.contests WHERE operation_id = p_operation;
+  IF FOUND THEN
+    IF v_old.actor_id <> v_actor OR v_old.attacker_clan_id <> v_clan OR
+      v_old.region_id <> p_region OR v_old.expected_revision <> p_expected THEN
+      RAISE EXCEPTION 'land_operation_conflict';
+    END IF;
+    RETURN v_old.operation_id;
+  END IF;
+
+  SELECT * INTO v_region FROM territory_clan_land_lab.regions WHERE region_id = p_region FOR UPDATE NOWAIT;
+  IF NOT FOUND THEN RAISE EXCEPTION 'land_unknown_region'; END IF;
+  IF v_region.revision <> p_expected THEN RAISE EXCEPTION 'land_stale_revision'; END IF;
+  IF v_region.owner_clan_id IS NULL OR v_region.owner_clan_id = v_clan THEN RAISE EXCEPTION 'land_not_contestable'; END IF;
+  PERFORM 1 FROM public.clans WHERE id = v_region.owner_clan_id FOR UPDATE NOWAIT;
+  IF NOT FOUND THEN RAISE EXCEPTION 'land_not_contestable'; END IF;
+  v_now := clock_timestamp();
+  IF v_region.protected_until > v_now THEN RAISE EXCEPTION 'land_protected'; END IF;
+  PERFORM 1 FROM territory_clan_land_lab.contests WHERE region_id = p_region
+    AND state = 'pending' AND expires_at <= v_now FOR UPDATE NOWAIT;
+  UPDATE territory_clan_land_lab.contests SET state = 'expired'
+    WHERE region_id = p_region AND state = 'pending' AND expires_at <= v_now;
+  IF EXISTS (SELECT 1 FROM territory_clan_land_lab.contests
+    WHERE region_id = p_region AND state IN ('pending','bound')) THEN RAISE EXCEPTION 'land_contest_busy'; END IF;
+  INSERT INTO territory_clan_land_lab.contests(operation_id,actor_id,attacker_clan_id,
+    defender_clan_id,region_id,expected_revision,opened_at,expires_at,state)
+  VALUES(p_operation,v_actor,v_clan,v_region.owner_clan_id,p_region,p_expected,v_now,v_now+interval '15 minutes','pending');
+  RETURN p_operation;
+EXCEPTION
+  WHEN lock_not_available THEN RAISE EXCEPTION 'land_retry' USING ERRCODE = '55P03';
+  WHEN unique_violation THEN RAISE EXCEPTION 'land_contest_busy';
+END $land_open$;
+REVOKE ALL ON FUNCTION territory_clan_land_lab.open_contest(uuid,text,bigint) FROM PUBLIC, anon, authenticated;
+
+-- Trusted matchmaking callback only. No authenticated grants, not called by live signup.
+-- A new active, untouched war must start AFTER the reservation and before expiry.
+CREATE FUNCTION territory_clan_land_lab.bind_contest_war(p_operation uuid, p_war bigint)
+RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $land_bind$
+DECLARE
+  v_contest territory_clan_land_lab.contests%ROWTYPE;
+  v_war public.clan_wars%ROWTYPE;
+  v_region territory_clan_land_lab.regions%ROWTYPE;
+  v_now timestamptz;
+  v_count integer;
+BEGIN
+  IF p_operation IS NULL OR p_war IS NULL THEN RAISE EXCEPTION 'land_bad_request'; END IF;
+  SELECT * INTO v_war FROM public.clan_wars WHERE id = p_war FOR UPDATE NOWAIT;
+  IF NOT FOUND THEN RAISE EXCEPTION 'land_unknown_war'; END IF;
+  SELECT * INTO v_contest FROM territory_clan_land_lab.contests WHERE operation_id = p_operation FOR UPDATE NOWAIT;
+  IF NOT FOUND THEN RAISE EXCEPTION 'land_unknown_contest'; END IF;
+  IF v_contest.state = 'bound' THEN
+    IF v_contest.war_id <> p_war THEN RAISE EXCEPTION 'land_operation_conflict'; END IF;
+    RETURN p_war;
+  END IF;
+  IF v_contest.state <> 'pending' OR v_contest.expires_at <= clock_timestamp() THEN RAISE EXCEPTION 'land_contest_expired'; END IF;
+  -- Validate the reservation's original actor again before binding.
+  PERFORM 1 FROM public.clan_members WHERE player_id = v_contest.actor_id
+    AND clan_id = v_contest.attacker_clan_id AND role IN ('leader','deputy') FOR UPDATE NOWAIT;
+  IF NOT FOUND THEN RAISE EXCEPTION 'land_permission'; END IF;
+  PERFORM 1 FROM public.players WHERE id = v_contest.actor_id AND NOT banned FOR UPDATE NOWAIT;
+  IF NOT FOUND THEN RAISE EXCEPTION 'land_permission'; END IF;
+  PERFORM 1 FROM public.clans WHERE id IN (v_contest.attacker_clan_id,v_contest.defender_clan_id)
+    ORDER BY id FOR UPDATE NOWAIT;
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  IF v_count <> 2 THEN RAISE EXCEPTION 'land_not_contestable'; END IF;
+  SELECT * INTO v_region FROM territory_clan_land_lab.regions
+    WHERE region_id = v_contest.region_id FOR UPDATE NOWAIT;
+  IF NOT FOUND OR v_region.revision <> v_contest.expected_revision OR
+    v_region.owner_clan_id IS DISTINCT FROM v_contest.defender_clan_id THEN RAISE EXCEPTION 'land_stale_revision'; END IF;
+  v_now := clock_timestamp();
+  IF v_contest.expires_at <= v_now THEN RAISE EXCEPTION 'land_contest_expired'; END IF;
+  IF NOT ((v_war.clan_a = v_contest.attacker_clan_id AND v_war.clan_b = v_contest.defender_clan_id)
+    OR (v_war.clan_b = v_contest.attacker_clan_id AND v_war.clan_a = v_contest.defender_clan_id))
+    OR v_war.status <> 'active' OR v_war.winner IS NOT NULL OR v_war.resolved_at IS NOT NULL
+    OR v_war.started_at < v_contest.opened_at OR v_war.started_at >= v_contest.expires_at
+    OR v_war.started_at > v_now OR v_war.ends_at <= v_now OR v_war.ends_at <= v_war.started_at
+    OR v_region.protected_until > v_war.started_at OR v_war.score_a <> 0 OR v_war.score_b <> 0
+    OR EXISTS (SELECT 1 FROM public.clan_war_strikes WHERE war_id = p_war)
+  THEN RAISE EXCEPTION 'land_war_mismatch'; END IF;
+  UPDATE territory_clan_land_lab.contests SET state = 'bound',war_id = p_war WHERE operation_id = p_operation;
+  RETURN p_war;
+EXCEPTION
+  WHEN lock_not_available THEN RAISE EXCEPTION 'land_retry' USING ERRCODE = '55P03';
+  WHEN unique_violation THEN RAISE EXCEPTION 'land_war_already_bound';
+END $land_bind$;
+REVOKE ALL ON FUNCTION territory_clan_land_lab.bind_contest_war(uuid,bigint) FROM PUBLIC, anon, authenticated;
 COMMIT;
