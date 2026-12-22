@@ -1,14 +1,14 @@
 import './home/cityCharacterMotion.css';
 import './home/cityVisualClarity.css';
 import { useState, type ReactNode } from 'react';
-import { ChevronRight, Repeat, Crown } from 'lucide-react';
+import { ChevronRight, Repeat, Crown, Lock } from 'lucide-react';
 import { useStore } from '@/game/store';
 import { selectedFollower } from '@/game/followers';
 import { useGame, useArena, useAccount } from '@/game/actions';
 import { generateChapter, getComputedStats, HERO_MAX_LEVEL } from '@/game/engine';
 import { beltContext } from '@/game/belt';
 import { getAppearanceIcon } from '@/game/appearance';
-import { MAIL, blessingReady, claimBlessing } from '@/game/progression';
+import { MAIL, blessingReady, claimBlessing, dailyStatus } from '@/game/progression';
 import type { AuthUser } from '@/game/auth';
 import type { QuestAlerts } from '@/game/questAttention';
 import { useLive } from '@/game/live';
@@ -26,6 +26,7 @@ import { MortarionCityShortcut } from '@/components/home/MortarionCityShortcut';
 import { useLanguage, localizeText } from '@/game/i18n';
 import { SHOW_TOP_LEADERBOARD_SHORTCUT } from '@/game/uiFeatureFlags';
 import { getHeroPathDestination, getNextStarterMilestone, getStarterMilestones, shouldShowStarterJourney } from '@/game/starterJourney';
+import { lockedMessage, lockedSections, type GatedSection } from '@/game/sectionUnlocks';
 
 export type HomeTarget = 'vip' | 'shop' | 'forge' | 'arena' | 'quests' | 'hero' | 'leaderboard' | 'professions' | 'auction' | 'friends' | 'messages' | 'events' | 'mortarion' | 'winter-marathon';
 // All five follower images use 512x512 canvases but have different amounts of
@@ -52,13 +53,15 @@ interface Props {
 
 type Sheet = 'daily' | 'settings' | 'stones' | null;
 
-function SideButton({ icon, label, onClick, badge }: { icon: string; label: string; onClick: () => void; badge?: boolean }) {
+function SideButton({ icon, label, onClick, badge, locked }: { icon: string; label: string; onClick: () => void; badge?: boolean; locked?: string }) {
   const isVikingFeatureIcon = /\/ic-(?:auction|professions|arena)-viking\.webp$/.test(icon);
   return (
-    <button onClick={onClick} className="home-side group" aria-label={label}>
+    <button onClick={onClick} className="home-side group" aria-label={locked ?? label} data-locked={locked ? 'true' : undefined}>
       <img src={icon} alt="" draggable={false} className={`${isVikingFeatureIcon ? 'w-[90%] max-h-[60%]' : 'w-[80%] max-h-[54%]'} object-contain drop-shadow-[0_2px_4px_rgba(0,0,0,0.85)] saturate-125 transition-transform duration-200 group-hover:scale-110`} />
       <span className="text-[clamp(8px,2.4vw,10px)] leading-[1.04] font-extrabold tracking-[-0.02em] text-amber-50 text-center whitespace-normal break-words hyphens-auto line-clamp-2 max-w-full px-px [text-shadow:0_1px_2px_#000,0_0_4px_rgba(0,0,0,0.95)]">{label}</span>
-      {badge && <span className="absolute top-0.5 right-0.5 w-2.5 h-2.5 rounded-full bg-red-500 border border-black animate-pulse" />}
+      {locked
+        ? <span aria-hidden="true" className="section-lock"><Lock className="w-2.5 h-2.5" strokeWidth={3} /></span>
+        : badge && <span className="absolute top-0.5 right-0.5 w-2.5 h-2.5 rounded-full bg-red-500 border border-black animate-pulse" />}
     </button>
   );
 }
@@ -133,6 +136,26 @@ export function HomeScreen({ saveStatus, questAlerts, onOpen, onBattle, onInvent
   const starterDone = starterSteps.filter(step => step.done).length;
   const starterNext = getNextStarterMilestone(starterSteps);
   const heroPathDestination = getHeroPathDestination(starterNext, questAlerts.readyCount);
+  // Newcomers get one large "what to do now" button. After three wins it also
+  // points to the EXISTING daily gift, then to tomorrow's one.
+  const daily = dailyStatus(state);
+  const giftUnlocked = !!starterNext && state.totalBattlesWon >= 3;
+  const giftNow = giftUnlocked && !daily.claimedToday && questAlerts.readyCount === 0;
+  const giftTomorrow = giftUnlocked && daily.claimedToday;
+  const en = language === 'en';
+  const pathTitle = questAlerts.readyCount > 0 ? (en ? 'Claim quest rewards' : 'Забери награду за задание')
+    : giftNow ? (en ? 'Collect your daily gift' : 'Забери подарок дня')
+      : starterNext ? (en ? starterNext.titleEn : starterNext.titleRu) : '';
+  const pathAction = questAlerts.readyCount > 0 || giftNow ? (en ? 'Claim' : 'Забрать')
+    : heroPathDestination === 'inventory' ? (en ? 'Equip' : 'Надеть')
+      : heroPathDestination === 'shop' ? (en ? 'Shop' : 'В лавку') : (en ? 'Fight' : 'В бой');
+  const locked = lockedSections(state, arena);
+  const lockText = (section: GatedSection) => locked[section] ? lockedMessage(section, locked[section], en) : undefined;
+  /** A closed section explains itself instead of opening. */
+  const gated = (section: GatedSection, open: () => void) => () => {
+    const text = lockText(section);
+    if (text) notify(text); else open();
+  };
 
   const setSettings = (patch: Partial<typeof state.settings>) => useGame.set((s) => ({ ...s, settings: { ...s.settings, ...patch } }));
   const toggleCityMotion = () => setCityMotion((previous) => {
@@ -224,18 +247,20 @@ export function HomeScreen({ saveStatus, questAlerts, onOpen, onBattle, onInvent
         </span>
       </button>
 
+      {!locked.events && <>
       <WinterMarathonShortcut onOpen={() => onOpen('winter-marathon')} />
       <MortarionCityShortcut onOpen={() => onOpen('mortarion')} />
+      </>}
 
       <div className="home-side-stack absolute z-10 left-1.5 w-[48px] flex flex-col gap-1">
-        <SideButton icon="/ic-events.webp" label={t('events')} badge={questAlerts.readyCount > 0} onClick={() => onOpen('events')} />
-        <SideButton icon="/ic-quests.webp" label={t('quests')} badge={questAlerts.count > 0} onClick={() => onOpen('quests')} />
-        <SideButton icon="/ic-invite.webp" label={t('friends')} onClick={() => onOpen('friends')} />
+        <SideButton icon="/ic-events.webp" label={t('events')} badge={questAlerts.readyCount > 0} locked={lockText('events')} onClick={gated('events', () => onOpen('events'))} />
+        <SideButton icon="/ic-quests.webp" label={t('quests')} badge={questAlerts.count > 0} locked={lockText('quests')} onClick={gated('quests', () => onOpen('quests'))} />
+        <SideButton icon="/ic-invite.webp" label={t('friends')} locked={lockText('friends')} onClick={gated('friends', () => onOpen('friends'))} />
       </div>
       <div className="home-side-stack home-side-stack-right absolute z-10 right-1.5 w-[48px] flex flex-col gap-1">
-        <SideButton icon="/ic-shop.webp" label={t('shop')} onClick={() => onOpen('shop')} />
-        <SideButton icon="/ic-trials.webp" label={t('trials')} onClick={() => onBattle('trial')} />
-        <SideButton icon="/ic-arena-viking.webp" label={t('arena')} onClick={() => onOpen('arena')} />
+        <SideButton icon="/ic-shop.webp" label={t('shop')} locked={lockText('shop')} onClick={gated('shop', () => onOpen('shop'))} />
+        <SideButton icon="/ic-trials.webp" label={t('trials')} locked={lockText('trials')} onClick={gated('trials', () => onBattle('trial'))} />
+        <SideButton icon="/ic-arena-viking.webp" label={t('arena')} locked={lockText('arena')} onClick={gated('arena', () => onOpen('arena'))} />
       </div>
 
       <div className="home-character-stage absolute z-0 left-[14px] right-[14px] flex items-end justify-between gap-2 pointer-events-none">
@@ -300,33 +325,37 @@ export function HomeScreen({ saveStatus, questAlerts, onOpen, onBattle, onInvent
 
         <EquipCells equipped={player.equipped} onTap={() => onInventory('equipment')} />
 
-        <div className="flex items-center gap-1.5">
+        <div className={`flex items-center gap-1.5 ${starterNext ? 'home-next-step-row' : ''}`}>
           <button
             onClick={() => {
               // The visible objective must open the matching EXISTING playable section.
               // Claimable quest rewards take precedence, with no automatic battle debit.
-              if (heroPathDestination === 'inventory') onInventory('equipment');
+              if (giftNow) setSheet('daily');
+              else if (heroPathDestination === 'inventory') onInventory('equipment');
               else if (heroPathDestination === 'battle') onBattle('campaign');
               else if (heroPathDestination === 'shop') onOpen('shop');
               else if (heroPathDestination === 'arena') onOpen('arena');
               else onOpen('quests');
             }}
             data-testid="home-hero-path"
-            aria-label={starterNext && questAlerts.readyCount === 0
-              ? (language === 'en' ? 'Hero path: ' + starterNext.titleEn : 'Путь героя: ' + starterNext.titleRu)
-              : t('quests')}
-            className={`relative flex-1 min-w-0 h-10 flex items-center gap-1.5 rounded-xl border bg-gradient-to-r from-[#3a2a16]/95 to-[#1a130a]/95 pl-1 pr-1.5 active:scale-[0.98] transition-transform ${questAlerts.count ? 'border-red-400/80 shadow-[0_0_12px_rgba(239,68,68,0.25)]' : 'border-amber-500/40'}`}
+            aria-label={starterNext ? (en ? 'What to do now: ' : 'Что делать сейчас: ') + pathTitle : t('quests')}
+            className={starterNext ? 'home-next-step relative flex-1 min-w-0 flex items-center gap-1.5 active:scale-[0.98] transition-transform' : `relative flex-1 min-w-0 h-10 flex items-center gap-1.5 rounded-xl border bg-gradient-to-r from-[#3a2a16]/95 to-[#1a130a]/95 pl-1 pr-1.5 active:scale-[0.98] transition-transform ${questAlerts.count ? 'border-red-400/80 shadow-[0_0_12px_rgba(239,68,68,0.25)]' : 'border-amber-500/40'}`}
           >
+            {starterNext ? <>
+              <span className="flex-1 min-w-0 text-left">
+                <span className="home-next-step__kicker">
+                  {giftTomorrow ? (en ? 'Tomorrow: a gift' : 'Завтра: подарок') : (en ? 'What to do now' : 'Что делать сейчас')}
+                  {' · '}{starterDone}/4
+                </span>
+                <strong className="home-next-step__title">{pathTitle}</strong>
+              </span>
+              <span className="home-next-step__action">{pathAction}</span>
+            </> : <>
             <img src="/ic-quests.webp" alt="" className="w-8 h-8 object-contain shrink-0" />
             {questAlerts.count > 0 && <span aria-label={language === 'en' ? 'Quests need attention' : 'Есть новые задания или награды'} className="absolute -top-1 -left-1 rounded-full bg-red-600 border border-white/80 text-white text-[9px] font-black min-w-4 h-4 px-0.5 flex items-center justify-center shadow-[0_0_8px_rgba(239,68,68,0.7)] animate-pulse">{questAlerts.count > 9 ? '9+' : questAlerts.count}</span>}
             <span className="flex-1 min-w-0 text-left">
-              <span className="block text-[10px] font-semibold text-amber-50 truncate leading-tight">{questAlerts.readyCount > 0 ? (language === 'en' ? 'Claim quest rewards!' : 'Забери награды!') : starterNext ? (language === 'en' ? 'Hero path' : 'Путь героя') : quest ? quest.title : questAlerts.newCount > 0 ? (language === 'en' ? 'New quests available!' : 'Новые задания!') : t('allQuestsDone')}</span>
-              {starterNext && questAlerts.readyCount === 0 ? (
-                <span className="flex items-center gap-1 mt-0.5">
-                  <span className="min-w-0 flex-1 truncate text-[9px] text-amber-200">{language === 'en' ? starterNext.titleEn : starterNext.titleRu}</span>
-                  <span className="shrink-0 text-[9px] font-black text-amber-300 tabular-nums">{starterDone}/4</span>
-                </span>
-              ) : quest && (
+              <span className="block text-[10px] font-semibold text-amber-50 truncate leading-tight">{questAlerts.readyCount > 0 ? (language === 'en' ? 'Claim quest rewards!' : 'Забери награды!') : quest ? quest.title : questAlerts.newCount > 0 ? (language === 'en' ? 'New quests available!' : 'Новые задания!') : t('allQuestsDone')}</span>
+              {quest && (
                 <span className="flex items-center gap-1 mt-0.5">
                   <span className="flex-1 h-1.5 rounded-full bg-black/60 overflow-hidden">
                     <span className="block h-full bg-emerald-500" style={{ width: `${Math.min(100, (quest.current / Math.max(1, quest.target)) * 100)}%` }} />
@@ -336,6 +365,7 @@ export function HomeScreen({ saveStatus, questAlerts, onOpen, onBattle, onInvent
               )}
             </span>
             <ChevronRight className="w-4 h-4 text-amber-300 shrink-0" />
+            </>}
           </button>
           <button
             onClick={() => setSheet('stones')}

@@ -53,3 +53,27 @@
 @media (prefers-reduced-motion:reduce) {
   .home-game-scene .home-side-stack .home-side {transition:none;}
 }
+
+/* A new hero's sections open one by one: closed ones stay visible, dimmed. */
+.section-lock {
+  position: absolute; top: 2px; right: 2px; z-index: 1;
+  display: grid; place-items: center; width: 16px; height: 16px;
+  border: 1px solid #e2b765; border-radius: 999px; background: #22150c; color: #ffe2a0;
+}
+[data-locked="true"] > img { filter: grayscale(1) brightness(.62); }
+.home-game-scene .home-side-stack .home-side[data-locked="true"] > img { filter: grayscale(1) brightness(.62); }
+
+/* One unmistakable next action for newcomers, instead of a small quest strip. */
+.home-next-step {
+  min-height: 50px; padding: 5px 6px 5px 10px; border: 2px solid #ffe9a8; border-radius: 13px;
+  color: #2b1608; background: linear-gradient(180deg, #ffe08a, #eda92f 55%, #b96b17);
+  box-shadow: 0 3px 0 #4a270c, 0 0 16px rgba(255, 190, 70, .5), inset 0 1px #fff6cf;
+}
+.home-next-step__kicker { display: block; overflow: hidden; font-size: 9px; font-weight: 800; line-height: 1.15; white-space: nowrap; text-overflow: ellipsis; }
+.home-next-step__title { display: -webkit-box; overflow: hidden; font-size: 12px; font-weight: 900; line-height: 1.12; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.home-next-step__action {
+  flex: none; padding: 8px 9px; border-radius: 9px; background: #3b1d0b; color: #ffe9ad;
+  font-size: 11px; font-weight: 900; line-height: 1; white-space: nowrap;
+}
+/* Tiny Telegram sheets scroll the city: keep the newcomer's action above the fold. */
+@media (max-height: 610px) { .home-next-step-row { order: -1; } }
