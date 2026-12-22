@@ -18,6 +18,7 @@ import { Swords, Crown, Shield, Coins, ChevronLeft, Send, Gem } from 'lucide-rea
 import { useLanguage } from '@/game/i18n';
 import { SocialTrail, type SocialDestination } from './social/SocialTrail';
 import { ClanNextStep } from './social/ClanNextStep';
+import { ClanCapital } from './social/ClanCapital';
 import './clanVisualFinish.css';
 
 const CLAN_COLORS = ['#eab308', '#ef4444', '#22c55e', '#3b82f6', '#f97316', '#ec4899', '#14b8a6', '#a3e635'];
@@ -42,6 +43,9 @@ function errKey(error: string): string {
   if (/clan_chat_slow/.test(key)) return 'clanErrChatSlow';
   if (/clan_quest_locked/.test(key)) return 'clanErrQuestLocked';
   if (/clan_boss_claimed|no_damage/.test(key)) return 'clanErrBossClaimed';
+  if (/clan_treasury_low/.test(key)) return 'clanErrTreasury';
+  if (/clan_building_locked/.test(key)) return 'clanErrBuildingLocked';
+  if (/clan_building_(busy|max)/.test(key)) return 'clanErrBuildingBusy';
   if (/clan_leader_must_transfer/.test(key)) return 'clanErrTransfer';
   if (/clan_rewards_pending/.test(key)) return 'clan_rewards_pending';
   if (/clan_war_active/.test(key)) return 'clan_war_active';
@@ -244,6 +248,14 @@ export function ClanScreen({ userId, notify, onNavigate }: Props) {
     const r = await fn();
     if (!r.ok) throw new Error(r.error);
     if (after) await after();
+  });
+
+  // A refused upgrade is ordinary: say why and keep the clan on screen.
+  const doUpgrade = (key: string) => runMutation(async () => {
+    if (!clanId) return;
+    const r = await clanBuildingUpgrade(clanId, key);
+    await loadState(clanId);
+    if (!r.ok) setError(errKey(r.error));
   });
 
   const doTransfer = () => {
@@ -570,24 +582,9 @@ export function ClanScreen({ userId, notify, onNavigate }: Props) {
             </button>
           )}
 
-          <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3">
-            <h3 className="mb-2 text-sm font-bold text-white">{t('clanBuildings')}</h3>
-            <div className="grid grid-cols-3 gap-2">
-              {Object.entries(state.buildings).map(([key, b]) => (
-                <button
-                  key={key}
-                  disabled={busy}
-                  onClick={() => void simple(() => clanBuildingUpgrade(clanId!, key), () => loadState(clanId!))}
-                  className="rounded-xl border border-white/10 bg-black/30 p-2 text-center active:scale-95 transition-transform"
-                >
-                  <p className="text-lg">{key === 'hall' ? '🏰' : key === 'forge' ? '⚒️' : key === 'library' ? '📚' : key === 'treasury' ? '💰' : key === 'tower' ? '🗼' : '🗿'}</p>
-                  <p className="text-[10px] font-bold text-white">{t(`clanB_${key}`) || key}</p>
-                  <p className="text-[9px] text-amber-300">{t('clanLvl')} {b.lvl}</p>
-                </button>
-              ))}
-            </div>
-            <button disabled={busy} onClick={() => void simple(() => clanBuildingCollect(clanId!), () => loadState(clanId!))} className="mt-2 w-full rounded-xl bg-emerald-500/20 border border-emerald-400/40 py-1.5 text-xs font-bold text-emerald-200 active:scale-95 transition-transform">{t('clanCollect')}</button>
-          </div>
+          <ClanCapital buildings={state.buildings} clan={state.clan} role={state.my_role} busy={busy}
+            onUpgrade={(key) => void doUpgrade(key)}
+            onCollect={() => void simple(() => clanBuildingCollect(clanId!), () => loadState(clanId!))} />
 
           <div id="clan-quests" className="rounded-2xl border border-white/10 bg-white/[0.04] p-3">
             <h3 className="mb-2 text-sm font-bold text-white">{t('clanQuests')}</h3>

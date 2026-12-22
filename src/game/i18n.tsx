@@ -223,6 +223,7 @@ const dictionaries: Record<Language, Dictionary> = {
     clanErrGold: 'Недостаточно золота.', clanErrName: 'Название: 3–20 символов, буквы, цифры и пробелы.', clanErrTag: 'Тег: 2–5 букв или цифр.',
     clanErrColor: 'Недопустимый цвет.', clanErrDuplicate: 'Клан с таким названием или тегом уже существует.', clanErrAlreadyMember: 'Ты уже состоишь в клане.', clanErrPermission: 'Нет прав на это действие.',
     clanErrFull: 'В клане нет свободных мест.', clanErrLevel: 'Недостаточный уровень для вступления.', clanErrReload: 'Конфликт сохранения. Перезагрузи игру и повтори.', clanErrChatSlow: 'Сообщения отправляются слишком часто. Немного подожди.',
+    clanErrTreasury: 'В казне клана не хватает золота или очков.', clanErrBuildingLocked: 'Сначала повысь уровень клана или Зала.', clanErrBuildingBusy: 'Здание уже улучшается или достигло максимума.',
     clanErrQuestLocked: 'Условия задания ещё не выполнены.', clanErrBossClaimed: 'Награда уже получена или ты не нанёс урон.', clanErrTransfer: 'Перед выходом передай лидерство.', clanErrGeneric: 'Не удалось выполнить действие. Повтори попытку.',
     clanCost: 'стоимость создания', clanYourRedGems: 'твои красные алмазы',
     clanCreateConfirm: 'Создать клан за 30 красных алмазов',
@@ -448,6 +449,7 @@ const dictionaries: Record<Language, Dictionary> = {
     clanErrGold: 'Not enough gold.', clanErrRedGems: 'Not enough red diamonds. Clan creation costs 30.', clanErrName: 'Invalid clan name (3–20 characters, letters, numbers, spaces).', clanErrTag: 'Invalid tag (2–5 letters or numbers).',
     clanErrColor: 'Invalid color.', clanErrDuplicate: 'A clan with this name or tag already exists.', clanErrAlreadyMember: 'You are already in a clan.', clanErrPermission: 'You do not have permission for this action.',
     clanErrFull: 'The clan is full.', clanErrLevel: 'Your level is too low for this clan.', clanErrReload: 'Session conflict detected. Reload the game and try again.', clanErrChatSlow: 'You are sending messages too quickly. Wait a moment.',
+    clanErrTreasury: 'The clan treasury is short of gold or points.', clanErrBuildingLocked: 'Raise the clan or Hall level first.', clanErrBuildingBusy: 'This building is already being upgraded or is at its maximum.',
     clanErrQuestLocked: 'Quest requirements are not met yet.', clanErrBossClaimed: 'Reward already claimed or you dealt no damage.', clanErrTransfer: 'Transfer leadership before leaving.', clanErrGeneric: 'Something went wrong. Try again.',
   },
 };
