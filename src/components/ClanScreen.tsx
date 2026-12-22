@@ -11,6 +11,7 @@ import {
   type ClanDirectory, type ClanState, type SimpleResult, type WalletReceipt,
 } from '@/game/clanApi';import { unblockSave } from '@/game/cloudInt';
 import { useGame } from '@/game/actions';
+import { filterClanCatalog, getClanAccess } from '@/game/clanDiscovery';
 import { useStore } from '@/game/store';
 import { validEconomySnapshot } from '@/game/economyInvariant';
 import { Swords, Crown, Shield, Coins, ChevronLeft, Send, Gem } from 'lucide-react';
@@ -87,6 +88,7 @@ export function ClanScreen({ userId, notify, onNavigate }: Props) {
   const [rankings, setRankings] = useState<Awaited<ReturnType<typeof fetchClanRankings>> | null>(null);
   const [view, setView] = useState<'home' | 'browse' | 'create' | 'detail' | 'rankings'>('home');
   const [search, setSearch] = useState('');
+  const [availableOnly, setAvailableOnly] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [chatDraft, setChatDraft] = useState('');
@@ -272,6 +274,7 @@ export function ClanScreen({ userId, notify, onNavigate }: Props) {
 
   const player = useStore(useGame).player;
   const redGems = player.redGems;
+  const visibleClans = dir ? filterClanCatalog(dir.clans, dir.my_applications, player.level, availableOnly) : [];
   if (busy && !state && !dir) {
     return <div className="py-16 text-center text-sm text-gray-400">{t('loadingHero')}</div>;
   }
@@ -362,10 +365,22 @@ export function ClanScreen({ userId, notify, onNavigate }: Props) {
                 className="min-h-11 w-full rounded-xl border border-amber-400/60 bg-amber-900/40 px-3 py-2 text-sm font-bold text-amber-100">
                 {language === 'en' ? 'Retry clan search' : 'Повторить поиск кланов'}
               </button>)}
+          {dir && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" aria-pressed={availableOnly} onClick={() => setAvailableOnly(value => !value)}
+                className={`min-h-11 rounded-xl border px-3 py-2 text-xs font-bold ${availableOnly ? 'border-amber-400 bg-amber-500/20 text-amber-100' : 'border-white/15 bg-white/5 text-gray-300'}`}>
+                {language === 'en' ? 'Suitable level & space' : 'Подходят по уровню и местам'}
+              </button>
+              <p className="text-xs text-gray-400">{visibleClans.length}/{dir.clans.length} {language === 'en' ? 'search results' : 'результатов поиска'}</p>
+            </div>
+          )}
           {dir && dir.clans.length === 0 && <p className="py-8 text-center text-sm text-gray-400">{t('clanNone')}</p>}
-          {dir && dir.clans.map((c) => {
+          {dir && dir.clans.length > 0 && visibleClans.length === 0 && <p className="py-6 text-center text-sm text-gray-400">
+            {language === 'en' ? 'No matching clans in these results. Turn off the filter or try another search.' : 'В этих результатах нет подходящих кланов. Отключи фильтр или измени поиск.'}
+          </p>}
+          {dir && visibleClans.map((c) => {
             const applied = dir.my_applications.includes(c.id);
-            const full = c.members >= c.capacity;
+            const { full, levelTooLow } = getClanAccess(c, player.level);
             return (
               <div key={c.id} className="rounded-2xl border border-white/10 bg-white/[0.04] p-3">
                 <div className="flex items-center gap-2.5">
@@ -374,8 +389,10 @@ export function ClanScreen({ userId, notify, onNavigate }: Props) {
                     <p className="truncate text-sm font-bold text-white">{c.name} <span style={{ color: c.color1 }}>[{c.tag}]</span></p>
                     <p className="text-[11px] text-gray-400">
                       {t('clanLevelShort')} {c.level} · {c.members}/{c.capacity} {t('clanMembersShort')}
-                      {typeof c.online === 'number' && c.online > 0 && <span className="text-emerald-400"> · {c.online} {t('clanOnline')}</span>}
                     </p>
+                    {typeof c.online === 'number' && <p className={`text-[11px] ${c.online > 0 ? 'text-emerald-300' : 'text-gray-400'}`}>
+                      {language === 'en' ? 'Active in last 5 min:' : 'Активны за 5 мин:'} {c.online}
+                    </p>}
                   </div>
                   <div className="text-right">
                     <p className="text-xs font-bold text-amber-300">{c.rating}</p>
@@ -383,8 +400,15 @@ export function ClanScreen({ userId, notify, onNavigate }: Props) {
                   </div>
                 </div>
                 {c.description && <p className="mt-2 line-clamp-2 text-[11px] leading-relaxed text-gray-400">{c.description}</p>}
-                <div className="mt-2.5 flex items-center gap-2">
-                  {c.join_mode === 'open' ? (
+                {(full || levelTooLow) && <p className="mt-2 text-xs text-amber-200">
+                  {full && (language === 'en' ? 'No free places.' : 'Нет свободных мест.')}
+                  {full && levelTooLow && ' '}
+                  {levelTooLow && (language === 'en' ? `Level ${c.min_level} required to join.` : `Для вступления нужен уровень ${c.min_level}.`)}
+                </p>}
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                  {applied ? (
+                    <button disabled={busy} onClick={() => void simple(() => clanCancelApplication(c.id), () => loadDirectory(search))} className="rounded-xl border border-white/15 bg-white/5 px-3.5 py-1.5 text-xs font-bold text-gray-300 disabled:opacity-40">{t('clanCancelApp')}</button>
+                  ) : c.join_mode === 'open' ? (
                     <button
                       disabled={busy || full}
                       onClick={() => void simple(() => clanApply(c.id), () => loadDirectory(search))}
@@ -393,17 +417,13 @@ export function ClanScreen({ userId, notify, onNavigate }: Props) {
                       {t('clanJoin')}
                     </button>
                   ) : c.join_mode === 'apply' ? (
-                    applied ? (
-                      <button onClick={() => void simple(() => clanCancelApplication(c.id), () => loadDirectory(search))} className="rounded-xl border border-white/15 bg-white/5 px-3.5 py-1.5 text-xs font-bold text-gray-300">{t('clanCancelApp')}</button>
-                    ) : (
-                      <button
-                        disabled={busy || full}
-                        onClick={() => void simple(() => clanApply(c.id), () => loadDirectory(search))}
-                        className="rounded-xl bg-amber-500/20 border border-amber-400/40 px-3.5 py-1.5 text-xs font-bold text-amber-200 active:scale-95 transition-transform disabled:opacity-40"
-                      >
-                        {t('clanApply')}
-                      </button>
-                    )
+                    <button
+                      disabled={busy || full}
+                      onClick={() => void simple(() => clanApply(c.id), () => loadDirectory(search))}
+                      className="rounded-xl bg-amber-500/20 border border-amber-400/40 px-3.5 py-1.5 text-xs font-bold text-amber-200 active:scale-95 transition-transform disabled:opacity-40"
+                    >
+                      {t('clanApply')}
+                    </button>
                   ) : (
                     <span className="text-[11px] font-semibold text-gray-500">{t('clanClosed')}</span>
                   )}
@@ -636,6 +656,9 @@ export function ClanScreen({ userId, notify, onNavigate }: Props) {
                       {m.display_name} {isMe && <span className="text-[9px] text-amber-300">({t('clanYou')})</span>}
                     </p>
                     <p className="text-[10px] text-gray-400">{t(`clanR_${m.role}`)}{isMe ? ` · ${t('clanLevelShort')} ${m.level}` : ''} · {t('clanPower')} {m.power.toLocaleString()}</p>
+                    <p className="break-words text-[10px] text-amber-200" data-testid="clan-member-contribution">
+                      {language === 'en' ? 'Contribution:' : 'Вклад:'} {m.contributed_gold.toLocaleString()} {language === 'en' ? 'gold' : 'золота'} · {m.contributed_points.toLocaleString()} {language === 'en' ? 'points' : 'очков'}
+                    </p>
                   </div>
                   {m.online && <span className="h-2 w-2 rounded-full bg-emerald-400" title={t('clanOnline')} />}
                   {canManage && !isMe && (

@@ -42,6 +42,7 @@ jobs:
       - run: node scripts/check-cave-systems.mjs
       - run: node scripts/check-dark-stones.mjs
       - run: node scripts/check-cave-video.mjs
+      - run: node scripts/check-bot-reminders.mjs
       - run: node scripts/check-territory-stars-stage1.mjs
       - run: node scripts/check-territory-stars-sql.mjs
       - run: node scripts/territory-ads-postback-smoke.mjs --local
