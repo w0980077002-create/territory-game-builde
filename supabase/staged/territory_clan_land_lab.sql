@@ -94,4 +94,35 @@ BEGIN
     'revision',p_expected+1,'operation_id',p_operation);
 END $$;
 REVOKE ALL ON FUNCTION territory_clan_land_lab.claim_neutral(uuid,text,bigint) FROM PUBLIC, anon, authenticated;
+-- Read-only snapshot; no caller-supplied clan or player identifier.
+-- STABLE uses a single statement snapshot for membership and ownership.
+CREATE FUNCTION territory_clan_land_lab.ownership_snapshot()
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = ''
+AS $
+DECLARE
+  v_clan uuid;
+  v_result jsonb;
+BEGIN
+  SELECT m.clan_id INTO v_clan
+    FROM public.clan_members m
+    JOIN public.players p ON p.id = m.player_id AND NOT p.banned
+    JOIN public.clans c ON c.id = m.clan_id
+    WHERE m.player_id = auth.uid();
+  IF NOT FOUND THEN RAISE EXCEPTION 'land_permission'; END IF;
+
+  SELECT coalesce(jsonb_agg(jsonb_build_object(
+    'region_id', r.region_id, 'revision', r.revision,
+    'status', CASE
+      WHEN r.owner_clan_id IS NULL THEN 'neutral'
+      WHEN c.id IS NULL THEN 'unavailable'
+      WHEN c.id = v_clan THEN 'own'
+      ELSE 'other'
+    END,
+    'owner_name', c.name, 'owner_tag', c.tag
+  ) ORDER BY r.region_id), '[]'::jsonb) INTO v_result
+  FROM territory_clan_land_lab.regions r
+  LEFT JOIN public.clans c ON c.id = r.owner_clan_id;
+  RETURN v_result;
+END $;
+REVOKE ALL ON FUNCTION territory_clan_land_lab.ownership_snapshot() FROM PUBLIC, anon, authenticated;
 COMMIT;

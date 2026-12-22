@@ -1,0 +1,66 @@
+// Isolated visual prototype for #653; deliberately not imported by the live app.
+const labels = {
+  lab_north: { ru: 'Северная застава', en: 'Northern outpost' },
+  lab_pass: { ru: 'Горный перевал', en: 'Mountain pass' },
+  lab_watch: { ru: 'Дозорная башня', en: 'Watchtower' },
+} as const;
+type Region = keyof typeof labels;
+type Language = 'ru' | 'en';
+type Status = 'neutral' | 'own' | 'other' | 'unavailable';
+type Land = { region_id: Region; revision: number; status: Status; owner_name: string | null; owner_tag: string | null };
+const text = {
+  ru: { title: 'Клановые владения', preview: 'Тестовая карта · только просмотр', neutral: 'Свободная земля', own: 'Наш клан', other: 'Другой клан', unavailable: 'Владение недоступно', error: 'Данные владений недоступны' },
+  en: { title: 'Clan lands', preview: 'Test map · read only', neutral: 'Neutral land', own: 'Our clan', other: 'Another clan', unavailable: 'Ownership unavailable', error: 'Ownership data unavailable' },
+} as const;
+const tones: Record<Status, string> = {
+  neutral: 'border-amber-500/50 text-amber-100',
+  own: 'border-emerald-500/60 text-emerald-200',
+  other: 'border-sky-500/60 text-sky-200',
+  unavailable: 'border-slate-500/50 text-slate-300',
+};
+
+// Reject partial, duplicate, unknown and inconsistent snapshots as a whole.
+// In particular, malformed data must never appear as a vacant land.
+export function parseClanLandPreview(value: unknown): Land[] | null {
+  if (!Array.isArray(value) || value.length !== Object.keys(labels).length) return null;
+  const result: Land[] = [];
+  const seen = new Set<string>();
+  for (const raw of value) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const r = raw as Record<string, unknown>;
+    const { region_id, revision, status, owner_name, owner_tag } = r;
+    if (typeof region_id !== 'string' || !Object.prototype.hasOwnProperty.call(labels, region_id) || seen.has(region_id)) return null;
+    if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) return null;
+    if (status !== 'neutral' && status !== 'own' && status !== 'other' && status !== 'unavailable') return null;
+    if (status === 'neutral' ? revision !== 0 : revision === 0) return null;
+    if (status === 'own' || status === 'other') {
+      if (typeof owner_name !== 'string' || !owner_name.trim() || owner_name.length > 100 ||
+          typeof owner_tag !== 'string' || !owner_tag.trim() || owner_tag.length > 20) return null;
+    } else if (owner_name !== null || owner_tag !== null) return null;
+    seen.add(region_id);
+    result.push({ region_id: region_id as Region, revision, status, owner_name, owner_tag } as Land);
+  }
+  return result.sort((a, b) => a.region_id.localeCompare(b.region_id, 'en'));
+}
+
+export function ClanLandPreview({ snapshot, language }: { snapshot: unknown; language: Language }) {
+  const lands = parseClanLandPreview(snapshot);
+  const t = text[language];
+  return (
+    <section aria-label={t.title} className="rounded-xl border border-amber-800/60 bg-slate-950 p-3 text-amber-50">
+      <h2 className="text-base font-bold">{t.title}</h2>
+      <p className="mt-1 text-xs text-amber-100/80">{t.preview}</p>
+      {lands ? (
+        <ul className="mt-3 grid gap-2 sm:grid-cols-3">
+          {lands.map(land => (
+            <li key={land.region_id} className={'min-w-0 rounded-lg border bg-slate-900 p-3 ' + tones[land.status]}>
+              <h3 className="text-sm font-bold">{labels[land.region_id][language]}</h3>
+              <p className="mt-1 text-xs">{t[land.status]}</p>
+              {land.owner_name !== null && <p className="mt-2 break-words text-sm">{land.owner_name} [{land.owner_tag}]</p>}
+            </li>
+          ))}
+        </ul>
+      ) : <p role="status" className="mt-3 text-sm">{t.error}</p>}
+    </section>
+  );
+}

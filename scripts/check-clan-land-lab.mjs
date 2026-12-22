@@ -17,6 +17,17 @@ async function claim(actor,op,region,revision) {
     return result;
   } catch(e) { await q('ROLLBACK'); throw e; }
 }
+async function snapshot(actor,role='authenticated') {
+  await q("SELECT set_config('request.jwt.claim.sub',$1,false)",[actor??'']);
+  await q('BEGIN');
+  try {
+    await q(role==='anon'?'SET LOCAL ROLE anon':'SET LOCAL ROLE authenticated');
+    const result=(await q('SELECT territory_clan_land_lab.ownership_snapshot() AS value'))[0].value;
+    await q('COMMIT');
+    return result;
+  } catch(e) { await q('ROLLBACK'); throw e; }
+}
+const land=(region_id,status,revision=0,owner_name=null,owner_tag=null)=>({region_id,status,revision,owner_name,owner_tag});
 try {
   await db.exec(`CREATE ROLE anon; CREATE ROLE authenticated; CREATE SCHEMA auth;
     CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS 'SELECT nullif(current_setting(''request.jwt.claim.sub'',true),'''')::uuid';
@@ -33,8 +44,14 @@ try {
   await db.exec(read('supabase/staged/territory_clan_land_lab.sql'));
   assert.equal((await q("SELECT has_schema_privilege('authenticated','territory_clan_land_lab','USAGE') AS ok"))[0].ok,false);
   assert.equal((await q("SELECT has_function_privilege('authenticated','territory_clan_land_lab.claim_neutral(uuid,text,bigint)','EXECUTE') AS ok"))[0].ok,false);
+  for(const role of ['authenticated','anon']) {
+    assert.equal((await q("SELECT has_function_privilege($1,'territory_clan_land_lab.ownership_snapshot()','EXECUTE') AS ok",[role]))[0].ok,false);
+  }
   // The harness alone enables RPC execution; staged SQL exposes nothing.
-  await db.exec('GRANT USAGE ON SCHEMA territory_clan_land_lab TO authenticated; GRANT EXECUTE ON FUNCTION territory_clan_land_lab.claim_neutral(uuid,text,bigint) TO authenticated');
+  await db.exec('GRANT USAGE ON SCHEMA territory_clan_land_lab TO authenticated; GRANT EXECUTE ON FUNCTION territory_clan_land_lab.claim_neutral(uuid,text,bigint) TO authenticated; GRANT EXECUTE ON FUNCTION territory_clan_land_lab.ownership_snapshot() TO authenticated');
+  await assert.rejects(snapshot(A,'anon'),/permission denied/);
+  for(const actor of [null,E,F]) await assert.rejects(snapshot(actor),/land_permission/);
+  assert.deepEqual(await snapshot(D),['lab_north','lab_pass','lab_watch'].map(region=>land(region,'neutral')));
   assert.equal((await q("SELECT has_table_privilege('authenticated','territory_clan_land_lab.regions','UPDATE') AS ok"))[0].ok,false);
   await assert.rejects(claim(null,id(20),'lab_north',0),/land_bad_request/);
   for(const actor of [D,E,F]) await assert.rejects(claim(actor,id(20),'lab_north',0),/land_permission/);
@@ -48,6 +65,16 @@ try {
   await assert.rejects(claim(B,id(22),'lab_north',1),/land_not_neutral/);
   await assert.rejects(claim(C,id(23),'lab_pass',0),/land_daily_limit/);
   const second=await claim(B,id(24),'lab_pass',0);
+  const savedRegions=await q('SELECT * FROM territory_clan_land_lab.regions ORDER BY region_id');
+  const savedReceipts=await q('SELECT * FROM territory_clan_land_lab.receipts ORDER BY actor_id');
+  assert.deepEqual(await snapshot(D),[
+    land('lab_north','own',1,'North','N'),land('lab_pass','other',1,'South','S'),land('lab_watch','neutral')
+  ]);
+  assert.deepEqual(await snapshot(B),[
+    land('lab_north','other',1,'North','N'),land('lab_pass','own',1,'South','S'),land('lab_watch','neutral')
+  ]);
+  assert.deepEqual(await q('SELECT * FROM territory_clan_land_lab.regions ORDER BY region_id'),savedRegions);
+  assert.deepEqual(await q('SELECT * FROM territory_clan_land_lab.receipts ORDER BY actor_id'),savedReceipts);
   assert.equal(second.owner_clan_id,CB);
   assert.equal((await q('SELECT count(*)::int AS n FROM territory_clan_land_lab.receipts'))[0].n,2);
   assert.deepEqual(await q('SELECT * FROM players ORDER BY id'),beforePlayers);
@@ -61,5 +88,10 @@ try {
   assert.equal((await q("SELECT revision::int AS rev FROM territory_clan_land_lab.regions WHERE region_id='lab_watch'"))[0].rev,0);
   await db.exec('DROP TRIGGER fixture_reject ON territory_clan_land_lab.receipts');
   assert.equal((await claim(C,id(25),'lab_watch',0)).owner_clan_id,CA);
-  console.log('Clan land lab PASS: ACL, membership, version conflict, ownership, shared UTC quota, replay, rollback, unchanged player/clan rows.');
+  // Deleted owner does not turn an occupied land into a claimable neutral land.
+  await q('DELETE FROM public.clans WHERE id=$1',[CB]);
+  assert.deepEqual((await snapshot(A))[1],land('lab_pass','unavailable',1));
+  await assert.rejects(snapshot(B),/land_permission/);
+  await assert.rejects(claim(A,id(27),'lab_pass',1),/land_not_neutral/);
+  console.log('Clan land lab PASS: read-only snapshots, orphan fail-closed, ACL, membership, version conflict, ownership, shared UTC quota, replay, rollback, unchanged player/clan rows.');
 } finally { await db.close(); }

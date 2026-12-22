@@ -106,7 +106,21 @@ try {
   const originalMembers=await q(admin,'SELECT * FROM public.clan_members ORDER BY player_id');
   await admin.query(read('supabase/staged/territory_clan_land_lab.sql'));
   assert.equal((await q(admin,"SELECT has_function_privilege('authenticated','territory_clan_land_lab.claim_neutral(uuid,text,bigint)','EXECUTE') AS ok"))[0].ok,false);
-  await admin.query('GRANT USAGE ON SCHEMA territory_clan_land_lab TO authenticated; GRANT EXECUTE ON FUNCTION territory_clan_land_lab.claim_neutral(uuid,text,bigint) TO authenticated');
+  await admin.query('GRANT USAGE ON SCHEMA territory_clan_land_lab TO authenticated; GRANT EXECUTE ON FUNCTION territory_clan_land_lab.claim_neutral(uuid,text,bigint) TO authenticated; GRANT EXECUTE ON FUNCTION territory_clan_land_lab.ownership_snapshot() TO authenticated');
+
+  // Read-only snapshot must not expose uncommitted captures or block on writer rows.
+  await beginActor(first,A);
+  await capture(first,id(19),'lab_north');
+  await beginActor(second,B);
+  await second.query("SET LOCAL lock_timeout='500ms'");
+  const snapshot=async c=>(await q(c,'SELECT territory_clan_land_lab.ownership_snapshot() AS value'))[0].value;
+  assert.equal((await snapshot(second))[0].status,'neutral');
+  await first.query('COMMIT');
+  assert.deepEqual((await snapshot(second))[0],{region_id:'lab_north',revision:1,status:'other',owner_name:'North',owner_tag:'N'});
+  await second.query('COMMIT');
+  await assertOwnership('lab_north',CA);
+  await clearLab();
+  console.log('PG17 PASS: snapshot sees only committed land and does not wait on claim writer');
 
   let result=await race({actor1:A,actor2:B,op1:id(21),op2:id(22),region1:'lab_north',region2:'lab_north'});
   assert.match(result.b.error?.message??'',/land_stale_revision/);
