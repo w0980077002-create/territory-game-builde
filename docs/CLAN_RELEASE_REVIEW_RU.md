@@ -13,7 +13,7 @@
 - Сборка offline-stage1: объединённые fixture routes и новый clan-release-review:
   все staged поверхности вместе, RU/EN, 320 и 390px, local style preview, неизменные
   данные contest и отсутствие RPC. Не маршрут рабочего приложения.
-- test:clans содержит объединение всех восьми тестов, два PG17 workflow независимы.
+- test:clans содержит объединение всех восьми тестов. Два PG17 workflow, включая дополнительный combined сценарий: реальные staged схемы земель, дипломатии, Stars и косметики в одной disposable БД. Покупка/выбор/возврат не меняют land/contest/season/legacy state; завершение союза не меняет style ledger.
 
 ## Ворота и последовательность
 1. Exact SHA full CI, оба PG17 workflow, этапы stage1/экономика/сохранения.

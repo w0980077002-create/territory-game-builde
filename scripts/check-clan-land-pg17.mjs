@@ -809,6 +809,56 @@ try {
   console.log('PG17 PASS: allied matchmaking preserves normal match for non-allied clans');
   console.log('PG17 PASS: collective goals and historical achievements derive only from authoritative clan evidence');
   console.log('PG17 PASS: fair scoring (both sides, one pair/day), archived hall, allied lock/lifecycle, and existing war/fort regressions');
+
+  // Combined review only: install the second staged product on the same disposable
+  // database AFTER actual territory lifecycle fixtures. No production grants.
+  await admin.query(`CREATE ROLE service_role; CREATE SCHEMA territory_private;
+    GRANT USAGE ON SCHEMA territory_private TO authenticated,service_role;
+    ALTER TABLE public.players ADD COLUMN telegram_id bigint, ADD COLUMN last_seen_at timestamptz DEFAULT now();`);
+  await q(admin,'UPDATE public.players SET telegram_id=9001 WHERE id=$1',[K]);
+  const stoneSource=read('supabase/staged/territory_dark_stones_20261030.sql');
+  await admin.query(stoneSource.slice(0,stoneSource.indexOf('-- The player')));
+  for(const file of ['territory_stars_v1.sql','territory_clan_style_lab.sql','territory_clan_style_stars_bridge_lab.sql'])
+    await admin.query(read('supabase/staged/'+file));
+  assert.equal((await q(admin,"SELECT has_function_privilege('authenticated','public.territory_clan_style_order_v1(text,uuid)','EXECUTE') AS ok"))[0].ok,false);
+  assert.equal((await q(admin,"SELECT has_function_privilege('service_role','public.territory_stars_dispatch_payment_v2(text,uuid,bigint,text,int,text)','EXECUTE') AS ok"))[0].ok,false);
+  await admin.query(`GRANT USAGE ON SCHEMA territory_clan_style_lab TO authenticated;
+    GRANT EXECUTE ON FUNCTION territory_clan_style_lab.select_style(uuid,text,text,bigint) TO authenticated;
+    GRANT EXECUTE ON FUNCTION public.territory_clan_style_order_v1(text,uuid),public.territory_clan_style_snapshot_v1() TO authenticated;
+    GRANT EXECUTE ON FUNCTION public.territory_clan_style_precheckout_v1(uuid,bigint,text,int,text),
+      public.territory_stars_dispatch_payment_v2(text,uuid,bigint,text,int,text),
+      public.territory_stars_dispatch_refund_v2(text,bigint,text,int,text) TO service_role;
+    UPDATE territory_clan_style_lab.settings SET sales_enabled=true;`);
+  async function combinedRpc(role,actor,sql,args=[]){
+    if(role==='authenticated')await beginActor(second,actor);
+    else {await second.query('BEGIN');await second.query('SET LOCAL ROLE service_role');}
+    try{const rows=await q(second,sql,args);await second.query('COMMIT');return rows[0].value;}
+    catch(e){await second.query('ROLLBACK');throw e;}
+  }
+  const frozenRows=async(schema,tables)=>Object.fromEntries(await Promise.all(tables.map(async t=>[t,await q(admin,'SELECT to_jsonb(r) AS row FROM '+schema+'.'+t+' r ORDER BY to_jsonb(r)::text')])));
+  const landRows=()=>frozenRows('territory_clan_land_lab',['regions','receipts','contests','alliances','fortification_builds','season_ledger','season_scored_pairs']);
+  const styleRows=()=>frozenRows('territory_clan_style_lab',['orders','appearance','selection_receipts','payment_review']);
+  const territoryBefore=await landRows(),coreCombinedBefore=await snapshotCore();
+  const stonesBefore=await q(admin,'SELECT * FROM territory_private.dark_stones_v1');
+  const buyerOrder=await combinedRpc('authenticated',K,'SELECT public.territory_clan_style_order_v1($1,$2) AS value',['banner_sun',id(401)]);
+  assert.equal(buyerOrder.amount,100);
+  assert.equal(await combinedRpc('service_role',null,'SELECT public.territory_clan_style_precheckout_v1($1,$2,$3,$4,$5) AS value',[buyerOrder.orderId,9001,'XTR',100,'combined-checkout']),true);
+  assert.deepEqual(await combinedRpc('service_role',null,'SELECT public.territory_stars_dispatch_payment_v2($1,$2,$3,$4,$5,$6) AS value',['clan_style',buyerOrder.orderId,9001,'XTR',100,'combined-charge']),{state:'paid'});
+  assert.equal(Number(await combinedRpc('authenticated',K,'SELECT territory_clan_style_lab.select_style($1,$2,$3,$4) AS value',[id(402),'banner','banner_sun',0])),1);
+  assert.deepEqual(await landRows(),territoryBefore,'Cosmetics must not mutate any territory/war/season row');
+  assert.deepEqual(await snapshotCore(),coreCombinedBefore);
+  assert.deepEqual(await q(admin,'SELECT * FROM territory_private.dark_stones_v1'),stonesBefore);
+  const styleBefore=await styleRows();
+  assert.equal((await end(K,id(344))).value,'ended');
+  assert.deepEqual(await styleRows(),styleBefore,'Diplomacy must not mutate cosmetic ownership or orders');
+  const landAfterAlliance=await landRows();
+  assert.deepEqual(await combinedRpc('service_role',null,'SELECT public.territory_stars_dispatch_refund_v2($1,$2,$3,$4,$5) AS value',['combined-charge',9001,'XTR',100,null]),{state:'refunded'});
+  const fallback=await combinedRpc('authenticated',K,'SELECT public.territory_clan_style_snapshot_v1() AS value');
+  assert.equal(fallback.appearance.banner,null);assert.equal(fallback.appearance.revision,2);
+  assert.deepEqual(await landRows(),landAfterAlliance,'Refund must not modify territory state');
+  assert.deepEqual(await q(admin,'SELECT * FROM territory_private.dark_stones_v1'),stonesBefore);
+  assert.deepEqual(await snapshotCore(),coreCombinedBefore);
+  console.log('PG17 PASS: combined land/season + Stars purchase/equip/refund in one schema; diplomacy leaves cosmetic ledger intact');
 } finally {
   // Closing each session rolls back its transaction even on assertion failure.
   await Promise.allSettled(clients.map(c=>c.end()));
