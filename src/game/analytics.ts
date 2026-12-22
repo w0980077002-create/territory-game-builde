@@ -45,8 +45,9 @@ export function installDay(firstDay: number, now = Date.now()): number {
 }
 
 /** Enumerated entry channel. Referral codes themselves are never sent. */
-export function entrySource(startParam: unknown): 'referral' | 'direct' | 'other' {
+export function entrySource(startParam: unknown): 'referral' | 'direct' | 'reminder' | 'other' {
   if (typeof startParam !== 'string' || startParam === '') return 'direct';
+  if (startParam === 'reminder') return 'reminder';
   return /^ref_[a-f0-9]{14}$/.test(startParam) ? 'referral' : 'other';
 }
 
