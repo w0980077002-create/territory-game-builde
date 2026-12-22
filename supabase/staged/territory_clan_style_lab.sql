@@ -113,7 +113,7 @@ BEGIN
   INSERT INTO territory_clan_style_lab.orders(operation_id,clan_id,payer,telegram_id,sku,amount,state,expires_at)
     VALUES(p_op,c,auth.uid(),tg,p_sku,cost,'pending',clock_timestamp()+interval '15 minutes') RETURNING * INTO o;
  END IF;
- RETURN jsonb_build_object('order_id',o.id,'amount',o.amount,'currency','XTR','state',o.state,'payload','clan-style-lab:'||o.id);
+ RETURN jsonb_build_object('order_id',o.id,'amount',o.amount,'currency','XTR','state',o.state,'payload','clan-style-v1:'||o.id);
 END $f$;
 
 CREATE FUNCTION territory_clan_style_lab.precheckout(p_order uuid,p_tg bigint,p_currency text,p_amount int)

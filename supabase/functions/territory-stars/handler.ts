@@ -27,7 +27,7 @@ function orderFromPayload(payload: unknown, prefix = 'territory:') {
   if (typeof payload !== 'string' || !payload.startsWith(prefix)) return null;
   const id = payload.slice(prefix.length); return uuid.test(id) ? id : null;
 }
-const stylePrefix = 'clan-style-lab:';
+const stylePrefix = 'clan-style-v1:';
 const stylePayload = (payload: unknown) => orderFromPayload(payload, stylePrefix);
 async function boundedBody(request: Request): Promise<string> {
   const advertised = request.headers.get('content-length');

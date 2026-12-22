@@ -21,9 +21,13 @@ await db.exec(`
 `);
 const stones=readFileSync('supabase/staged/territory_dark_stones_20261030.sql','utf8');
 await db.exec(stones.slice(0,stones.indexOf('-- The player')));
-for(const f of ['territory_stars_v1.sql','territory_clan_style_lab.sql','territory_clan_style_stars_bridge_lab.sql'])await db.exec(readFileSync('supabase/staged/'+f,'utf8'));
+const release=process.argv.includes('--release');
+const apply=f=>db.exec(readFileSync('supabase/staged/'+f,'utf8'));
+await apply('territory_stars_v1.sql');
+if(release)await apply('territory_clan_style_release_prepare_v1.sql');
+else for(const f of ['territory_clan_style_lab.sql','territory_clan_style_stars_bridge_lab.sql'])await apply(f);
 const q=(s,p=[])=>db.query(s,p).then(r=>r.rows);
-const lab='territory_clan_style_lab';
+const lab=release?'territory_clan_style_v1':'territory_clan_style_lab';
 async function rpc(role,uid,name,args={}){
  await db.exec('SET ROLE '+role);await db.query("SELECT set_config('test.uid',$1,false)",[uid??'']);
  try{const keys=Object.keys(args);return (await q('SELECT public.'+name+'('+keys.map((k,i)=>k+' => $'+(i+1)).join(',')+') r',keys.map(k=>args[k])))[0].r;}
@@ -51,14 +55,33 @@ const refund=(p,tgId,amount,charge,config=deps)=>send({message:{from:{id:tgId},r
 const catalog=async(uid=a)=>(await send({action:'clan_style_catalog'},{uid})).body;
 const status=async(id,uid=a)=>(await send({action:'clan_style_status',orderId:id},{uid})).body.state;
 try{
+ if(release){
+  // Phase A has no legacy trigger, no receipt route and no sales capability.
+  assert.equal((await q("SELECT count(*)::int n FROM pg_trigger WHERE tgname='style_guard_stones_charge'"))[0].n,0);
+  assert.equal((await rpc('authenticated',b,'territory_clan_style_snapshot_v1')).sales_enabled,false);
+  await assert.rejects(rpc('anon',a,'territory_clan_style_snapshot_v1'),/permission denied/);
+  await assert.rejects(rpc('authenticated',b,'territory_clan_style_order_v1',{p_sku:'banner_sun',p_operation:randomUUID(),p_clan:cb}),/does not exist/);
+  await assert.rejects(db.exec(`UPDATE ${lab}.settings SET sales_enabled=true`),/check constraint/);
+  const selection=await rpc('authenticated',b,'territory_clan_style_select_v1',{p_clan:cb,p_operation:randomUUID(),p_slot:'crest',p_sku:'crest_iron',p_revision:0});
+  assert.equal(selection.appearance.crest,'crest_iron');
+  await apply('territory_clan_style_release_route_v1.sql');
+  assert.equal((await q("SELECT count(*)::int n FROM pg_trigger WHERE tgname='style_guard_stones_charge'"))[0].n,1);
+  assert.equal((await q(`SELECT routing_ready,sales_enabled FROM ${lab}.settings`))[0].routing_ready,true);
+  assert.equal((await catalog()).sales_enabled,false);
+  await assert.rejects(rpc('authenticated',a,'territory_stars_dispatch_refund_v2',{p_charge:'x',p_telegram:11,p_currency:'XTR',p_amount:100,p_payload:null}),/permission denied/);
+  await assert.rejects(rpc('anon',a,'territory_clan_style_select_v1',{p_clan:ca,p_operation:randomUUID(),p_slot:'crest',p_sku:'crest_iron',p_revision:0}),/permission denied/);
+ }else{
  await assert.rejects(rpc('authenticated',a,'territory_clan_style_snapshot_v1'),/permission denied/);
  await assert.rejects(rpc('authenticated',a,'territory_clan_style_select_v1',{p_clan:ca,p_operation:randomUUID(),p_slot:'crest',p_sku:'crest_iron',p_revision:0}),/permission denied/);
  await assert.rejects(raw('territory_stars_dispatch_refund_v2',{p_charge:'x',p_telegram:11,p_currency:'XTR',p_amount:100,p_payload:null}),/permission denied/);
  await db.exec(`GRANT EXECUTE ON FUNCTION public.territory_clan_style_snapshot_v1(),public.territory_clan_style_order_v1(text,uuid,uuid),public.territory_clan_style_select_v1(uuid,uuid,text,text,bigint),public.territory_clan_style_status_v1(uuid) TO authenticated;
  GRANT EXECUTE ON FUNCTION public.territory_clan_style_precheckout_v1(uuid,bigint,text,int,text),public.territory_stars_dispatch_payment_v2(text,uuid,bigint,text,int,text),public.territory_stars_dispatch_refund_v2(text,bigint,text,int,text) TO service_role;`);
+ }
  const players=await q('SELECT * FROM public.players ORDER BY id'),clans=await q('SELECT * FROM public.clans ORDER BY id');
  assert.equal((await invoice('banner_sun')).status,503);
- await db.exec(`UPDATE ${lab}.settings SET sales_enabled=true; UPDATE territory_private.stars_catalog_v1 SET active=true;`);
+ if(release)await apply('territory_clan_style_release_enable_v1.sql');
+ else await db.exec(`UPDATE ${lab}.settings SET sales_enabled=true`);
+ await db.exec('UPDATE territory_private.stars_catalog_v1 SET active=true;');
  const routeOff={...deps,clanStyleRoutingEnabled:false},salesOff={...deps,clanStylePurchasesEnabled:false};
  assert.equal((await invoice('banner_sun',a,true,routeOff)).status,503);
  assert.equal((await invoice('banner_sun',a,true,salesOff)).status,503);
@@ -68,7 +91,7 @@ try{
  const select=(sku,revision,operationId=randomUUID())=>send({action:'clan_style_select',clanId:ca,slot:'banner',sku,revision,operationId});
  assert.equal((await select('banner_sun',0)).status,503);
  const st=await invoice('banner_sun');assert.equal(st.status,200);
- const p=payload();assert.equal(p,'clan-style-lab:'+st.body.orderId);
+ const p=payload();assert.equal(p,'clan-style-v1:'+st.body.orderId);
  assert.equal(tg.at(-1).args.prices[0].amount,100);
  assert.equal(await status(st.body.orderId,b),'unknown');
  assert.equal(await pre(p,22,100),false);
@@ -77,10 +100,16 @@ try{
  assert.equal(await pre(p,11,100,'query1'),true);
  assert.equal(await pre(p,11,100,'query1'),true);
  assert.equal(await pre(p,11,100,'query2'),false);
+ if(release){
+  await apply('territory_clan_style_release_pause_v1.sql');
+  assert.equal((await catalog()).sales_enabled,false);
+  assert.equal((await invoice('capital_citadel')).status,503);
+ }
  assert.equal((await payment(p,11,100,'style-charge',routeOff)).status,503);
  assert.equal((await payment(p,11,100,'style-charge',salesOff)).status,200);
  assert.equal((await payment(p,11,100,'style-charge',salesOff)).status,200);
  assert.equal(await status(st.body.orderId),'paid');
+ if(release)await apply('territory_clan_style_release_enable_v1.sql');
  assert.equal((await catalog()).items.find(i=>i.sku==='banner_sun').owned,true);
  assert.equal((await catalog(b)).items.find(i=>i.sku==='banner_sun').owned,false);
  const opSelect=randomUUID();
@@ -114,11 +143,11 @@ try{
  assert.equal((await payment(latep,11,200,'early-refund')).status,200);
  assert.equal(await status(late.body.orderId),'review');
  assert.equal((await catalog()).items.find(i=>i.sku==='capital_citadel').owned,false);
- assert.equal((await payment('clan-style-lab:'+randomUUID(),11,100,'unknown-order')).status,200);
+ assert.equal((await payment('clan-style-v1:'+randomUUID(),11,100,'unknown-order')).status,200);
  assert.ok((await q(`SELECT count(*)::int n FROM ${lab}.payment_review`))[0].n>=5);
  assert.equal((await refund(lp,11,150,'stone-charge')).status,200);
  assert.equal((await q('SELECT state FROM territory_private.stars_orders_v1 WHERE id=$1',[stone.body.orderId]))[0].state,'refunded');
  assert.deepEqual(await q('SELECT * FROM public.players ORDER BY id'),players);
  assert.deepEqual(await q('SELECT * FROM public.clans ORDER BY id'),clans);
- console.log('Clan Stars bridge PASS: HTTP+SQL, disabled paths, query binding, legacy/appearance charge isolation, durable review, out-of-order refund and no legacy player/clan changes');
+ console.log((release?'Production release candidate':'Clan Stars bridge')+' PASS: HTTP+SQL, disabled paths, query binding, legacy/appearance charge isolation, durable review, out-of-order refund and no legacy player/clan changes');
 }finally{await db.close();}

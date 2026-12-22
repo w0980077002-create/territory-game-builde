@@ -87,13 +87,13 @@ RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $f$
 DECLARE o territory_clan_style_lab.orders%ROWTYPE; c uuid; payload text; result text;
 BEGIN
  IF p_charge IS NULL OR length(p_charge) NOT BETWEEN 1 AND 256 OR p_product IS NULL OR p_product NOT IN('stones','clan_style') OR p_order IS NULL THEN RAISE EXCEPTION 'invalid_receipt'; END IF;
- payload:=CASE p_product WHEN 'stones' THEN 'territory:' ELSE 'clan-style-lab:' END||p_order;
+ payload:=CASE p_product WHEN 'stones' THEN 'territory:' ELSE 'clan-style-v1:' END||p_order;
  PERFORM pg_advisory_xact_lock(hashtextextended('stars-charge:'||p_charge,0));
  IF p_product='stones' THEN
   IF EXISTS(SELECT 1 FROM territory_private.stars_orders_v1 WHERE charge_id=p_charge AND id=p_order) THEN
    RETURN public.territory_stars_fulfill_v1(p_order,p_telegram,p_currency,p_amount,p_charge); END IF;
   IF EXISTS(SELECT 1 FROM territory_clan_style_lab.orders WHERE charge=p_charge)
-   OR EXISTS(SELECT 1 FROM territory_clan_style_lab.payment_review r WHERE r.charge=p_charge AND (r.kind='refund' OR r.payload LIKE 'clan-style-lab:%'))
+   OR EXISTS(SELECT 1 FROM territory_clan_style_lab.payment_review r WHERE r.charge=p_charge AND (r.kind='refund' OR r.payload LIKE 'clan-style-v1:%'))
    THEN RETURN territory_clan_style_lab.review_event('payment',p_charge,payload,p_telegram,p_currency,p_amount,'cross_product_or_prior_review'); END IF;
   RETURN public.territory_stars_fulfill_v1(p_order,p_telegram,p_currency,p_amount,p_charge);
  END IF;
@@ -126,7 +126,7 @@ BEGIN
  PERFORM pg_advisory_xact_lock(hashtextextended('stars-charge:'||p_charge,0));
  SELECT * INTO o FROM territory_clan_style_lab.orders WHERE charge=p_charge;
  IF FOUND THEN
-  IF (p_payload IS NOT NULL AND p_payload<>'clan-style-lab:'||o.id) OR o.telegram_id IS DISTINCT FROM p_telegram OR o.amount IS DISTINCT FROM p_amount OR p_currency IS DISTINCT FROM 'XTR'
+  IF (p_payload IS NOT NULL AND p_payload<>'clan-style-v1:'||o.id) OR o.telegram_id IS DISTINCT FROM p_telegram OR o.amount IS DISTINCT FROM p_amount OR p_currency IS DISTINCT FROM 'XTR'
    THEN RETURN territory_clan_style_lab.review_event('refund',p_charge,p_payload,p_telegram,p_currency,p_amount,'refund_mismatch'); END IF;
   result:=territory_clan_style_lab.refund(p_charge,p_telegram,p_currency,p_amount);
   RETURN jsonb_build_object('state',result);

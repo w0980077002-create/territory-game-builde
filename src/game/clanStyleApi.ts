@@ -7,7 +7,17 @@ async function call(body:Record<string,unknown>){
  if(error||!object(data))throw new Error('style_unavailable');
  return data;
 }
-export const fetchClanStyleCatalog=()=>call({action:'clan_style_catalog'});
+// The free workshop can run independently of the payment router. Direct RPC
+// responses are NEVER sufficient to advertise a paid item as purchasable.
+async function freeRpc(name:string,args:Record<string,unknown>={}){
+ const {data,error}=await supabase.rpc(name,args);
+ if(error||!object(data))throw new Error('style_unavailable');
+ return {...data,sales_enabled:false};
+}
+export async function fetchClanStyleCatalog(){
+ try{return await call({action:'clan_style_catalog'});}
+ catch{return freeRpc('territory_clan_style_snapshot_v1');}
+}
 export async function requestClanStyleInvoice(clanId:string,sku:string,operationId:string){
  if(!uuid.test(clanId)||!uuid.test(operationId)||!['crest_royal','banner_sun','capital_citadel'].includes(sku))throw new Error('invalid_style_order');
  const data=await call({action:'clan_style_invoice',clanId,sku,operationId});
@@ -25,5 +35,6 @@ export async function fetchClanStyleStatus(orderId:string){
 
 export async function selectClanStyle(clanId:string,slot:'crest'|'banner'|'capital',sku:string|null,revision:number,operationId:string){
  if(!uuid.test(clanId)||!uuid.test(operationId)||!Number.isSafeInteger(revision)||revision<0)throw new Error('invalid_style_selection');
- return call({action:'clan_style_select',clanId,slot,sku,revision,operationId});
+ try{return await call({action:'clan_style_select',clanId,slot,sku,revision,operationId});}
+ catch{return freeRpc('territory_clan_style_select_v1',{p_clan:clanId,p_operation:operationId,p_slot:slot,p_sku:sku,p_revision:revision});}
 }

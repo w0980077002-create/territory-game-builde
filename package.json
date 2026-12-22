@@ -47,7 +47,7 @@
     "test:admin-mail": "node scripts/check-admin-mail.mjs && node scripts/check-admin-mail-reward-art.mjs && node scripts/check-mail-history.mjs && node scripts/check-halloween-final-mail-visibility.mjs",
     "test:elixir-expiry": "node scripts/check-elixir-expiry.mjs",
     "test:admin-geography": "node scripts/check-admin-geography.mjs",
-    "test:clans": "node scripts/check-clans.mjs && node scripts/check-clan-capital.mjs && node scripts/check-clan-land-lab.mjs && node scripts/check-clan-land-preview.mjs && node scripts/check-clan-expansion-preview.mjs && node scripts/check-clan-style-lab.mjs && node scripts/check-clan-style-preview.mjs && node scripts/check-clan-style-stars-bridge.mjs",
+    "test:clans": "node scripts/check-clans.mjs && node scripts/check-clan-capital.mjs && node scripts/check-clan-land-lab.mjs && node scripts/check-clan-land-preview.mjs && node scripts/check-clan-expansion-preview.mjs && node scripts/check-clan-style-lab.mjs && node scripts/check-clan-style-preview.mjs && node scripts/check-clan-style-stars-bridge.mjs && node scripts/check-clan-style-stars-bridge.mjs --release",
     "test:seasons": "node scripts/check-weekly-seasons.mjs && node scripts/check-season-admin-api.mjs",
     "test:arena-prizes": "node scripts/check-arena-potion-cooldown.mjs && node scripts/check-arena-auto-prizes.mjs && node scripts/check-arena-prizes-ui.mjs && node scripts/check-arena-bot-leaderboard.mjs",
     "test:stage1": "npm run test:clans && npm run test:stage5 && npm run test:seasons",

@@ -51,7 +51,7 @@ fixture-маршруты, повторить CI; draft независим от �
 precheckout, по умолчанию false, также требует TERRITORY_STARS_ENABLED и DB sales_enabled).
 При остановке продаж НЕ выключать routing и НЕ удалять таблицы: доставка и возвраты
 ранее одобренных оплат продолжаются. До production никакого запуска флагов.
-Старый маршрут по умолчанию сохраняет прежние RPC; новый namespace clan-style-lab:
+Старый маршрут по умолчанию сохраняет прежние RPC; новый namespace clan-style-v1:
 не может попасть в Dark Stones. Shared advisory charge lock, два guard trigger,
 диспетчер payment/refund, durable review для неизвестной/противоречивой квитанции.
 Refund с отсутствующим payload находит владельца charge; неизвестный legacy/no-payload
