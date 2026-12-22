@@ -2,6 +2,7 @@ import { refreshGoose } from '@/game/goose/api';
 import { refreshFortuneVip } from '@/game/fortuneVip';
 import { captureGameEvent, noteStarterProgress } from '@/game/analytics';
 import { getStarterDoneIds } from '@/game/starterJourney';
+import { lockedMessage, lockedSections, openedMessage, type GatedSection } from '@/game/sectionUnlocks';
 import { Suspense, lazy, useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useAuth, type AuthUser } from '@/game/auth';
@@ -43,7 +44,7 @@ import { MaintenanceScreen, BannedScreen } from '@/components/ServiceScreens';
 import { useLive, useLiveSync, fetchMaintenance } from '@/game/live';
 import { useStore } from '@/game/store';
 import { isVerifiedAdmin } from '@/admin/api';
-import { ChevronLeft, Send, Wrench, Smartphone, BellRing } from 'lucide-react';
+import { ChevronLeft, Send, Wrench, Smartphone, BellRing, Lock } from 'lucide-react';
 import { useLanguage } from '@/game/i18n';
 import { WoodenPlaque } from '@/components/ui/WoodenPlaque';
 import { useGatherReady } from '@/game/gatherNotice';
@@ -224,6 +225,7 @@ function GameShell({ user, isAdmin }: { user: AuthUser; isAdmin: boolean }) {
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved');
   const live = useStore(useLive);
   const game = useStore(useGame);
+  const arenaRecord = useStore(useArena);
   const [socialClaims, setSocialClaims] = useState<SocialStatus | null>(null);
   const [eventDailyOpen, setEventDailyOpen] = useState(false);
   const [leaderboardInitialTab, setLeaderboardInitialTab] = useState<'rating' | 'season'>('rating');
@@ -262,6 +264,21 @@ function GameShell({ user, isAdmin }: { user: AuthUser; isAdmin: boolean }) {
   useEffect(() => {
     if (loaded) noteStarterProgress(starterDone ? starterDone.split(',') : []);
   }, [loaded, starterDone]);
+
+  // Sections open one by one for a new hero. Announce them once the fight is
+  // left, never over combat. The loaded save is the silent baseline.
+  const lockedNow = loaded ? lockedSections(game, arenaRecord) : {};
+  const lockedKey = Object.keys(lockedNow).join(',');
+  const lockedBefore = useRef<string | null>(null);
+  useEffect(() => {
+    if (!loaded || screen === 'battle') return;
+    const before = lockedBefore.current;
+    lockedBefore.current = lockedKey;
+    if (!before || before === lockedKey) return;
+    const still = lockedKey.split(',');
+    const opened = before.split(',').filter(section => !still.includes(section)) as GatedSection[];
+    if (opened.length) setToast({ id: Date.now(), text: openedMessage(opened, language === 'en') });
+  }, [loaded, lockedKey, screen, language]);
 
 
   // Preload only when the device has spare resources. On budget Telegram
@@ -504,7 +521,13 @@ function GameShell({ user, isAdmin }: { user: AuthUser; isAdmin: boolean }) {
   const navActive: NavId = screen === 'runes' ? 'map' : screen === 'hall-play' ? 'games' : screen === 'arena' ? 'battle' : sub ? 'city' : (screen as NavId);
   const slotImmersive = screen === 'hall-play' && hallGame === 'slots';
 
+  const lockText = (id: string) => {
+    const missing = lockedNow[id as GatedSection];
+    return missing ? lockedMessage(id as GatedSection, missing, language === 'en') : undefined;
+  };
   const goNav = (id: NavId) => {
+    const closed = lockText(id);
+    if (closed) { notify(closed); return; }
     if (id === 'battle') setBattleView('campaign');
     if (id === 'hero') setHeroTrainingOpen(false);
     setScreen(id);
@@ -709,14 +732,15 @@ function GameShell({ user, isAdmin }: { user: AuthUser; isAdmin: boolean }) {
         <nav className="territory-desktop-quicknav shrink-0" aria-label={language === 'en' ? 'Quick access' : 'Быстрый доступ'}>
           {[
             { id: 'arena', icon: '/ic-arena-viking.webp', label: translate('arena'), action: () => setScreen('arena') },
-            { id: 'trial', icon: '/ic-trials.webp', label: translate('trials'), action: () => { setBattleView('trial'); setAutoStart(false); setScreen('battle'); } },
+            { id: 'trials', icon: '/ic-trials.webp', label: translate('trials'), action: () => { setBattleView('trial'); setAutoStart(false); setScreen('battle'); } },
             { id: 'quests', icon: '/ic-quests.webp', label: translate('quests'), action: () => setScreen('quests') },
             { id: 'shop', icon: '/ic-shop.webp', label: translate('shop'), action: () => setScreen('shop') },
             { id: 'forge', icon: '/ic-forge.webp', label: translate('forge'), action: () => openForge() },
             { id: 'professions', icon: '/ic-professions-viking.webp', label: translate('professions'), action: () => setScreen('professions') },
           ].map((item) => (
-            <button type="button" key={item.id} disabled={battleLocked} onClick={item.action}
-              aria-label={item.label} title={item.label}>
+            <button type="button" key={item.id} disabled={battleLocked} data-locked={lockText(item.id) ? 'true' : undefined}
+              onClick={() => { const closed = lockText(item.id); if (closed) notify(closed); else item.action(); }}
+              aria-label={lockText(item.id) ?? item.label} title={item.label}>
               <img src={item.icon} alt="" draggable={false} />
               <span>{item.label}</span>
             </button>
@@ -738,7 +762,8 @@ function GameShell({ user, isAdmin }: { user: AuthUser; isAdmin: boolean }) {
                 onFocus={() => { void preloadSection(t.id); }}
                 onClick={() => goNav(t.id)}
                 aria-current={active ? 'page' : undefined}
-                aria-label={t.id === 'map' && gatherReady ? `${tNav(translate, t.label)} — ${language === 'en' ? 'resources ready' : 'ресурсы готовы'}` : tNav(translate, t.label)}
+                data-locked={lockText(t.id) ? 'true' : undefined}
+                aria-label={lockText(t.id) ? lockText(t.id) : t.id === 'map' && gatherReady ? `${tNav(translate, t.label)} — ${language === 'en' ? 'resources ready' : 'ресурсы готовы'}` : tNav(translate, t.label)}
                 className={`nav-btn relative disabled:opacity-40 disabled:cursor-not-allowed ${
                   center
                     ? `-mt-3 h-[70px] ${active ? 'border-sky-300/75 bg-gradient-to-b from-sky-600/60 to-[#0d1a33] ring-2 ring-sky-300/70 shadow-[0_0_14px_rgba(56,189,248,0.35)]' : 'border-amber-700/40 bg-gradient-to-b from-[#644126] to-[#312116] shadow-[inset_0_1px_0_rgba(255,222,157,0.25)]'}`
@@ -753,7 +778,8 @@ function GameShell({ user, isAdmin }: { user: AuthUser; isAdmin: boolean }) {
                   draggable={false}
                   className={`object-contain transition-transform duration-200 ${center ? 'w-10 h-10' : t.id === 'hero' || t.id === 'map' ? 'w-9 h-9' : 'w-8 h-8'} ${active ? 'scale-110' : ''} `}
                 />
-                {t.id === 'map' && gatherReady && (
+                {lockText(t.id) && <span aria-hidden="true" className="section-lock"><Lock className="w-2.5 h-2.5" strokeWidth={3} /></span>}
+                {t.id === 'map' && gatherReady && !lockText(t.id) && (
                   <span aria-hidden="true" className="absolute right-0 top-0 w-4 h-4 rounded-full bg-emerald-500 border border-emerald-200 flex items-center justify-center shadow-[0_0_10px_rgba(52,211,153,0.9)] animate-pulse">
                     <BellRing className="w-2.5 h-2.5 text-white" />
                   </span>
@@ -782,7 +808,7 @@ function GameShell({ user, isAdmin }: { user: AuthUser; isAdmin: boolean }) {
       )}
 
       {toast && (
-        <div key={toast.id} className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-[84px] z-[60] w-[calc(100%-32px)] max-w-sm rounded-xl border border-amber-400/40 bg-[#1a1610]/95 px-3 py-2 text-center text-xs font-semibold text-amber-50 shadow-2xl animate-sheet-up">
+        <div key={toast.id} className={`pointer-events-none absolute left-1/2 -translate-x-1/2 ${screen === 'city' ? 'bottom-[206px]' : 'bottom-[84px]'} z-[60] w-[calc(100%-32px)] max-w-sm rounded-xl border border-amber-400/40 bg-[#1a1610]/95 px-3 py-2 text-center text-xs font-semibold text-amber-50 shadow-2xl animate-sheet-up`}>
           {toast.text}
         </div>
       )}

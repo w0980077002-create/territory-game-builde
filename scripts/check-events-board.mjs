@@ -60,7 +60,7 @@ assert.match(app,/const EventsScreen = lazy\(/,'Lazy-load Events instead of addi
 assert.match(app,/<EventsScreen onNavigate=\{setScreen\} onDaily=\{\(\) => setEventDailyOpen\(true\)\} onSeason=/);
 assert.match(app,/setLeaderboardInitialTab\('season'\); setScreen\('leaderboard'\)/,'Champion card must open the season tab directly');
 assert.match(app,/\{eventDailyOpen && <DailySheet/,'Events daily gift must open the genuine existing reward sheet');
-assert.match(home,/label=\{t\('events'\)\} badge=\{questAlerts\.readyCount > 0\} onClick=\{\(\) => onOpen\('events'\)\}/,'The Events button must be live on the home city');
+assert.match(home,/label=\{t\('events'\)\} badge=\{questAlerts\.readyCount > 0\} locked=\{lockText\('events'\)\} onClick=\{gated\('events', \(\) => onOpen\('events'\)\)\}/,'The Events button must be live on the home city');
 assert.match(quests,/const action = questAction\(q, language === 'en'\)/,'Existing quests should deep-link into gameplay');
 assert.match(quests,/onNavigate\(action\.destination\)/);
 assert.match(screen,/Promise\.allSettled\(checks\)/,'Live cards must tolerate partial backend failures');
