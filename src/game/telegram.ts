@@ -20,6 +20,8 @@ interface TelegramWebApp {
   ready: () => void;
   expand: () => void;
   close: () => void;
+  /** Telegram Mini Apps 6.9+: asks the player to let the bot send messages. */
+  requestWriteAccess?: (callback?: (granted: boolean) => void) => void;
   openTelegramLink?: (url: string) => void;
   /** Telegram Mini Apps 8.0+: user-confirmed bot-prepared photo/card share. */
   shareMessage?: (messageId: string, callback?: (sent: boolean) => void) => void;

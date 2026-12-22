@@ -35,14 +35,17 @@ export const MAIL=[];
 export const claimDaily=()=>null;
 export const claimMail=()=>null;
 export const dailyStatus=()=>({claimedToday:false,dayIndex:0});`;
-const mocks = {'actions':mockActions,'live':mockLive,'progression':mockProgression};
+const mockReminders = `let state=window.__reminders??'unavailable';
+export const askWriteAccess=async()=>window.__write!==false;
+export const botReminders=async action=>action==='status'?state:(state=action);`;
+const mocks = {'botReminders':mockReminders,'actions':mockActions,'live':mockLive,'progression':mockProgression};
 const output = await build({
   stdin:{contents:entry,resolveDir:resolve('.'),loader:'tsx'},
   bundle:true,write:false,outdir:'/tmp/territory-comfort',format:'iife',jsx:'automatic',
   alias:{'@':resolve('src')},
   define:{'import.meta.env.BASE_URL':JSON.stringify('/'),'process.env.NODE_ENV':'"production"'},
   plugins:[{name:'no-live-transport',setup(b){
-    b.onResolve({filter:/(?:^@\/game\/|\/game\/)(actions|live|progression)(?:\.ts)?$/},args=>({path:args.path.match(/(actions|live|progression)(?:\.ts)?$/)[1],namespace:'comfort-fixture'}));
+    b.onResolve({filter:/(?:^@\/game\/|\/game\/)(actions|live|progression|botReminders)(?:\.ts)?$/},args=>({path:args.path.match(/(actions|live|progression|botReminders)(?:\.ts)?$/)[1],namespace:'comfort-fixture'}));
     b.onLoad({filter:/.*/,namespace:'comfort-fixture'},args=>({contents:mocks[args.path],loader:'js',resolveDir:resolve('.')}));
   }}],
 });
