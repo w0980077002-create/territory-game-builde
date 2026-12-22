@@ -70,6 +70,10 @@ with sync_playwright() as p:
             expect(page.get_by_role('heading',name='Land fortifications' if english else 'Укрепления земель')).to_be_visible()
             expect(page.get_by_role('heading',name='Territorial season' if english else 'Территориальный сезон')).to_be_visible()
             expect(page.get_by_text('Points: 6' if english else 'Очки: 6',exact=True)).to_be_visible()
+            expect(page.get_by_role('heading',name='Season clan objectives' if english else 'Цели клана на сезон')).to_be_visible()
+            expect(page.get_by_role('progressbar',name='Distinct rivals' if english else 'Разные соперники')).to_have_attribute('aria-valuenow','2')
+            expect(page.get_by_role('heading',name='Clan achievements' if english else 'Клановые достижения')).to_be_visible()
+            expect(page.get_by_text('Fortress master' if english else 'Мастер крепостей',exact=True)).to_be_visible()
             assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
             assert page.locator('main button,main a,main form').count()==0
             assert page.evaluate('window.__uiCalls.length===0')

@@ -581,6 +581,8 @@ try {
   const beginFort=(actor,op,region,rev=1)=>expCall(second,actor,'begin_fortification',[op,region,rev]);
   const completeFort=(actor,op)=>expCall(second,actor,'complete_fortification',[op]);
   const expSnapshot=async(actor,season=998)=>(await expCall(second,actor,'expansion_snapshot',[season])).value;
+  assert.equal((await expSnapshot(K)).goals,null);
+  assert.deepEqual((await expSnapshot(K)).titles,{first_capture:false,first_defense:false,fortress:false,season_veteran:false});
   const stablePlayers=await q(admin,'SELECT * FROM public.players ORDER BY id');
   const stableClans=await q(admin,'SELECT * FROM public.clans ORDER BY id');
   assert.equal((await runActor(first,K,id(321),'lab_north')).value?.owner_clan_id,CK);
@@ -655,6 +657,8 @@ try {
   }
   err(await beginFort(K,id(334),'lab_north'),'land_fort_max');
   assert.equal((await expSnapshot(K)).fortifications.find(x=>x.region_id==='lab_north').level,3);
+  assert.equal((await expSnapshot(K)).titles.fortress,true);
+  assert.equal((await expSnapshot(L)).titles.fortress,false);
   assert.equal((await beginFort(L,id(335),'lab_pass')).value,id(335));
   await ready(id(335));
   assert.equal((await reserve(second,K,id(336),'lab_pass')).value,id(336));
@@ -670,6 +674,7 @@ try {
   await admin.query("UPDATE territory_clan_land_lab.regions SET protected_until=clock_timestamp()-interval '1 second' WHERE region_id='lab_pass'");
   assert.equal((await reserve(second,K,id(337),'lab_pass')).value,id(337));
   await callRpc(second,L,'SELECT territory_clan_land_lab.accept_contest($1)',[id(337)]);
+  assert.deepEqual((await expSnapshot(K)).goals,{points:0,rivals:0,captures:0,defenses:0});
   const seasonWar=await startWar(id(337));
   await delay(20);
   await callRpc(second,K,'SELECT public.clan_war_strike($1)',[CK]);
@@ -688,6 +693,9 @@ try {
   assert.equal(scoredResult.outcome,'captured');
   assert.deepEqual(await finish(id(337)),scoredResult);
   assert.deepEqual(await snapshotCore(),legacyBeforeSeason);
+  assert.deepEqual((await expSnapshot(K)).goals,{points:3,rivals:1,captures:1,defenses:0});
+  assert.equal((await expSnapshot(K)).titles.first_capture,true);
+  assert.equal((await expSnapshot(L)).titles.first_capture,false);
   const newFort=(await expSnapshot(K)).fortifications.find(x=>x.region_id==='lab_pass');
   assert.deepEqual(newFort,{region_id:'lab_pass',revision:2,level:0,build_until_ms:null});
   err(await beginFort(L,id(338),'lab_pass'),'land_stale_revision');
@@ -700,6 +708,7 @@ try {
   assert.equal((await finish(id(339))).outcome,'draw');
   assert.deepEqual((await expSnapshot(K)).standings,[{name:'Iron',tag:'IRON',points:3,captures:1,defenses:0,draws:0}]);
   assert.equal((await q(admin,'SELECT count(*)::int AS n FROM territory_clan_land_lab.season_scored_pairs'))[0].n,1);
+  assert.deepEqual((await expSnapshot(K)).goals,{points:3,rivals:1,captures:1,defenses:0});
   assert.equal((await reserve(second,K,id(342),'lab_watch')).value,id(342));
   await callRpc(second,M,'SELECT territory_clan_land_lab.accept_contest($1)',[id(342)]);
   const drawSeasonWar=await startWar(id(342));
@@ -736,6 +745,13 @@ try {
   await expireWar(nextDefenseWar,id(343));
   assert.equal((await finish(id(343))).outcome,'defended');
   const standings=(await expSnapshot(K)).standings;
+  const ownGoals={points:4,rivals:2,captures:1,defenses:0};
+  assert.deepEqual((await expSnapshot(K)).goals,ownGoals);
+  assert.deepEqual((await expSnapshot(O)).goals,ownGoals,'Regular member sees clan goals');
+  assert.deepEqual((await expSnapshot(M)).goals,{points:3,rivals:1,captures:0,defenses:1});
+  assert.deepEqual((await expSnapshot(M)).titles,{first_capture:false,first_defense:true,fortress:false,season_veteran:false});
+  assert.equal((await expSnapshot(K)).titles.season_veteran,false);
+  assert.equal((await expSnapshot(K,999)).goals,null);
   assert.deepEqual(standings,[{name:'Iron',tag:'IRON',points:4,captures:1,defenses:0,draws:1},{name:'Falcon',tag:'FALC',points:3,captures:0,defenses:1,draws:1}]);
   assert.deepEqual((await expSnapshot(K,999)).standings,[]);
   // Archived calendar remains read-only and is never reset by this feature.
@@ -757,6 +773,8 @@ try {
   assert.deepEqual(await q(admin,'SELECT * FROM public.players ORDER BY id'),stablePlayers);
   await q(admin,"UPDATE public.clans SET name='Iron renamed' WHERE id=$1",[CK]);
   assert.deepEqual((await expSnapshot(K)).hall_of_fame,hall);
+  assert.deepEqual((await expSnapshot(K)).goals,ownGoals);
+  assert.equal((await expSnapshot(K)).titles.fortress,true);
   // A dissolved ally no longer uses an active alliance slot; history remains.
   await q(admin,'DELETE FROM public.clans WHERE id=$1',[CN]);
   assert.ok((await expSnapshot(K)).alliances.some(a=>a.state==='unavailable'&&a.name===null));
@@ -789,6 +807,7 @@ try {
   assert.equal(active.length,1);
   assert.ok([CK,CL].includes(active[0].clan_a===CP?active[0].clan_b:active[0].clan_a));
   console.log('PG17 PASS: allied matchmaking preserves normal match for non-allied clans');
+  console.log('PG17 PASS: collective goals and historical achievements derive only from authoritative clan evidence');
   console.log('PG17 PASS: fair scoring (both sides, one pair/day), archived hall, allied lock/lifecycle, and existing war/fort regressions');
 } finally {
   // Closing each session rolls back its transaction even on assertion failure.

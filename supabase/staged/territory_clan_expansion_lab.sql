@@ -272,7 +272,7 @@ FOR EACH ROW EXECUTE FUNCTION territory_clan_land_lab.score_contest_season();
 CREATE FUNCTION territory_clan_land_lab.expansion_snapshot(p_season int)
 RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=''
 AS $exp_snapshot$
-DECLARE v_clan uuid; v_alliances jsonb; v_forts jsonb; v_standings jsonb; v_season jsonb; v_hall jsonb;
+DECLARE v_clan uuid; v_alliances jsonb; v_forts jsonb; v_standings jsonb; v_season jsonb; v_hall jsonb; v_goals jsonb; v_titles jsonb;
 BEGIN
   SELECT m.clan_id INTO v_clan FROM public.clan_members m JOIN public.players p ON p.id=m.player_id AND NOT p.banned
     JOIN public.clans c ON c.id=m.clan_id WHERE m.player_id=auth.uid();
@@ -315,7 +315,26 @@ BEGIN
         GROUP BY l.season_id,l.clan_id
       ) x
     ) r WHERE r.rk<=3;
-  RETURN jsonb_build_object('alliances',v_alliances,'fortifications',v_forts,'season',v_season,'standings',v_standings,'hall_of_fame',v_hall);
+  -- Collective objectives use the same anti-farm receipts as the leaderboard.
+  -- No client counters, XP/currency, claiming or reward grants.
+  IF v_season IS NOT NULL THEN
+    SELECT jsonb_build_object('points',least(coalesce(sum(l.points),0),6),
+      'rivals',least(count(DISTINCT CASE WHEN p.clan_low=v_clan THEN p.clan_high ELSE p.clan_low END),2),
+      'captures',least(count(*) FILTER(WHERE l.outcome='captured'),1),
+      'defenses',least(count(*) FILTER(WHERE l.outcome='defended'),1))
+      INTO v_goals FROM territory_clan_land_lab.season_ledger l
+      JOIN territory_clan_land_lab.season_scored_pairs p ON p.operation_id=l.operation_id AND p.season_id=l.season_id
+      WHERE l.clan_id=v_clan AND l.season_id=p_season;
+  END IF;
+  -- Historical distinctions, not equipable inventory. A captured fort remains
+  -- historical evidence but does not carry any shield/stat to the new owner.
+  SELECT jsonb_build_object(
+    'first_capture',EXISTS(SELECT 1 FROM territory_clan_land_lab.season_ledger WHERE clan_id=v_clan AND outcome='captured'),
+    'first_defense',EXISTS(SELECT 1 FROM territory_clan_land_lab.season_ledger WHERE clan_id=v_clan AND outcome='defended'),
+    'fortress',EXISTS(SELECT 1 FROM territory_clan_land_lab.fortification_builds WHERE owner_clan_id=v_clan AND target_level=3 AND completed_at IS NOT NULL),
+    'season_veteran',EXISTS(SELECT 1 FROM territory_clan_land_lab.season_ledger WHERE clan_id=v_clan GROUP BY season_id HAVING sum(points)>=6))
+    INTO v_titles;
+  RETURN jsonb_build_object('goals',v_goals,'titles',v_titles,'alliances',v_alliances,'fortifications',v_forts,'season',v_season,'standings',v_standings,'hall_of_fame',v_hall);
 END $exp_snapshot$;
 REVOKE ALL ON FUNCTION territory_clan_land_lab.expansion_snapshot(int) FROM PUBLIC,anon,authenticated;
 COMMIT;

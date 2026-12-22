@@ -10,6 +10,7 @@ const mod={exports:{}};
 new Function('require','module','exports',compiled)(require,mod,mod.exports);
 const {parseClanExpansion,ClanExpansionPreview}=mod.exports;
 const fixture={
+  goals:{points:6,rivals:2,captures:1,defenses:1},titles:{first_capture:true,first_defense:true,fortress:false,season_veteran:true},
   alliances:[{id:'20000000-0000-0000-0000-000000000001',state:'active',direction:'incoming',name:'North <script>',tag:'N'}],
   fortifications:[{region_id:'lab_north',revision:2,level:1,build_until_ms:1798000000000}],
   season:{id:12,archived:true,ends_ms:1798000000000},
@@ -23,6 +24,12 @@ const render=(snapshot,language)=>renderToStaticMarkup(React.createElement(ClanE
 assert.match(render(fixture,'ru'),/Союз действует/);
 assert.match(render(fixture,'ru'),/Уровень 1\/3/);
 assert.match(render(fixture,'ru'),/Очки: 6/);
+assert.match(render(fixture,'ru'),/Цели клана на сезон/);
+assert.match(render(fixture,'en'),/Season veteran/);
+assert.match(render(fixture,'ru'),/aria-valuenow="6"/);
+assert.match(render(fixture,'en'),/Not earned/);
+for(const bad of [{...fixture,goals:null},{...fixture,goals:{...fixture.goals,points:7}},{...fixture,goals:{...fixture.goals,rivals:-1}},{...fixture,titles:{...fixture.titles,fortress:1}}])assert.equal(parseClanExpansion(bad),null);
+assert.ok(parseClanExpansion({...fixture,season:null,standings:[],goals:null}));
 assert.match(render(fixture,'en'),/North &lt;script&gt;/);
 assert.match(render(fixture,'en'),/Archive/);
 assert.match(render(fixture,'en'),/Territorial hall of fame/);
