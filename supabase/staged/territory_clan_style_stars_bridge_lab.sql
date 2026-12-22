@@ -41,11 +41,12 @@ CREATE TRIGGER style_guard_cosmetic_charge BEFORE INSERT OR UPDATE OF charge ON 
 
 CREATE FUNCTION public.territory_clan_style_snapshot_v1() RETURNS jsonb
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$ SELECT territory_clan_style_lab.snapshot() $$;
-CREATE FUNCTION public.territory_clan_style_order_v1(p_sku text,p_operation uuid) RETURNS jsonb
+CREATE FUNCTION public.territory_clan_style_order_v1(p_sku text,p_operation uuid,p_clan uuid) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $f$
 DECLARE o jsonb; title text; expiry timestamptz;
 BEGIN
  IF NOT (SELECT sales_enabled FROM territory_clan_style_lab.settings WHERE singleton) THEN RAISE EXCEPTION 'style_sales_closed'; END IF;
+ IF p_clan IS DISTINCT FROM territory_clan_style_lab.captain() THEN RAISE EXCEPTION 'style_clan_changed'; END IF;
  o:=territory_clan_style_lab.create_order(p_operation,p_sku);
  SELECT expires_at INTO expiry FROM territory_clan_style_lab.orders WHERE id=(o->>'order_id')::uuid;
  IF o->>'state'<>'pending' OR expiry<=clock_timestamp() THEN RAISE EXCEPTION 'style_order_closed'; END IF;
@@ -53,6 +54,13 @@ BEGIN
  IF title IS NULL THEN RAISE EXCEPTION 'style_unknown_item'; END IF;
  RETURN jsonb_build_object('orderId',o->>'order_id','payload',o->>'payload','amount',o->'amount','currency','XTR',
  'title',title,'description','Decorative clan appearance. No combat advantage. Belongs to the clan.');
+END $f$;
+CREATE FUNCTION public.territory_clan_style_select_v1(p_clan uuid,p_operation uuid,p_slot text,p_sku text,p_revision bigint)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $f$
+BEGIN
+ IF p_clan IS DISTINCT FROM territory_clan_style_lab.captain() THEN RAISE EXCEPTION 'style_clan_changed'; END IF;
+ PERFORM territory_clan_style_lab.select_style(p_operation,p_slot,p_sku,p_revision);
+ RETURN territory_clan_style_lab.snapshot();
 END $f$;
 CREATE FUNCTION public.territory_clan_style_status_v1(p_order uuid) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path='' AS $f$
@@ -133,7 +141,7 @@ BEGIN
  RETURN territory_clan_style_lab.review_event('refund',p_charge,p_payload,p_telegram,p_currency,p_amount,'unmatched_refund');
 END $f$;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA territory_clan_style_lab FROM PUBLIC,anon,authenticated,service_role;
-REVOKE ALL ON FUNCTION public.territory_clan_style_snapshot_v1(),public.territory_clan_style_order_v1(text,uuid),
+REVOKE ALL ON FUNCTION public.territory_clan_style_snapshot_v1(),public.territory_clan_style_order_v1(text,uuid,uuid),public.territory_clan_style_select_v1(uuid,uuid,text,text,bigint),
  public.territory_clan_style_status_v1(uuid),public.territory_clan_style_precheckout_v1(uuid,bigint,text,int,text),
  public.territory_stars_dispatch_payment_v2(text,uuid,bigint,text,int,text),
  public.territory_stars_dispatch_refund_v2(text,bigint,text,int,text) FROM PUBLIC,anon,authenticated,service_role;

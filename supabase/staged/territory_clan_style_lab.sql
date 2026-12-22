@@ -67,7 +67,7 @@ BEGIN
  SELECT jsonb_agg(jsonb_build_object('sku',s.sku,'slot',s.slot,'stars',s.stars,'owned',s.stars=0 OR EXISTS(
  SELECT 1 FROM territory_clan_style_lab.orders o WHERE o.clan_id=c AND o.sku=s.sku AND o.state='paid')) ORDER BY s.slot,s.stars,s.sku)
  INTO items FROM territory_clan_style_lab.catalog s;
- RETURN jsonb_build_object('appearance',coalesce(a,jsonb_build_object('revision',0,'crest',null,'banner',null,'capital',null)),
+ RETURN jsonb_build_object('clan_id',c,'appearance',coalesce(a,jsonb_build_object('revision',0,'crest',null,'banner',null,'capital',null)),
   'items',items,'sales_enabled',(SELECT sales_enabled FROM territory_clan_style_lab.settings WHERE singleton));
 END $f$;
 

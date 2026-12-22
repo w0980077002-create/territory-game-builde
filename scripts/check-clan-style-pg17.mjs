@@ -98,7 +98,7 @@ try{
  await admin.query(stones.slice(0,stones.indexOf('-- The player')));
  await admin.query(readFileSync('supabase/staged/territory_stars_v1.sql','utf8'));
  await admin.query(readFileSync('supabase/staged/territory_clan_style_stars_bridge_lab.sql','utf8'));
- await admin.query(`GRANT EXECUTE ON FUNCTION public.territory_clan_style_order_v1(text,uuid) TO authenticated;
+ await admin.query(`GRANT EXECUTE ON FUNCTION public.territory_clan_style_order_v1(text,uuid,uuid) TO authenticated;
  GRANT EXECUTE ON FUNCTION public.territory_clan_style_precheckout_v1(uuid,bigint,text,int,text),
  public.territory_stars_dispatch_payment_v2(text,uuid,bigint,text,int,text),
  public.territory_stars_dispatch_refund_v2(text,bigint,text,int,text) TO service_role;
@@ -107,7 +107,7 @@ try{
  const publicActor=async(c,role,uid,fn,args)=>{
   await begin(c,role,uid);const r=await settle(publicCall(c,fn,args));await c.query(r.error?'ROLLBACK':'COMMIT');return r;
  };
- const style=(sku)=>publicActor(first,'authenticated',a,'territory_clan_style_order_v1',[sku,randomUUID()]);
+ const style=(sku)=>publicActor(first,'authenticated',a,'territory_clan_style_order_v1',[sku,randomUUID(),ca]);
  const legacy=()=>publicActor(first,'authenticated',b,'territory_stars_order_v1',['stones_10',randomUUID()]);
  const dispatch=(c,product,id,tg,amount,charge)=>publicActor(c,'service_role',null,'territory_stars_dispatch_payment_v2',[product,id,tg,'XTR',amount,charge]);
  const s1=(await style('crest_royal')).value,l1=(await legacy()).value;

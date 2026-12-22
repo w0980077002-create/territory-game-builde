@@ -116,7 +116,7 @@ export function createStarsHandler(deps: StarsDependencies) {
       }
       const bearer = request.headers.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1];
       if (!bearer || !await deps.authenticate(bearer)) return reply({ error: 'auth_required' }, 401);
-      if (body.action === 'clan_style_catalog' || body.action === 'clan_style_status' || body.action === 'clan_style_invoice') {
+      if (body.action === 'clan_style_catalog' || body.action === 'clan_style_status' || body.action === 'clan_style_invoice' || body.action === 'clan_style_select') {
         if (!deps.clanStyleRoutingEnabled) return reply({ error: 'style_route_unavailable' }, 503);
         if (body.action === 'clan_style_catalog') {
           const snapshot = object(await deps.callerRpc(bearer, 'territory_clan_style_snapshot_v1', {}));
@@ -126,6 +126,19 @@ export function createStarsHandler(deps: StarsDependencies) {
         if (body.action === 'clan_style_status') {
           if (typeof body.orderId !== 'string' || !uuid.test(body.orderId)) return reply({ error: 'invalid_request' }, 400);
           return reply(await deps.callerRpc(bearer, 'territory_clan_style_status_v1', { p_order: body.orderId }));
+        }
+        if (typeof body.clanId !== 'string' || !uuid.test(body.clanId)) return reply({ error: 'invalid_request' }, 400);
+        if (body.action === 'clan_style_select') {
+          if (typeof body.operationId !== 'string' || !uuid.test(body.operationId) ||
+              typeof body.slot !== 'string' || !['crest', 'banner', 'capital'].includes(body.slot) ||
+              (body.sku !== null && (typeof body.sku !== 'string' || !/^[a-z0-9_]{1,64}$/.test(body.sku))) ||
+              typeof body.revision !== 'number' || !Number.isSafeInteger(body.revision) || body.revision < 0)
+            return reply({ error: 'invalid_request' }, 400);
+          const snapshot = object(await deps.callerRpc(bearer, 'territory_clan_style_select_v1', {
+            p_clan: body.clanId, p_operation: body.operationId, p_slot: body.slot, p_sku: body.sku, p_revision: body.revision
+          }));
+          if (!snapshot) throw new Error('invalid_style_catalog');
+          return reply({ ...snapshot, sales_enabled: snapshot.sales_enabled === true && deps.clanStylePurchasesEnabled === true && deps.newPurchasesEnabled });
         }
         if (!deps.clanStylePurchasesEnabled || !deps.newPurchasesEnabled) return reply({ error: 'payments_disabled' }, 503);
       }
@@ -137,7 +150,7 @@ export function createStarsHandler(deps: StarsDependencies) {
           typeof body.operationId !== 'string' || !uuid.test(body.operationId)) return reply({ error: 'invalid_request' }, 400);
       if (!deps.newPurchasesEnabled) return reply({ error: 'payments_disabled' }, 503);
       const styleInvoice = body.action === 'clan_style_invoice';
-      const order = object(await deps.callerRpc(bearer, styleInvoice ? 'territory_clan_style_order_v1' : 'territory_stars_order_v1', { p_sku: body.sku, p_operation: body.operationId }));
+      const order = object(await deps.callerRpc(bearer, styleInvoice ? 'territory_clan_style_order_v1' : 'territory_stars_order_v1', { p_sku: body.sku, p_operation: body.operationId, ...(styleInvoice ? { p_clan: body.clanId } : {}) }));
       if (!order || order.currency !== 'XTR' || !validAmount(order.amount) || Number(order.amount) < 100 || Number(order.amount) > 10000 ||
           typeof order.orderId !== 'string' || !uuid.test(order.orderId) || orderFromPayload(order.payload, styleInvoice ? stylePrefix : 'territory:') !== order.orderId ||
           typeof order.title !== 'string' || order.title.length < 1 || order.title.length > 32 ||

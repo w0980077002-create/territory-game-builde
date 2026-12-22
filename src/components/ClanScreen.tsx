@@ -19,6 +19,7 @@ import { useLanguage } from '@/game/i18n';
 import { SocialTrail, type SocialDestination } from './social/SocialTrail';
 import { ClanNextStep } from './social/ClanNextStep';
 import { ClanCapital } from './social/ClanCapital';
+import { ClanStyleLive } from './clans/ClanStyleLive';
 import './clanVisualFinish.css';
 
 const CLAN_COLORS = ['#eab308', '#ef4444', '#22c55e', '#3b82f6', '#f97316', '#ec4899', '#14b8a6', '#a3e635'];
@@ -585,6 +586,10 @@ export function ClanScreen({ userId, notify, onNavigate }: Props) {
           <ClanCapital buildings={state.buildings} clan={state.clan} role={state.my_role} busy={busy}
             onUpgrade={(key) => void doUpgrade(key)}
             onCollect={() => void simple(() => clanBuildingCollect(clanId!), () => loadState(clanId!))} />
+
+          <ClanStyleLive key={userId+':'+state.clan.id} clanId={state.clan.id} language={language==='en'?'en':'ru'}
+            emblem={EMBLEMS[(state.clan.emblem-1+EMBLEMS.length)%EMBLEMS.length]}
+            canManage={state.my_role==='leader'||state.my_role==='deputy'} />
 
           <div id="clan-quests" className="rounded-2xl border border-white/10 bg-white/[0.04] p-3">
             <h3 className="mb-2 text-sm font-bold text-white">{t('clanQuests')}</h3>

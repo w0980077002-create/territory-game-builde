@@ -820,11 +820,11 @@ try {
   await admin.query(stoneSource.slice(0,stoneSource.indexOf('-- The player')));
   for(const file of ['territory_stars_v1.sql','territory_clan_style_lab.sql','territory_clan_style_stars_bridge_lab.sql'])
     await admin.query(read('supabase/staged/'+file));
-  assert.equal((await q(admin,"SELECT has_function_privilege('authenticated','public.territory_clan_style_order_v1(text,uuid)','EXECUTE') AS ok"))[0].ok,false);
+  assert.equal((await q(admin,"SELECT has_function_privilege('authenticated','public.territory_clan_style_order_v1(text,uuid,uuid)','EXECUTE') AS ok"))[0].ok,false);
   assert.equal((await q(admin,"SELECT has_function_privilege('service_role','public.territory_stars_dispatch_payment_v2(text,uuid,bigint,text,int,text)','EXECUTE') AS ok"))[0].ok,false);
   await admin.query(`GRANT USAGE ON SCHEMA territory_clan_style_lab TO authenticated;
     GRANT EXECUTE ON FUNCTION territory_clan_style_lab.select_style(uuid,text,text,bigint) TO authenticated;
-    GRANT EXECUTE ON FUNCTION public.territory_clan_style_order_v1(text,uuid),public.territory_clan_style_snapshot_v1() TO authenticated;
+    GRANT EXECUTE ON FUNCTION public.territory_clan_style_order_v1(text,uuid,uuid),public.territory_clan_style_snapshot_v1() TO authenticated;
     GRANT EXECUTE ON FUNCTION public.territory_clan_style_precheckout_v1(uuid,bigint,text,int,text),
       public.territory_stars_dispatch_payment_v2(text,uuid,bigint,text,int,text),
       public.territory_stars_dispatch_refund_v2(text,bigint,text,int,text) TO service_role;
@@ -840,7 +840,7 @@ try {
   const styleRows=()=>frozenRows('territory_clan_style_lab',['orders','appearance','selection_receipts','payment_review']);
   const territoryBefore=await landRows(),coreCombinedBefore=await snapshotCore();
   const stonesBefore=await q(admin,'SELECT * FROM territory_private.dark_stones_v1');
-  const buyerOrder=await combinedRpc('authenticated',K,'SELECT public.territory_clan_style_order_v1($1,$2) AS value',['banner_sun',id(401)]);
+  const buyerOrder=await combinedRpc('authenticated',K,'SELECT public.territory_clan_style_order_v1($1,$2,$3) AS value',['banner_sun',id(401),CK]);
   assert.equal(buyerOrder.amount,100);
   assert.equal(await combinedRpc('service_role',null,'SELECT public.territory_clan_style_precheckout_v1($1,$2,$3,$4,$5) AS value',[buyerOrder.orderId,9001,'XTR',100,'combined-checkout']),true);
   assert.deepEqual(await combinedRpc('service_role',null,'SELECT public.territory_stars_dispatch_payment_v2($1,$2,$3,$4,$5,$6) AS value',['clan_style',buyerOrder.orderId,9001,'XTR',100,'combined-charge']),{state:'paid'});

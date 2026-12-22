@@ -40,7 +40,7 @@ const send=async(body,{hook=false,uid=a,config=deps,key=secret}={})=>{
  return {status:r.status,body:await r.json()};
 };
 const raw=(fn,args)=>rpc('service_role',null,fn,args);
-const invoice=async(sku,uid=a,style=true,config=deps)=>send({action:style?'clan_style_invoice':'invoice',sku,operationId:randomUUID(),amount:1},{uid,config});
+const invoice=async(sku,uid=a,style=true,config=deps)=>send({action:style?'clan_style_invoice':'invoice',sku,clanId:uid===a?ca:cb,operationId:randomUUID(),amount:1},{uid,config});
 const payload=()=>tg.filter(x=>x.method==='createInvoiceLink').at(-1).args.payload;
 const pre=async(p,tgId,amount,id='q-'+randomUUID(),config=deps)=>{
  const r=await send({pre_checkout_query:{id,from:{id:tgId},currency:'XTR',total_amount:amount,invoice_payload:p}},{hook:true,config});
@@ -52,8 +52,9 @@ const catalog=async(uid=a)=>(await send({action:'clan_style_catalog'},{uid})).bo
 const status=async(id,uid=a)=>(await send({action:'clan_style_status',orderId:id},{uid})).body.state;
 try{
  await assert.rejects(rpc('authenticated',a,'territory_clan_style_snapshot_v1'),/permission denied/);
+ await assert.rejects(rpc('authenticated',a,'territory_clan_style_select_v1',{p_clan:ca,p_operation:randomUUID(),p_slot:'crest',p_sku:'crest_iron',p_revision:0}),/permission denied/);
  await assert.rejects(raw('territory_stars_dispatch_refund_v2',{p_charge:'x',p_telegram:11,p_currency:'XTR',p_amount:100,p_payload:null}),/permission denied/);
- await db.exec(`GRANT EXECUTE ON FUNCTION public.territory_clan_style_snapshot_v1(),public.territory_clan_style_order_v1(text,uuid),public.territory_clan_style_status_v1(uuid) TO authenticated;
+ await db.exec(`GRANT EXECUTE ON FUNCTION public.territory_clan_style_snapshot_v1(),public.territory_clan_style_order_v1(text,uuid,uuid),public.territory_clan_style_select_v1(uuid,uuid,text,text,bigint),public.territory_clan_style_status_v1(uuid) TO authenticated;
  GRANT EXECUTE ON FUNCTION public.territory_clan_style_precheckout_v1(uuid,bigint,text,int,text),public.territory_stars_dispatch_payment_v2(text,uuid,bigint,text,int,text),public.territory_stars_dispatch_refund_v2(text,bigint,text,int,text) TO service_role;`);
  const players=await q('SELECT * FROM public.players ORDER BY id'),clans=await q('SELECT * FROM public.clans ORDER BY id');
  assert.equal((await invoice('banner_sun')).status,503);
@@ -61,6 +62,11 @@ try{
  const routeOff={...deps,clanStyleRoutingEnabled:false},salesOff={...deps,clanStylePurchasesEnabled:false};
  assert.equal((await invoice('banner_sun',a,true,routeOff)).status,503);
  assert.equal((await invoice('banner_sun',a,true,salesOff)).status,503);
+ assert.equal((await catalog()).clan_id,ca);
+ assert.equal((await send({action:'clan_style_invoice',sku:'banner_sun',clanId:cb,operationId:randomUUID()})).status,503);
+ assert.equal((await send({action:'clan_style_select',clanId:cb,slot:'crest',sku:'crest_iron',revision:0,operationId:randomUUID()})).status,503);
+ const select=(sku,revision,operationId=randomUUID())=>send({action:'clan_style_select',clanId:ca,slot:'banner',sku,revision,operationId});
+ assert.equal((await select('banner_sun',0)).status,503);
  const st=await invoice('banner_sun');assert.equal(st.status,200);
  const p=payload();assert.equal(p,'clan-style-lab:'+st.body.orderId);
  assert.equal(tg.at(-1).args.prices[0].amount,100);
@@ -77,6 +83,11 @@ try{
  assert.equal(await status(st.body.orderId),'paid');
  assert.equal((await catalog()).items.find(i=>i.sku==='banner_sun').owned,true);
  assert.equal((await catalog(b)).items.find(i=>i.sku==='banner_sun').owned,false);
+ const opSelect=randomUUID();
+ assert.equal((await select('banner_sun',0,opSelect)).body.appearance.banner,'banner_sun');
+ assert.equal((await select('banner_sun',0,opSelect)).body.appearance.revision,1);
+ assert.equal((await select(null,0)).status,503);
+ assert.equal((await catalog()).appearance.revision,1);
  // A reused charge must never grant the other product, even with the old legacy RPC.
  const stone=await invoice('stones_10',a,false);assert.equal(stone.status,200);const lp=payload();
  assert.equal(await pre(lp,11,150),true);
