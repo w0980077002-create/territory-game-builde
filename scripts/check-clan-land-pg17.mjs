@@ -179,6 +179,91 @@ try {
   await deniedAfterMutation("DELETE FROM public.clans WHERE id=$1",[CB],B,id(30));
   assert.deepEqual(await q(admin,'SELECT * FROM public.players ORDER BY id'),originalPlayers);
   console.log('PG17 PASS: role revoked, membership removed, missing clan; no claims');
+
+  // Run the repository's exact final staged lifecycle definitions, not SQL
+  // substitutes. This harness is intentionally NOT a full stage1 install.
+  const artifact=read('supabase/staged/territory_stage1_clans_install.sql');
+  const names=['clan_event','clan_set_role','clan_transfer','clan_kick','clan_leave'];
+  for (const name of names) {
+    const start=artifact.lastIndexOf('CREATE OR REPLACE FUNCTION public.'+name+'(');
+    const end=artifact.indexOf('$function$;',start);
+    assert.ok(start>=0 && end>start,'Missing final staged RPC '+name);
+    await admin.query(artifact.slice(start,end+'$function$;'.length));
+  }
+  await admin.query(`REVOKE ALL ON FUNCTION public.clan_event(uuid,text,text) FROM PUBLIC, anon, authenticated;
+    REVOKE ALL ON FUNCTION public.clan_set_role(uuid,text), public.clan_transfer(uuid), public.clan_kick(uuid), public.clan_leave() FROM PUBLIC, anon, authenticated;
+    GRANT EXECUTE ON FUNCTION public.clan_set_role(uuid,text), public.clan_transfer(uuid), public.clan_kick(uuid), public.clan_leave() TO authenticated;`);
+  const X=id(101),Y=id(102),Z=id(103),W=id(104),CD=id(111),CE=id(112);
+  for(const actor of [X,Y,Z,W]) await q(admin,'INSERT INTO public.players(id) VALUES($1)',[actor]);
+  await q(admin,"INSERT INTO public.clans(id,name,tag,leader_id) VALUES($1,'East','E',$2),($3,'West','W',$4)",[CD,X,CE,W]);
+  for(const [clan,actor,role] of [[CD,X,'leader'],[CD,Y,'deputy'],[CD,Z,'member'],[CE,W,'leader']])
+    await q(admin,'INSERT INTO public.clan_members(clan_id,player_id,role) VALUES($1,$2,$3)',[clan,actor,role]);
+  const lifecyclePlayers=await q(admin,'SELECT * FROM public.players ORDER BY id');
+  async function callRpc(c,actor,sql,args=[]) {
+    await beginActor(c,actor);
+    try { await q(c,sql,args); await c.query('COMMIT'); }
+    catch (e) { await c.query('ROLLBACK'); throw e; }
+  }
+  async function view(c,actor) {
+    await beginActor(c,actor);
+    try { const data=await snapshot(c); await c.query('COMMIT'); return data; }
+    catch(e) { await c.query('ROLLBACK'); throw e; }
+  }
+  await clearLab();
+  // Actual demotion holds a legacy member row: concurrent claim fails
+  // fast, and after commit the old captain cannot capture.
+  await beginActor(first,X);
+  await q(first,"SELECT public.clan_set_role($1,'member')",[Y]);
+  assertRetry(await runActor(second,Y,id(120),'lab_north'));
+  await first.query('COMMIT');
+  assert.match((await runActor(second,Y,id(120),'lab_north')).error?.message??'',/land_permission/);
+  await callRpc(first,X,"SELECT public.clan_set_role($1,'deputy')",[Y]);
+  assert.equal((await runActor(second,Y,id(120),'lab_north')).value?.owner_clan_id,CD);
+  // Actual transfer does not transfer ownership away from the clan.
+  await beginActor(first,X);
+  await q(first,'SELECT public.clan_transfer($1)',[Y]);
+  assertRetry(await runActor(second,X,id(121),'lab_pass'));
+  await first.query('COMMIT');
+  assert.match((await runActor(second,X,id(121),'lab_pass')).error?.message??'',/land_permission/);
+  assert.equal((await view(second,Y))[0].status,'own');
+  // Actual kick removes access while retaining the land and receipt.
+  await callRpc(first,Y,'SELECT public.clan_kick($1)',[X]);
+  await assert.rejects(view(second,X),/land_permission/);
+  assert.match((await runActor(second,X,id(122),'lab_pass')).error?.message??'',/land_permission/);
+  await assertOwnership('lab_north',CD);
+  // Actual non-leader leave removes access. Do not assert unrelated legacy
+  // role ordering; the ownership feature must not rewrite it.
+  await callRpc(first,Z,'SELECT public.clan_leave()');
+  await assert.rejects(view(second,Z),/land_permission/);
+  await assertOwnership('lab_north',CD);
+  console.log('PG17 PASS: actual staged demote, transfer, kick, leave preserve clan land');
+
+  // Actual disband before capture: pending mutation returns retry;
+  // rollback restores capture eligibility.
+  await beginActor(first,W);
+  await q(first,'SELECT public.clan_leave()');
+  assertRetry(await runActor(second,W,id(123),'lab_pass'));
+  await first.query('ROLLBACK');
+  // Reverse order: disband must wait for a claim's clan lock.
+  await beginActor(first,W);
+  await capture(first,id(123),'lab_pass');
+  await beginActor(second,W);
+  const pids=await blockedBy(first,second);
+  const leaving=settle(q(second,'SELECT public.clan_leave()'));
+  try { await waitLock(pids.pid1,pids.pid2); }
+  finally { await first.query('COMMIT'); }
+  const departed=await leaving;
+  await second.query(departed.error?'ROLLBACK':'COMMIT');
+  assert.ifError(departed.error);
+  const orphan=(await view(second,Y)).find(row=>row.region_id==='lab_pass');
+  assert.deepEqual(orphan,{region_id:'lab_pass',revision:1,status:'unavailable',owner_name:null,owner_tag:null});
+  await assert.rejects(view(second,W),/land_permission/);
+  await beginActor(second,Y);
+  assert.match((await settle(capture(second,id(124),'lab_pass',1))).error?.message??'',/land_not_neutral/);
+  await second.query('ROLLBACK');
+  await assertOwnership('lab_pass',CE,2);
+  assert.deepEqual(await q(admin,'SELECT * FROM public.players ORDER BY id'),lifecyclePlayers);
+  console.log('PG17 PASS: actual staged disband rollback and claim-before-disband race; orphan remains occupied');
 } finally {
   // Closing each session rolls back its transaction even on assertion failure.
   await Promise.allSettled(clients.map(c=>c.end()));
