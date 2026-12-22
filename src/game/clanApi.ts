@@ -42,7 +42,7 @@ export interface ClanState {
   applications: { player_id: string; name: string; level: number }[];
   my_role: 'leader' | 'deputy' | 'officer' | 'veteran' | 'member';
   members: { player_id: string; display_name: string; role: string; level: number; power: number; contributed_gold: number; contributed_points: number; online: boolean }[];
-  buildings: Record<string, { lvl: number }>;
+  buildings: Record<string, { lvl: number; until?: string | null }>;
   events: { id: number; kind: string; body: string; created_at: string }[];
   chat: { id: number; author_id: string | null; author_name: string; author_role: string; kind: string; body: string; created_at: string }[];
   pending_boss_rewards: { boss_no: number; gold: number; earned_at: string }[];
