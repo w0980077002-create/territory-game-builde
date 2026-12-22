@@ -124,6 +124,29 @@ for (const s of [state(1, 0), state(3, 2, {weapon: {id: 'w'}}), state(6, 9, {wea
   assert.deepEqual(a.getStarterDoneIds(s), fromGuide);
 }
 
+// Retention steps extend the funnel without inventing visible milestones.
+const funnel = (wins, streak) => a.getFunnelDoneIds({...state(1, wins), dailyReward: {streak, lastDay: ''}});
+assert.deepEqual(funnel(0, 0), []);
+assert.deepEqual(funnel(3, 1), ['first-fight', 'three-fights', 'daily-gift']);
+assert.deepEqual(funnel(5, 0), ['first-fight', 'three-fights', 'all-sections']);
+assert.deepEqual(a.getFunnelDoneIds(state(1, 0)), [], 'legacy save without dailyReward');
+assert.deepEqual(a.newStarterSteps([], funnel(5, 1)).report.length, 4, 'every funnel step is reportable');
+{
+  // A device that already finished the old guide must not replay it as news.
+  const old = memory();
+  old.setItem('territory_analytics_starter_v1', '["first-fight","three-fights","first-equipment","level-five"]');
+  const sent = [];
+  const veteran = boot(old, id, t0, (_, options) => { sent.push(JSON.parse(options.body)); return Promise.resolve(); });
+  veteran.noteStarterProgress(funnel(40, 6));
+  assert.deepEqual(sent, [], 'the new step list starts from a silent baseline');
+  veteran.captureGameEvent('territory_section_locked', {screen: 'trials'});
+  veteran.captureGameEvent('territory_section_locked', {screen: 'private/synthetic'});
+  assert.deepEqual(sent.map(e => e.properties.screen), ['trials', undefined]);
+}
+const unlockIds = fs.readFileSync('src/game/sectionUnlocks.ts', 'utf8').match(/type GatedSection = ([^;]+);/)[1].match(/[a-z]+(?=')/g);
+const screens = fs.readFileSync('src/game/analytics.ts', 'utf8').match(/const SCREENS = new Set\(\[([^\]]+)/)[1];
+for (const section of unlockIds) assert.ok(screens.includes(`'${section}'`), `${section} is measurable when closed`);
+
 // Emitter stays anonymous and enumerated.
 const src = fs.readFileSync('src/game/analytics.ts', 'utf8');
 assert.match(src, /distinct_id: `territory_install_\$\{device\.id\}`/);
