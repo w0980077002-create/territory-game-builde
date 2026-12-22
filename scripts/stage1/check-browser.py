@@ -8,16 +8,20 @@ from playwright.sync_api import sync_playwright, expect
 ROOT=Path(__file__).resolve().parents[2]
 OUT=Path('/tmp/territory-stage1-ui');OUT.mkdir(exist_ok=True)
 ORIGIN='http://127.0.0.1:4173'
-report={'environment':'Chromium headless, actual production React components and CSS, offline UI fixtures','physical_telegram_device':False,'viewports':[],'clan_transfer':[],'screenshots':[],'errors':[]}
+report={'environment':'Chromium headless, actual production React components and CSS, offline UI fixtures','physical_telegram_device':False,'viewports':[],'clan_transfer':[],'clan_hq':[],'screenshots':[],'errors':[]}
 def serve(route):
     route.fulfill(body=Path('/tmp/territory-stage1-preview.html').read_bytes(),content_type='text/html')
-def load(browser,width,height,screen,member=False,english=False,mobile=False):
+def load(browser,width,height,screen,member=False,english=False,mobile=False,clan_scenario=None):
     page=browser.new_page(viewport={'width':width,'height':height},is_mobile=mobile,has_touch=mobile)
     page.route(ORIGIN+'/**',serve)
     page.route('https://**/*',lambda route:route.abort())
     page.on('pageerror',lambda error:report['errors'].append(str(error)))
     if english:page.add_init_script("localStorage.setItem('territory-language','en')")
-    page.goto(ORIGIN+'/?screen='+screen+('&member=1' if member else ''))
+    if clan_scenario:
+        # Record scroll destinations while preserving the browser's native navigation.
+        page.add_init_script("""window.__clanScrollTargets=[];const original=Element.prototype.scrollIntoView;
+            Element.prototype.scrollIntoView=function(...args){window.__clanScrollTargets.push(this.id);return original.apply(this,args)};""")
+    page.goto(ORIGIN+'/?screen='+screen+('&member=1' if member else '')+('&clanScenario='+clan_scenario if clan_scenario else ''))
     page.wait_for_timeout(150)
     return page
 
@@ -37,6 +41,35 @@ def shot(page,name):
     report['screenshots'].append(name+'.jpg')
 with sync_playwright() as p:
     browser=p.chromium.launch(executable_path=shutil.which('chromium') or shutil.which('google-chrome'),headless=True,args=['--no-sandbox'])
+    # HQ acceptance: the real component reads fixture RPC data; navigation must never mutate it.
+    scenarios = [
+        ('war', 'Go to war', 'К войне', 'clan-war', '3/5'),
+        ('spent', 'Go to boss', 'К боссу', 'clan-boss', '0/5'),
+        ('reward', 'View rewards', 'К наградам', 'clan-boss-rewards', '3/5'),
+    ]
+    for width,height in [(320,640),(360,740),(390,844),(430,740)]:
+        for english in (False,True):
+            for scenario,en_action,ru_action,target,war_count in scenarios:
+                page=load(browser,width,height,'clan',member=True,english=english,mobile=True,clan_scenario=scenario)
+                hq=page.get_by_test_id('clan-next-step')
+                progress=hq.get_by_test_id('clan-daily-progress')
+                expect(progress).to_be_visible()
+                expect(progress.get_by_text('0/1',exact=True)).to_be_visible()
+                expect(progress.get_by_text('4',exact=True)).to_be_visible()
+                expect(progress.get_by_text(war_count,exact=True)).to_be_visible()
+                expect(progress).to_contain_text('War strikes left' if english else 'Ударов в войне осталось')
+                action=hq.get_by_role('button',name=en_action if english else ru_action,exact=True)
+                expect(action).to_be_visible()
+                assert action.evaluate('el=>el.getBoundingClientRect().height>=44')
+                check(page,f'clan-hq-{scenario}-{width}')
+                # Ignore read-only refreshes; assert no mutation call is introduced.
+                before=page.evaluate("window.__uiCalls.filter(c=>!['directory','clan_state'].includes(c.name))")
+                action.tap()
+                expect(page.locator('#'+target)).to_be_visible()
+                assert page.evaluate('window.__clanScrollTargets.at(-1)') == target
+                assert page.evaluate("window.__uiCalls.filter(c=>!['directory','clan_state'].includes(c.name))") == before
+                report['clan_hq'].append({'width':width,'language':'en' if english else 'ru','scenario':scenario,'target':target,'navigation_only':True})
+                page.close()
     for width,height in [(320,640),(360,740),(390,844),(430,740)]:
         for english in (False,True):
             page=load(browser,width,height,'clan',member=True,english=english,mobile=True)
