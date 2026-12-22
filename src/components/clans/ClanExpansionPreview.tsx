@@ -12,7 +12,8 @@ type Alliance={id:string;state:AllianceState;direction:'incoming'|'outgoing';nam
 type Fort={region_id:Region;revision:number;level:number;build_until_ms:number|null};
 type Rank={name:string;tag:string;points:number;captures:number;defenses:number;draws:number};
 type Season={id:number;archived:boolean;ends_ms:number};
-type Snapshot={alliances:Alliance[];fortifications:Fort[];season:Season|null;standings:Rank[]};
+type Hall={season_id:number;rank:number;name:string;tag:string;points:number};
+type Snapshot={alliances:Alliance[];fortifications:Fort[];season:Season|null;standings:Rank[];hall_of_fame:Hall[]};
 const obj=(x:unknown):x is Obj=>!!x&&typeof x==='object'&&!Array.isArray(x);
 const integer=(x:unknown,min=0):x is number=>typeof x==='number'&&Number.isSafeInteger(x)&&x>=min;
 const millis=(x:unknown):x is number=>integer(x,1)&&x<=8640000000000000;
@@ -22,7 +23,7 @@ const uuid=(x:unknown):x is string=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{
 const allStates=new Set<unknown>(['pending','active','rejected','expired','ended','unavailable']);
 export function parseClanExpansion(value:unknown):Snapshot|null {
   if(!obj(value)||!Array.isArray(value.alliances)||value.alliances.length>20||!Array.isArray(value.fortifications)||
-    value.fortifications.length>3||!Array.isArray(value.standings)||value.standings.length>50)return null;
+    value.fortifications.length>3||!Array.isArray(value.standings)||value.standings.length>50||!Array.isArray(value.hall_of_fame)||value.hall_of_fame.length>30)return null;
   const alliances:Alliance[]=[],fortifications:Fort[]=[],standings:Rank[]=[];
   const seen=new Set<string>();
   for(const a of value.alliances){
@@ -50,13 +51,21 @@ export function parseClanExpansion(value:unknown):Snapshot|null {
       r.points!==r.captures*3+r.defenses*2+r.draws)return null;
     standings.push({name:r.name,tag:r.tag,points:r.points,captures:r.captures,defenses:r.defenses,draws:r.draws});
   }
-  return{alliances,fortifications,season,standings};
+  const hall_of_fame:Hall[]=[];
+  seen.clear();
+  for(const row of value.hall_of_fame){
+    if(!obj(row)||!integer(row.season_id,1)||!integer(row.rank,1)||row.rank>3||!name(row.name)||!tag(row.tag)||!integer(row.points,1))return null;
+    const key=row.season_id+':'+row.rank;
+    if(seen.has(key))return null;
+    seen.add(key);hall_of_fame.push({season_id:row.season_id,rank:row.rank,name:row.name,tag:row.tag,points:row.points});
+  }
+  return{alliances,fortifications,season,standings,hall_of_fame};
 }
 const copy={
-  ru:{title:'Клановая дипломатия',forts:'Укрепления земель',season:'Территориальный сезон',preview:'Тестовый режим · только просмотр',error:'Данные недоступны',
+  ru:{hall:'Зал славы территорий',hallEmpty:'Нет завершённых сезонов с очками',title:'Клановая дипломатия',forts:'Укрепления земель',season:'Территориальный сезон',preview:'Тестовый режим · только просмотр',error:'Данные недоступны',
     pending:'Ожидает ответа',active:'Союз действует',rejected:'Отклонено',expired:'Срок истёк',ended:'Союз завершён',unavailable:'Клан недоступен',
     incoming:'Входящая',outgoing:'Исходящая',noAllies:'Нет союзов и заявок',noForts:'Нет собственных земель',level:'Уровень',build:'Стройка до',noSeason:'Нет календаря сезона',archive:'Архив',ends:'Окончание',noRank:'Нет очков',points:'Очки',captures:'Захваты',defenses:'Защиты',draws:'Ничьи'},
-  en:{title:'Clan diplomacy',forts:'Land fortifications',season:'Territorial season',preview:'Test mode · read only',error:'Data unavailable',
+  en:{hall:'Territorial hall of fame',hallEmpty:'No archived seasons with points',title:'Clan diplomacy',forts:'Land fortifications',season:'Territorial season',preview:'Test mode · read only',error:'Data unavailable',
     pending:'Awaiting reply',active:'Alliance active',rejected:'Rejected',expired:'Expired',ended:'Alliance ended',unavailable:'Clan unavailable',
     incoming:'Incoming',outgoing:'Outgoing',noAllies:'No alliances or requests',noForts:'No owned lands',level:'Level',build:'Construction until',noSeason:'No season calendar',archive:'Archive',ends:'Ends',noRank:'No points',points:'Points',captures:'Captures',defenses:'Defenses',draws:'Draws'},
 } as const;
@@ -80,5 +89,10 @@ export function ClanExpansionPreview({snapshot,language}:{snapshot:unknown;langu
       <p className="break-words font-bold text-sm">{i+1}. {r.name} [{r.tag}]</p><p className="text-sm text-amber-200">{t.points}: {r.points}</p>
       <p className="text-xs">{t.captures}: {r.captures} · {t.defenses}: {r.defenses} · {t.draws}: {r.draws}</p>
     </li>)}</ol>)}
+    <h2 className="font-bold">{t.hall}</h2>
+    {data.hall_of_fame.length===0?<p className="text-sm">{t.hallEmpty}</p>:<ol className="grid gap-2">{data.hall_of_fame.map(r=><li key={r.season_id+':'+r.rank} className="min-w-0 rounded-lg border border-amber-700/50 bg-slate-900 p-2">
+      <p className="text-xs">{t.season} #{r.season_id} · {r.rank}</p>
+      <p className="break-words text-sm font-bold">{r.name} [{r.tag}]</p><p className="text-xs text-amber-200">{t.points}: {r.points}</p>
+    </li>)}</ol>}
   </section>;
 }

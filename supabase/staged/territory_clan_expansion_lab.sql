@@ -42,6 +42,18 @@ CREATE TABLE territory_clan_land_lab.season_ledger (
   CHECK(points=CASE outcome WHEN 'captured' THEN 3 WHEN 'defended' THEN 2 ELSE 1 END)
 );
 CREATE INDEX land_season_ledger_rank ON territory_clan_land_lab.season_ledger(season_id,clan_id);
+-- One eligible scoring contest per unordered clan pair per UTC day.
+CREATE TABLE territory_clan_land_lab.season_scored_pairs (
+  operation_id uuid PRIMARY KEY REFERENCES territory_clan_land_lab.contests(operation_id),
+  season_id int NOT NULL,
+  clan_low uuid NOT NULL,
+  clan_high uuid NOT NULL,
+  score_day date NOT NULL,
+  CHECK(clan_low<clan_high),
+  UNIQUE(season_id,clan_low,clan_high,score_day)
+);
+ALTER TABLE territory_clan_land_lab.season_scored_pairs ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE territory_clan_land_lab.season_scored_pairs FROM PUBLIC,anon,authenticated;
 ALTER TABLE territory_clan_land_lab.alliances ENABLE ROW LEVEL SECURITY;
 ALTER TABLE territory_clan_land_lab.fortification_builds ENABLE ROW LEVEL SECURITY;
 ALTER TABLE territory_clan_land_lab.season_ledger ENABLE ROW LEVEL SECURITY;
@@ -113,13 +125,19 @@ BEGIN
   PERFORM 1 FROM public.clans WHERE id=v_other FOR UPDATE NOWAIT;
   IF NOT FOUND THEN RAISE EXCEPTION 'land_unknown_clan'; END IF;
   IF p_accept THEN
+    -- Serialize the acceptance check with existing ordinary matchmaking.
+    IF NOT pg_try_advisory_xact_lock(174901,2) THEN RAISE EXCEPTION 'land_retry' USING ERRCODE='55P03'; END IF;
     IF EXISTS(SELECT 1 FROM public.clan_wars WHERE status='active' AND
       least(clan_a,clan_b)=v_row.clan_low AND greatest(clan_a,clan_b)=v_row.clan_high)
       OR EXISTS(SELECT 1 FROM territory_clan_land_lab.contests WHERE
         least(attacker_clan_id,defender_clan_id)=v_row.clan_low AND greatest(attacker_clan_id,defender_clan_id)=v_row.clan_high
         AND (state='bound' OR(state='pending' AND expires_at>v_now))) THEN RAISE EXCEPTION 'land_alliance_conflict'; END IF;
-    IF (SELECT count(*) FROM territory_clan_land_lab.alliances WHERE state='active' AND v_clan IN(clan_low,clan_high))>=2
-      OR (SELECT count(*) FROM territory_clan_land_lab.alliances WHERE state='active' AND v_other IN(clan_low,clan_high))>=2
+    IF (SELECT count(*) FROM territory_clan_land_lab.alliances a
+      JOIN public.clans l ON l.id=a.clan_low JOIN public.clans h ON h.id=a.clan_high
+      WHERE a.state='active' AND v_clan IN(a.clan_low,a.clan_high))>=2
+      OR (SELECT count(*) FROM territory_clan_land_lab.alliances a
+      JOIN public.clans l ON l.id=a.clan_low JOIN public.clans h ON h.id=a.clan_high
+      WHERE a.state='active' AND v_other IN(a.clan_low,a.clan_high))>=2
       THEN RAISE EXCEPTION 'land_alliance_limit'; END IF;
   END IF;
   UPDATE territory_clan_land_lab.alliances SET state=v_next,changed_at=v_now WHERE operation_id=p_op;
@@ -226,6 +244,16 @@ BEGIN
   SELECT min(id),count(*) INTO v_season,v_count FROM public.clan_seasons
     WHERE NOT archived AND started_at<=NEW.finished_at AND NEW.finished_at<ends_at;
   IF v_count<>1 THEN RETURN NEW; END IF;
+  -- A walkover still settles the land, but does not farm seasonal points.
+  -- Existing strike/resolver has already verified the authoritative totals.
+  IF NOT EXISTS(SELECT 1 FROM public.clan_war_strikes WHERE war_id=NEW.war_id AND clan_id=NEW.attacker_clan_id AND score>0)
+    OR NOT EXISTS(SELECT 1 FROM public.clan_war_strikes WHERE war_id=NEW.war_id AND clan_id=NEW.defender_clan_id AND score>0)
+    THEN RETURN NEW; END IF;
+  INSERT INTO territory_clan_land_lab.season_scored_pairs(operation_id,season_id,clan_low,clan_high,score_day)
+    VALUES(NEW.operation_id,v_season,least(NEW.attacker_clan_id,NEW.defender_clan_id),
+      greatest(NEW.attacker_clan_id,NEW.defender_clan_id),(NEW.finished_at AT TIME ZONE 'UTC')::date)
+    ON CONFLICT DO NOTHING;
+  IF NOT FOUND THEN RETURN NEW; END IF;
   INSERT INTO territory_clan_land_lab.season_ledger(operation_id,clan_id,season_id,name,tag,outcome,points,scored_at)
     SELECT NEW.operation_id,c.id,v_season,c.name,c.tag,NEW.outcome,
       CASE NEW.outcome WHEN 'captured' THEN 3 WHEN 'defended' THEN 2 ELSE 1 END,NEW.finished_at
@@ -244,7 +272,7 @@ FOR EACH ROW EXECUTE FUNCTION territory_clan_land_lab.score_contest_season();
 CREATE FUNCTION territory_clan_land_lab.expansion_snapshot(p_season int)
 RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=''
 AS $exp_snapshot$
-DECLARE v_clan uuid; v_alliances jsonb; v_forts jsonb; v_standings jsonb; v_season jsonb;
+DECLARE v_clan uuid; v_alliances jsonb; v_forts jsonb; v_standings jsonb; v_season jsonb; v_hall jsonb;
 BEGIN
   SELECT m.clan_id INTO v_clan FROM public.clan_members m JOIN public.players p ON p.id=m.player_id AND NOT p.banned
     JOIN public.clans c ON c.id=m.clan_id WHERE m.player_id=auth.uid();
@@ -273,7 +301,21 @@ BEGIN
         count(*) FILTER(WHERE outcome='draw') AS draws FROM territory_clan_land_lab.season_ledger l
       WHERE season_id=p_season AND v_season IS NOT NULL GROUP BY l.clan_id
       ORDER BY points DESC,captures DESC,defenses DESC,l.clan_id LIMIT 50) r;
-  RETURN jsonb_build_object('alliances',v_alliances,'fortifications',v_forts,'season',v_season,'standings',v_standings);
+  -- Archive from immutable territorial ledger, not current mutable names/rating.
+  SELECT coalesce(jsonb_agg(jsonb_build_object('season_id',r.season_id,'rank',r.rk,
+    'name',r.name,'tag',r.tag,'points',r.points) ORDER BY r.season_id DESC,r.rk),'[]'::jsonb)
+    INTO v_hall FROM (
+      SELECT x.*,row_number() OVER(PARTITION BY x.season_id ORDER BY x.points DESC,x.captures DESC,x.defenses DESC,x.clan_id) AS rk
+      FROM (
+        SELECT l.season_id,l.clan_id,(array_agg(l.name ORDER BY l.scored_at DESC,l.operation_id))[1] AS name,
+          (array_agg(l.tag ORDER BY l.scored_at DESC,l.operation_id))[1] AS tag,sum(l.points) AS points,
+          count(*) FILTER(WHERE l.outcome='captured') AS captures,count(*) FILTER(WHERE l.outcome='defended') AS defenses
+        FROM territory_clan_land_lab.season_ledger l
+        JOIN (SELECT id FROM public.clan_seasons WHERE archived ORDER BY id DESC LIMIT 10) s ON s.id=l.season_id
+        GROUP BY l.season_id,l.clan_id
+      ) x
+    ) r WHERE r.rk<=3;
+  RETURN jsonb_build_object('alliances',v_alliances,'fortifications',v_forts,'season',v_season,'standings',v_standings,'hall_of_fame',v_hall);
 END $exp_snapshot$;
 REVOKE ALL ON FUNCTION territory_clan_land_lab.expansion_snapshot(int) FROM PUBLIC,anon,authenticated;
 COMMIT;

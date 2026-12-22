@@ -120,3 +120,24 @@ export function ClanContestHistory({snapshot,language}:{snapshot:unknown;languag
       </li>)}</ul>}
   </section>;
 }
+
+// Schematic of the three lab-only lands. Not the approved world map or live coordinates.
+export function ClanStrategyMap({snapshot,language}:{snapshot:unknown;language:Language}) {
+  const lands=parseClanLandPreview(snapshot),t=text[language];
+  const title=language==='ru'?'Стратегическая карта':'Strategic map';
+  const order=['lab_north','lab_pass','lab_watch'] as const;
+  return <section aria-label={title} className="rounded-xl border border-amber-800/60 bg-slate-950 p-3 text-amber-50">
+    <h2 className="font-bold">{title}</h2>
+    <p className="mt-1 text-xs text-amber-100/80">{language==='ru'?'Схема тестовых владений · не игровая карта':'Lab schematic · not the live world map'}</p>
+    {lands===null?<p role="status" className="mt-3 text-sm">{t.error}</p>:
+      <div className="mt-3 grid grid-cols-2 gap-2 rounded-lg border border-slate-700 bg-slate-900 p-2">
+        {order.map((id,index)=>{const land=lands.find(l=>l.region_id===id)!;
+          return <div key={id} className={(index===0?'col-span-2 ':'')+'min-w-0 rounded-lg border p-2 '+tones[land.status]}>
+            <p className="text-xs font-bold">{labels[id][language]}</p>
+            <p className="mt-1 text-xs">{t[land.status]}</p>
+            {land.owner_name!==null&&<p className="mt-1 break-words text-xs">{land.owner_name} [{land.owner_tag}]</p>}
+            {land.protection==='active'&&<p className="mt-1 text-xs">{language==='ru'?'Под защитой':'Protected'}</p>}
+          </div>;})}
+      </div>}
+  </section>;
+}

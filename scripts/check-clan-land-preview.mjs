@@ -10,7 +10,7 @@ const source=readFileSync('src/components/clans/ClanLandPreview.tsx','utf8');
 const compiled=ts.transpileModule(source,{fileName:'ClanLandPreview.tsx',compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020,jsx:ts.JsxEmit.ReactJSX}}).outputText;
 const mod={exports:{}};
 new Function('require','module','exports',compiled)(require,mod,mod.exports);
-const {parseClanLandPreview,ClanLandPreview,parseContestHistory,ClanContestHistory}=mod.exports;
+const {parseClanLandPreview,ClanLandPreview,parseContestHistory,ClanContestHistory,ClanStrategyMap}=mod.exports;
 const fixture=[
   {region_id:'lab_north',revision:0,status:'neutral',owner_name:null,owner_tag:null,protection:'none',protected_until_ms:null},
   {region_id:'lab_pass',revision:1,status:'own',owner_name:'North <script>',owner_tag:'N',protection:'active',protected_until_ms:1798000000000},
@@ -61,3 +61,9 @@ assert.match(history([],'en'),/No requests or wars/);
 assert.match(history(null,'ru'),/История недоступна/);
 assert.doesNotMatch(history(historyFixture,'ru'),/<(?:button|a|form|script)\b/);
 console.log('Clan contest history PASS: participant history states, RU/EN and fail closed rendering');
+
+const map=(snapshot,language)=>renderToStaticMarkup(React.createElement(ClanStrategyMap,{snapshot,language}));
+assert.match(map(fixture,'ru'),/Стратегическая карта/);
+assert.match(map(fixture,'en'),/Protected/);
+assert.match(map(null,'en'),/Ownership data unavailable/);
+assert.doesNotMatch(map(fixture,'ru'),/<(?:button|a|form|script)\b/);

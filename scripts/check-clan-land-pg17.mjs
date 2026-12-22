@@ -559,7 +559,7 @@ try {
     territory_clan_land_lab.respond_alliance(uuid,boolean),territory_clan_land_lab.end_alliance(uuid),
     territory_clan_land_lab.begin_fortification(uuid,text,bigint),territory_clan_land_lab.complete_fortification(uuid),
     territory_clan_land_lab.expansion_snapshot(int) TO authenticated`);
-  for(const table of ['alliances','fortification_builds','season_ledger'])
+  for(const table of ['alliances','fortification_builds','season_ledger','season_scored_pairs'])
     assert.equal((await q(admin,"SELECT has_table_privilege('authenticated',$1,'INSERT') AS ok",['territory_clan_land_lab.'+table]))[0].ok,false);
   await clearLab();
   const K=id(301),L=id(302),M=id(303),N=id(304),O=id(305),CK=id(311),CL=id(312),CM=id(313),CN=id(314);
@@ -597,6 +597,10 @@ try {
   err(await req(L,id(325),CK),'land_alliance_busy');
   err(await response(K,id(324),true),'land_permission');
   err(await response(M,id(324),true),'land_permission');
+  await first.query('BEGIN');
+  await first.query('SELECT pg_advisory_xact_lock(174901,2)');
+  assertRetry(await response(L,id(324),true));
+  await first.query('ROLLBACK');
   assert.equal((await response(L,id(324),true)).value,'active');
   const allianceBefore=await q(admin,'SELECT * FROM territory_clan_land_lab.alliances WHERE operation_id=$1',[id(324)]);
   assert.equal((await response(L,id(324),true)).value,'active');
@@ -669,6 +673,8 @@ try {
   const seasonWar=await startWar(id(337));
   await delay(20);
   await callRpc(second,K,'SELECT public.clan_war_strike($1)',[CK]);
+  await callRpc(second,K,'SELECT public.clan_war_strike($1)',[CK]);
+  await callRpc(second,L,'SELECT public.clan_war_strike($1)',[CL]);
   await expireWar(seasonWar,id(337));
   const legacyBeforeSeason=await snapshotCore();
   // Rollover lock makes settlement retry; no partial ownership or points.
@@ -685,21 +691,50 @@ try {
   const newFort=(await expSnapshot(K)).fortifications.find(x=>x.region_id==='lab_pass');
   assert.deepEqual(newFort,{region_id:'lab_pass',revision:2,level:0,build_until_ms:null});
   err(await beginFort(L,id(338),'lab_pass'),'land_stale_revision');
-  // Real draw credits both once.
+  // Empty draw gives no points. Then a real two-sided draw credits both.
   await admin.query("UPDATE territory_clan_land_lab.regions SET protected_until=clock_timestamp()-interval '1 second' WHERE region_id='lab_watch'");
   assert.equal((await reserve(second,K,id(339),'lab_watch')).value,id(339));
   await callRpc(second,M,'SELECT territory_clan_land_lab.accept_contest($1)',[id(339)]);
-  const drawSeasonWar=await startWar(id(339));
-  await expireWar(drawSeasonWar,id(339));
+  const emptySeasonWar=await startWar(id(339));
+  await expireWar(emptySeasonWar,id(339));
   assert.equal((await finish(id(339))).outcome,'draw');
-  // Defense gives the defender points, no ownership change.
+  assert.deepEqual((await expSnapshot(K)).standings,[{name:'Iron',tag:'IRON',points:3,captures:1,defenses:0,draws:0}]);
+  assert.equal((await q(admin,'SELECT count(*)::int AS n FROM territory_clan_land_lab.season_scored_pairs'))[0].n,1);
+  assert.equal((await reserve(second,K,id(342),'lab_watch')).value,id(342));
+  await callRpc(second,M,'SELECT territory_clan_land_lab.accept_contest($1)',[id(342)]);
+  const drawSeasonWar=await startWar(id(342));
+  await delay(20);
+  await callRpc(second,K,'SELECT public.clan_war_strike($1)',[CK]);
+  await callRpc(second,M,'SELECT public.clan_war_strike($1)',[CM]);
+  // Fixture normalizes the random strike to a deterministic tie; resolver
+  // and settlement still verify the actual persisted server rows.
+  await q(admin,'UPDATE public.clan_war_strikes SET score=(SELECT score_a FROM public.clan_wars WHERE id=$1) WHERE war_id=$1 AND clan_id=$2',[drawSeasonWar,CM]);
+  await q(admin,'UPDATE public.clan_wars SET score_b=score_a WHERE id=$1',[drawSeasonWar]);
+  await expireWar(drawSeasonWar,id(342));
+  assert.equal((await finish(id(342))).outcome,'draw');
+  // Repeat pair on the same UTC day settles normally but cannot score again.
   assert.equal((await reserve(second,K,id(340),'lab_watch')).value,id(340));
   await callRpc(second,M,'SELECT territory_clan_land_lab.accept_contest($1)',[id(340)]);
   const defenseSeasonWar=await startWar(id(340));
   await delay(20);
   await callRpc(second,M,'SELECT public.clan_war_strike($1)',[CM]);
+  await callRpc(second,M,'SELECT public.clan_war_strike($1)',[CM]);
+  await callRpc(second,K,'SELECT public.clan_war_strike($1)',[CK]);
   await expireWar(defenseSeasonWar,id(340));
   assert.equal((await finish(id(340))).outcome,'defended');
+  assert.deepEqual((await expSnapshot(K)).standings,[{name:'Iron',tag:'IRON',points:4,captures:1,defenses:0,draws:1},{name:'Falcon',tag:'FALC',points:1,captures:0,defenses:0,draws:1}]);
+  assert.equal((await q(admin,'SELECT count(*)::int AS n FROM territory_clan_land_lab.season_scored_pairs'))[0].n,2);
+  // Simulate passage of a UTC day only in the disposable scoring fixture.
+  await q(admin,'UPDATE territory_clan_land_lab.season_scored_pairs SET score_day=score_day-1 WHERE operation_id=$1',[id(342)]);
+  assert.equal((await reserve(second,K,id(343),'lab_watch')).value,id(343));
+  await callRpc(second,M,'SELECT territory_clan_land_lab.accept_contest($1)',[id(343)]);
+  const nextDefenseWar=await startWar(id(343));
+  await delay(20);
+  await callRpc(second,M,'SELECT public.clan_war_strike($1)',[CM]);
+  await callRpc(second,M,'SELECT public.clan_war_strike($1)',[CM]);
+  await callRpc(second,K,'SELECT public.clan_war_strike($1)',[CK]);
+  await expireWar(nextDefenseWar,id(343));
+  assert.equal((await finish(id(343))).outcome,'defended');
   const standings=(await expSnapshot(K)).standings;
   assert.deepEqual(standings,[{name:'Iron',tag:'IRON',points:4,captures:1,defenses:0,draws:1},{name:'Falcon',tag:'FALC',points:3,captures:0,defenses:1,draws:1}]);
   assert.deepEqual((await expSnapshot(K,999)).standings,[]);
@@ -707,14 +742,54 @@ try {
   await admin.query('UPDATE public.clan_seasons SET archived=true WHERE id=998');
   assert.equal((await expSnapshot(K)).season.archived,true);
   assert.deepEqual((await expSnapshot(K)).standings,standings);
+  const hall=(await expSnapshot(K)).hall_of_fame;
+  assert.deepEqual(hall,[{season_id:998,rank:1,name:'Iron',tag:'IRON',points:4},{season_id:998,rank:2,name:'Falcon',tag:'FALC',points:3}]);
   assert.equal((await reserve(second,K,id(341),'lab_watch')).value,id(341));
   await callRpc(second,M,'SELECT territory_clan_land_lab.accept_contest($1)',[id(341)]);
   const noSeasonWar=await startWar(id(341));
+  await delay(20);
+  await callRpc(second,M,'SELECT public.clan_war_strike($1)',[CM]);
+  await callRpc(second,M,'SELECT public.clan_war_strike($1)',[CM]);
+  await callRpc(second,K,'SELECT public.clan_war_strike($1)',[CK]);
   await expireWar(noSeasonWar,id(341));
-  assert.equal((await finish(id(341))).outcome,'draw');
+  assert.equal((await finish(id(341))).outcome,'defended');
   assert.deepEqual((await expSnapshot(K)).standings,standings);
   assert.deepEqual(await q(admin,'SELECT * FROM public.players ORDER BY id'),stablePlayers);
-  console.log('PG17 PASS: bilateral diplomacy, collision and caps, ally territorial guard, construction timer/replay/revision, season points/rollover/archived standings, no player writes');
+  await q(admin,"UPDATE public.clans SET name='Iron renamed' WHERE id=$1",[CK]);
+  assert.deepEqual((await expSnapshot(K)).hall_of_fame,hall);
+  // A dissolved ally no longer uses an active alliance slot; history remains.
+  await q(admin,'DELETE FROM public.clans WHERE id=$1',[CN]);
+  assert.ok((await expSnapshot(K)).alliances.some(a=>a.state==='unavailable'&&a.name===null));
+  assert.equal((await req(K,id(344),CL)).value,id(344));
+  assert.equal((await response(L,id(344),true)).value,'active');
+  assert.equal((await req(K,id(345),CM)).value,id(345));
+  assert.equal((await response(M,id(345),true)).value,'active');
+  // Lab-only legacy matcher patch: exact original function plus one predicate.
+  const matcherPatch=read('supabase/staged/territory_clan_allied_matchmaking_lab.sql');
+  const originalStart=artifact.lastIndexOf('CREATE OR REPLACE FUNCTION public.clan_war_signup(');
+  const originalEnd=artifact.indexOf('$function$;',originalStart)+'$function$;'.length;
+  const originalMatch=artifact.slice(originalStart,originalEnd);
+  const expectedPredicate="AND NOT EXISTS (SELECT 1 FROM territory_clan_land_lab.alliances a WHERE a.state='active'\n  AND a.clan_low=least(s.clan_id,p_clan) AND a.clan_high=greatest(s.clan_id,p_clan))";
+  const patchStart=matcherPatch.indexOf('CREATE OR REPLACE FUNCTION public.clan_war_signup(');
+  const patchEnd=matcherPatch.indexOf('$function$;',patchStart)+'$function$;'.length;
+  assert.equal(matcherPatch.slice(patchStart,patchEnd).replace('\n'+expectedPredicate,''),originalMatch,'No unrelated changes to legacy matcher');
+  await admin.query(matcherPatch);
+  assert.equal((await q(admin,"SELECT has_function_privilege('authenticated','public.clan_war_signup(uuid)','EXECUTE') AS ok"))[0].ok,false);
+  await admin.query('GRANT EXECUTE ON FUNCTION public.clan_war_signup(uuid) TO authenticated');
+  const P=id(306),CP=id(315);
+  await q(admin,'INSERT INTO public.players(id) VALUES($1)',[P]);
+  await q(admin,"INSERT INTO public.clans(id,name,tag,leader_id) VALUES($1,'Cedar','CEDAR',$2)",[CP,P]);
+  await q(admin,"INSERT INTO public.clan_members(clan_id,player_id,role) VALUES($1,$2,'leader')",[CP,P]);
+  await callRpc(second,K,'SELECT public.clan_war_signup($1)',[CK]);
+  await callRpc(second,L,'SELECT public.clan_war_signup($1)',[CL]);
+  assert.equal((await q(admin,"SELECT count(*)::int AS n FROM public.clan_wars WHERE status='active' AND clan_a IN($1,$2) AND clan_b IN($1,$2)",[CK,CL]))[0].n,0);
+  assert.equal((await q(admin,'SELECT count(*)::int AS n FROM public.clan_war_signups WHERE clan_id IN($1,$2)',[CK,CL]))[0].n,2);
+  await callRpc(second,P,'SELECT public.clan_war_signup($1)',[CP]);
+  const active=(await q(admin,"SELECT clan_a,clan_b FROM public.clan_wars WHERE status='active' AND (clan_a=$1 OR clan_b=$1)",[CP]));
+  assert.equal(active.length,1);
+  assert.ok([CK,CL].includes(active[0].clan_a===CP?active[0].clan_b:active[0].clan_a));
+  console.log('PG17 PASS: allied matchmaking preserves normal match for non-allied clans');
+  console.log('PG17 PASS: fair scoring (both sides, one pair/day), archived hall, allied lock/lifecycle, and existing war/fort regressions');
 } finally {
   // Closing each session rolls back its transaction even on assertion failure.
   await Promise.allSettled(clients.map(c=>c.end()));

@@ -13,7 +13,7 @@ const fixture={
   alliances:[{id:'20000000-0000-0000-0000-000000000001',state:'active',direction:'incoming',name:'North <script>',tag:'N'}],
   fortifications:[{region_id:'lab_north',revision:2,level:1,build_until_ms:1798000000000}],
   season:{id:12,archived:true,ends_ms:1798000000000},
-  standings:[{name:'Iron',tag:'IRON',points:6,captures:1,defenses:1,draws:1}]
+  standings:[{name:'Iron',tag:'IRON',points:6,captures:1,defenses:1,draws:1}],hall_of_fame:[{season_id:12,rank:1,name:'Iron',tag:'IRON',points:6}]
 };
 assert.deepEqual(parseClanExpansion(fixture),fixture);
 for(const bad of [null,{...fixture,alliance:[] ,alliances:null},{...fixture,alliances:[...fixture.alliances,...fixture.alliances]},
@@ -25,6 +25,8 @@ assert.match(render(fixture,'ru'),/Уровень 1\/3/);
 assert.match(render(fixture,'ru'),/Очки: 6/);
 assert.match(render(fixture,'en'),/North &lt;script&gt;/);
 assert.match(render(fixture,'en'),/Archive/);
+assert.match(render(fixture,'en'),/Territorial hall of fame/);
+assert.equal(parseClanExpansion({...fixture,hall_of_fame:[...fixture.hall_of_fame,...fixture.hall_of_fame]}),null);
 assert.doesNotMatch(render(fixture,'ru'),/<(?:button|a|form|script)\b/);
 assert.match(render(null,'ru'),/Данные недоступны/);
 for(const file of ['src/App.tsx','src/components/ClanScreen.tsx','src/components/WorldMapCanvas.tsx'])
