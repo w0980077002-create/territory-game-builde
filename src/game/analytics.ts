@@ -2,7 +2,7 @@
 // account identifiers, messages, currencies, URLs, or gameplay state.
 const ANALYTICS_URL = 'https://eu.i.posthog.com/i/v0/e/';
 const INSTALL_KEY = 'territory_analytics_install_v1';
-const STEPS_KEY = 'territory_analytics_starter_v1';
+const STEPS_KEY = 'territory_analytics_starter_v2';
 const PROJECT_TOKEN = 'phc_C53PmJMEtNSmHTj5aJi6VYXtZzZHTi2obKFkAt5Zkq8t';
 const EVENT_NAMES = new Set([
   'territory_app_open', 'territory_screen_open', 'territory_battle_open',
@@ -15,17 +15,18 @@ const EVENT_NAMES = new Set([
   'territory_craft_completed', 'territory_shop_purchase', 'territory_salvage_completed',
   'territory_arena_fight_start', 'territory_quest_claim', 'territory_client_error',
   'territory_screen_dwell',
-  'territory_events_action', 'territory_starter_step',
+  'territory_events_action', 'territory_starter_step', 'territory_section_locked',
   'territory_stars_checkout', 'territory_ad_video',
 ]);
-// Read-only starter milestones (starterJourney.ts): the newcomer funnel.
-const STARTER_STEPS = new Set(['first-fight', 'three-fights', 'first-equipment', 'level-five']);
+// Read-only starter milestones (starterJourney.ts): the newcomer funnel. A new
+// step needs a new STEPS_KEY version, or old devices would report past progress.
+const STARTER_STEPS = new Set(['first-fight', 'three-fights', 'daily-gift', 'first-equipment', 'all-sections', 'level-five']);
 const DAY_MS = 86_400_000;
 const MAX_INSTALL_DAY = 90;
 const SCREENS = new Set([
   'city','inventory','hero','battle','map','games','clan','shop',
   'forge','arena','leaderboard','quests','hall-play',
-  'professions','auction','friends','messages','events',
+  'professions','auction','friends','messages','events','trials',
 ]);
 const MODES = new Set(['campaign','trial','duel','team','chaos','monopoly','treasury','dice','tower','targets','wheel','slots',
   'daily-reward','hall-tickets','daily-quests','blessing','gather','mail','weekly-quests','arena-weekly','championship','clan','stars-pack','dark-stone-video']);
@@ -105,7 +106,7 @@ type GameEvent = 'territory_screen_open' | 'territory_battle_open'
   | 'territory_referral_reward_claim' | 'territory_profession_unlock'
   | 'territory_craft_completed' | 'territory_shop_purchase' | 'territory_salvage_completed'
   | 'territory_arena_fight_start' | 'territory_quest_claim' | 'territory_client_error'
-  | 'territory_screen_dwell' | 'territory_events_action' | 'territory_starter_step'
+  | 'territory_screen_dwell' | 'territory_events_action' | 'territory_starter_step' | 'territory_section_locked'
   | 'territory_stars_checkout' | 'territory_ad_video';
 type GameEventProps = {
   screen?: string;

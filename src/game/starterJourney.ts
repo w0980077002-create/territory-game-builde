@@ -1,5 +1,6 @@
 import type { GameState } from './types';
 import { findHeroGearOpportunity } from './heroGearOpportunity';
+import { ALL_OPEN_WINS } from './sectionUnlocks';
 
 export type StarterDestination = 'battle' | 'inventory' | 'shop' | 'arena';
 export type StarterMilestone = {
@@ -27,6 +28,14 @@ export function getStarterDoneIds(state: Pick<GameState, 'player' | 'totalBattle
   if (state.totalBattlesWon >= 3) done.push('three-fights');
   if (Object.values(state.player.equipped ?? {}).some(Boolean)) done.push('first-equipment');
   if (state.player.level >= 5) done.push('level-five');
+  return done;
+}
+
+/** The visible milestones plus the two retention steps of the newcomer funnel. */
+export function getFunnelDoneIds(state: Pick<GameState, 'player' | 'totalBattlesWon' | 'dailyReward'>): string[] {
+  const done: string[] = getStarterDoneIds(state);
+  if ((state.dailyReward?.streak ?? 0) > 0) done.push('daily-gift');
+  if (state.totalBattlesWon >= ALL_OPEN_WINS) done.push('all-sections');
   return done;
 }
 

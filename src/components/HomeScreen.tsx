@@ -49,6 +49,7 @@ interface Props {
   onBattle: (view: BattleView, autoStart?: boolean) => void;
   onInventory: (tab: 'items' | 'equipment') => void;
   notify: (text: string) => void;
+  onLocked: (section: GatedSection, text: string) => void;
 }
 
 type Sheet = 'daily' | 'settings' | 'stones' | null;
@@ -103,7 +104,7 @@ function ControlButton({ active, label, onClick, children, className = '' }: { a
   );
 }
 
-export function HomeScreen({ saveStatus, questAlerts, onOpen, onBattle, onInventory, notify }: Props) {
+export function HomeScreen({ saveStatus, questAlerts, onOpen, onBattle, onInventory, notify, onLocked }: Props) {
   const state = useStore(useGame);
   const arena = useStore(useArena);
   const account = useStore(useAccount);
@@ -154,7 +155,7 @@ export function HomeScreen({ saveStatus, questAlerts, onOpen, onBattle, onInvent
   /** A closed section explains itself instead of opening. */
   const gated = (section: GatedSection, open: () => void) => () => {
     const text = lockText(section);
-    if (text) notify(text); else open();
+    if (text) onLocked(section, text); else open();
   };
 
   const setSettings = (patch: Partial<typeof state.settings>) => useGame.set((s) => ({ ...s, settings: { ...s.settings, ...patch } }));
