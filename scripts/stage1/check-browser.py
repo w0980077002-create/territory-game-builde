@@ -118,6 +118,17 @@ with sync_playwright() as p:
             assert page.evaluate('window.__uiCalls.length===0')
             shot(page,f'clan-release-review-{width}-'+('en' if english else 'ru'))
             page.close()
+    # Real workshop mount with an explicitly synthetic authenticated catalog (no payment capability).
+    for english in (False,True):
+        page=load(browser,320,640,'clan-live-style',member=True,english=english,mobile=True)
+        expect(page.get_by_role('heading',name='Clan workshop' if english else 'Мастерская клана')).to_be_visible()
+        expect(page.get_by_text('New purchases are currently closed.' if english else 'Новые покупки пока закрыты.')).to_be_visible()
+        assert page.get_by_role('button',name=re.compile('Buy ·|Купить ·')).count()==0
+        page.get_by_role('button',name='Equip' if english else 'Установить',exact=True).first.click()
+        expect(page.get_by_text('Appearance saved.' if english else 'Оформление сохранено.')).to_be_visible()
+        assert page.evaluate("window.__uiCalls.filter(c=>c.name==='style_select').length===1")
+        assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+        page.close()
     # HQ acceptance: the real component reads fixture RPC data; navigation must never mutate it.
     scenarios = [
         ('war', 'Go to war', 'К войне', 'clan-war', '3/5'),
