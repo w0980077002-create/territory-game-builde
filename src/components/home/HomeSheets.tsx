@@ -17,6 +17,7 @@ import { useLanguage } from '@/game/i18n';
 import { CITY_BACKGROUND_KEY, initialCityBackground, type CityBackground } from '@/components/home/LiveCityBackdrop';
 import { hapticsEnabled, setHapticsEnabled } from '@/game/hapticPreference';
 import './settingsJourney.css';
+import { BotRemindersToggle } from '@/components/home/BotRemindersToggle';
 
 export type SaveStatus = 'saved' | 'saving' | 'error';
 
@@ -404,6 +405,7 @@ export function SettingsSheet({ onClose, saveStatus, cityMotion, onToggleCityMot
         <Toggle label={language === 'en' ? 'Telegram vibration' : 'Вибрация Telegram'}
           hint={language === 'en' ? 'Combat hits, crafting feedback and prize wheel ticks. Saved on this device.' : 'Удары, кузница и колесо удачи. Настройка сохраняется на этом устройстве.'}
           on={vibrationEnabled} onChange={toggleVibration} />
+        <BotRemindersToggle />
         <Toggle label={language === 'en' ? 'Living city' : 'Живой город'} hint={language === 'en' ? 'Animated ships, waterfalls and fire. Disable to save battery.' : 'Движение кораблей, водопадов и огня. Можно отключить для экономии заряда.'} on={cityMotion} onChange={onToggleCityMotion} />
         <div className="rounded-xl border border-amber-500/25 bg-black/30 p-2.5">
           <p className="mb-1 text-sm font-bold text-amber-100">{language === 'en' ? 'City background' : 'Фон города'}</p>

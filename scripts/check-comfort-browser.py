@@ -71,6 +71,26 @@ with sync_playwright() as p:
                 assert page.locator('.territory-settings-toggle').nth(0).get_attribute('aria-checked') == 'true'
                 assert not errors, (width, language, ios, errors)
                 page.close()
+    # The reminder switch exists only inside Telegram and once the bot answers.
+    for width, language in ((320, 'ru'), (320, 'en'), (430, 'ru')):
+        page = browser.new_page(viewport={'width': width, 'height': 640})
+        page.add_init_script(f"localStorage.setItem('territory-language', '{language}'); window.Telegram={{WebApp:{{initData:'fixture'}}}}; window.__reminders='off'; window.__write=false;")
+        page.goto(url)
+        reminders = page.get_by_test_id('bot-reminders')
+        reminders.wait_for()
+        assert reminders.get_attribute('aria-checked') == 'false', 'reminders are never on by default'
+        reminders.click()
+        reminders.get_by_text('Allow the bot' if language == 'en' else 'Разреши боту').wait_for()
+        assert reminders.get_attribute('aria-checked') == 'false', 'refused permission is not consent'
+        page.evaluate('window.__write = true')
+        reminders.click()
+        page.wait_for_function("document.querySelector('[data-testid=bot-reminders]').getAttribute('aria-checked') === 'true'")
+        reminders.scroll_into_view_if_needed()
+        page.screenshot(path=f'/tmp/comfort-screenshots/reminders-{width}-{language}.png')
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), (width, language, 'reminders overflow')
+        reminders.click()
+        page.wait_for_function("document.querySelector('[data-testid=bot-reminders]').getAttribute('aria-checked') === 'false'")
+        page.close()
     browser.close()
 server.shutdown()
 print('Settings browser PASS: real component, 320/360/390/430, RU/EN, Android/iOS-like 500px, save/restore and close.')
