@@ -40,3 +40,37 @@ price/currency/payer, stale CAS, repeat operation, repeat/чужая charge, в�
 выбора, late review/replacement, сохранение других слоёв, исходных гербов и казны.
 После последовательного объединения #657/#659/#661 сохранить все тесты test:clans и
 fixture-маршруты, повторить CI; draft независим от указанных PR.
+
+
+## 2D.2 — интеграционный мост Stars, этап перед релизом
+Код Edge в draft, staged SQL bridge применяется только в disposable среде после
+существующего Stars ledger и style lab. Новые RPC без grants по умолчанию.
+Перед релизом требуется сверить точные deployed сигнатуры, схему и права, DBA review.
+Два независимых выключателя Edge: TERRITORY_CLAN_STYLE_ROUTING (включает маршрутизацию
+и чтение, по умолчанию false), TERRITORY_CLAN_STYLE_SALES (выпуск новых инвойсов/
+precheckout, по умолчанию false, также требует TERRITORY_STARS_ENABLED и DB sales_enabled).
+При остановке продаж НЕ выключать routing и НЕ удалять таблицы: доставка и возвраты
+ранее одобренных оплат продолжаются. До production никакого запуска флагов.
+Старый маршрут по умолчанию сохраняет прежние RPC; новый namespace clan-style-lab:
+не может попасть в Dark Stones. Shared advisory charge lock, два guard trigger,
+диспетчер payment/refund, durable review для неизвестной/противоречивой квитанции.
+Refund с отсутствующим payload находит владельца charge; неизвестный legacy/no-payload
+refund сохраняет прежний unmatched ledger. Refund-before-payment не выдаёт косметику.
+Query ID фиксируется уникально, повтор того же ID допустим, новый ID отклоняется.
+Клиентский адаптер подготовлен, не вызывается живым ClanScreen. Preview не открывает
+Telegram invoice и не заявляет оплату. Нет автоматического grant/refund из UI.
+Тест real HTTP handler -> PGlite real SQL, фиктивный Telegram adapter, проверка обоих
+товаров, regression исходного handler и ledger. Не production smoke.
+
+### Release train
+1. Полный CI точного SHA, независимый review, совместимость с #657/#659/#661,
+   повтор CI после устранения пересечений test:clans и preview fixtures.
+2. PG17 race для router/legacy, проверка rollback, support reconciliation (review
+   записи, операторский процесс возврата, не выдавать предмет из review).
+3. Согласовать цены и тексты, deployment SQL/Edge на отдельном staging: никаких
+   секретов в git, verify grants, dry run обоих маршрутов с отключёнными продажами.
+4. Telegram Android test платежа и возврата (без реальных денег по возможности);
+   доказать старые Stars, рефералку, команды /start и /paysupport.
+5. Отдельное решение по production, сначала SQL/routing при закрытых style sales,
+   smoke legacy, затем UI с disabled sales, затем controlled opt-in. При аварии
+   выключить только новые style sales, сохранить webhook/receipts/review.

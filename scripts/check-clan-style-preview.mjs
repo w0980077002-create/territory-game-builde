@@ -23,6 +23,7 @@ assert.match(render(fixture,'ru'),/&lt;script&gt;/);
 assert.match(render(null,'ru'),/Данные оформления недоступны/);
 assert.match(render({...fixture,sales_enabled:true},'en'),/Purchases unavailable in test mode/);
 assert.doesNotMatch(render(fixture,'ru'),/<(?:form|a|script)\b/);
-for(const file of ['src/App.tsx','src/components/ClanScreen.tsx','src/game/starsApi.ts','supabase/functions/territory-stars/handler.ts'])
+for(const file of ['src/App.tsx','src/components/ClanScreen.tsx','src/game/starsApi.ts'])
  assert.doesNotMatch(readFileSync(file,'utf8'),/ClanStylePreview|clan-style-lab|territory_clan_style_lab/);
+assert.doesNotMatch(readFileSync('src/components/ClanScreen.tsx','utf8'),/clanStyleApi|requestClanStyleInvoice/);
 console.log('Clan style UI PASS: catalog parity, RU/EN, safe snapshot, no payment controls or live imports.');
