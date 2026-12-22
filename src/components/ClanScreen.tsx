@@ -592,7 +592,7 @@ export function ClanScreen({ userId, notify, onNavigate }: Props) {
           </div>
 
           {state.war && (
-            <div className="rounded-2xl border border-purple-500/30 bg-purple-950/20 p-3">
+            <div id="clan-war" className="rounded-2xl border border-purple-500/30 bg-purple-950/20 p-3">
               <h3 className="mb-2 flex items-center gap-1.5 text-sm font-bold text-purple-200"><Swords className="w-4 h-4" /> {t('clanWar')} — {state.war.enemy_name} [{state.war.enemy_tag}]</h3>
               <div className="flex items-center justify-between text-center">
                 <div className="flex-1">

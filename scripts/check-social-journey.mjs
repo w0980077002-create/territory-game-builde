@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import ts from 'typescript';
 
 const read = (file) => readFileSync(file, 'utf8');
 const app = read('src/App.tsx');
@@ -7,7 +8,8 @@ const friends = read('src/components/FriendsScreen.tsx');
 const clan = read('src/components/ClanScreen.tsx');
 const quests = read('src/components/QuestsScreen.tsx');
 const trail = read('src/components/social/SocialTrail.tsx');
-const next = read('src/components/social/ClanNextStep.tsx');
+const nextUi = read('src/components/social/ClanNextStep.tsx');
+const next = read('src/game/clanDaily.ts');
 const api = read('src/game/clanApi.ts');
 const community = read('src/components/SocialQuestsSection.tsx');
 const socialApi = read('src/game/socialQuests.ts');
@@ -27,13 +29,35 @@ assert.match(friends, /status\.registered > status\.qualified/, 'Progress uses c
 assert.match(friends, /redeemReferrals\(user\.id\)/, 'Referral claims remain server-confirmed');
 assert.match(clan, /<ClanNextStep state=\{state\}/, 'Clan priority must use returned clan state');
 assert.match(clan, /fetchClanState\(id, userId\)/, 'Clan progress must come from existing server RPC');
-for (const target of ['clan-boss-rewards', 'clan-quests', 'clan-boss', 'clan-chat']) {
+for (const target of ['clan-boss-rewards', 'clan-quests', 'clan-boss', 'clan-war', 'clan-chat']) {
   assert.ok(clan.includes(`id="${target}"`), `The real ${target} action must be reachable`);
   assert.ok(next.includes(`target: '${target}'`), `Clan priority must point to real ${target}`);
 }
 assert.match(next, /pending_boss_rewards\.length > 0/, 'No imaginary boss reward');
 assert.match(next, /!q\.claimed && q\.progress >= q\.target && q\.member >= q\.member_req/, 'Clan quest requires actual server-completed conditions');
 assert.match(next, /state\.boss_attacks_left > 0/, 'Boss action must respect actual available attacks');
+assert.match(nextUi, /getClanDailyProgress\(state\)/, 'Clan overview must use returned progress');
+const compiled = ts.transpileModule(next, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+const { getClanNextStep, getClanDailyProgress } = await import('data:text/javascript;base64,' + Buffer.from(compiled).toString('base64'));
+const empty = { pending_boss_rewards: [], quests: [], boss: null, boss_attacks_left: 0, boss_claimed: false, my_boss_damage: 0, war: null, my_war_strikes_today: 0 };
+const war = { ...empty, war: {}, my_war_strikes_today: 2 };
+const boss = { ...war, boss: { hp: 100 }, boss_attacks_left: 3 };
+const quest = { id: 'test', claimed: false, progress: 10, target: 10, member: 1, member_req: 2 };
+const target = s => getClanNextStep(s).target;
+assert.equal(target(empty), 'clan-chat');
+assert.equal(target(war), 'clan-war');
+assert.equal(target(boss), 'clan-war');
+assert.equal(target({ ...boss, my_war_strikes_today: 5 }), 'clan-boss');
+assert.equal(target({ ...empty, quests: [quest] }), 'clan-quests');
+assert.equal(getClanDailyProgress({ ...empty, quests: [quest] }).ready, 0, 'Personal requirement cannot be bypassed');
+const ready = { ...quest, member: 2 };
+assert.equal(target({ ...boss, quests: [ready] }), 'clan-quests');
+assert.equal(target({ ...boss, quests: [ready], boss: { hp: 0 }, my_boss_damage: 1 }), 'clan-boss');
+assert.equal(target({ ...boss, quests: [ready], pending_boss_rewards: [{}] }), 'clan-boss-rewards');
+assert.equal(target({ ...empty, quests: [{ ...ready, claimed: true }] }), 'clan-chat');
+assert.deepEqual(getClanDailyProgress({ ...boss, quests: [quest, ready, { ...ready, claimed: true }] }), { total: 3, claimed: 1, ready: 1, bossAttacks: 3, warStrikes: 3 });
+assert.deepEqual(getClanDailyProgress(empty), { total: 0, claimed: 0, ready: 0, bossAttacks: null, warStrikes: null });
+assert.equal(getClanDailyProgress({ ...war, my_war_strikes_today: 5 }).warStrikes, 0);
 assert.match(api, /supabase\.rpc\('clan_state'/, 'Clan state must remain server-backed');
 assert.ok(!next.includes('useGame.set(') && !trail.includes('useGame.set('), 'Social navigation and priority must never mutate player progress');
 // The social reward journey must fail closed on uncertain network outcomes.
