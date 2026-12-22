@@ -44,12 +44,13 @@ export function ClanStyleLive({clanId,language,emblem,canManage}:{clanId:string;
  function buy(sku:Sku){
   const webApp=window.Telegram?.WebApp;
   if(!snapshot?.sales_enabled||!webApp?.openInvoice||!webApp.initData)return;
+  const open=webApp.openInvoice.bind(webApp);
   void run(async()=>{
    const order=await requestClanStyleInvoice(clanId,sku,crypto.randomUUID());
    if(!alive.current)return;
    const outcome=await new Promise<string>(resolve=>{
     const timer=setTimeout(()=>resolve('unknown'),180000);
-    try{webApp.openInvoice(order.invoiceLink,result=>{clearTimeout(timer);resolve(result);});}
+    try{open(order.invoiceLink,result=>{clearTimeout(timer);resolve(result);});}
     catch{clearTimeout(timer);resolve('unknown');}
    });
    if(!alive.current)return;
