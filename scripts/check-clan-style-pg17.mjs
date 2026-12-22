@@ -51,6 +51,14 @@ try{
  GRANT EXECUTE ON FUNCTION ${lab}.precheckout(uuid,bigint,text,int),${lab}.fulfill(uuid,bigint,text,int,text),${lab}.refund(text,bigint,text,int) TO service_role;
  UPDATE ${lab}.settings SET sales_enabled=true;`);
  const stablePlayers=await q(admin,'SELECT * FROM public.players ORDER BY id'),stableClans=await q(admin,'SELECT * FROM public.clans ORDER BY id');
+ // Legacy role changes can lock only clan_members, not the clan row. Fail
+ // fast during concurrent demotion; never grant or save from stale authority.
+ await admin.query('BEGIN');
+ await admin.query("UPDATE public.clan_members SET role='member' WHERE player_id=$1",[a]);
+ failed(await actor(second,'authenticated',a,'select_style',[randomUUID(),'crest','crest_iron',0]),/could not obtain lock/);
+ failed(await actor(second,'authenticated',a,'create_order',[randomUUID(),'banner_sun']),/could not obtain lock/);
+ await admin.query('ROLLBACK');
+ assert.equal((await q(admin,`SELECT count(*)::int n FROM ${lab}.orders`))[0].n,0);
  // Competing orders for the same clan/SKU serialize; one pending order.
  await begin(first,'authenticated',a);
  const aOrder=await call(first,'create_order',[randomUUID(),'banner_sun']);
@@ -68,7 +76,15 @@ try{
  assert.equal(Number((await next).value),1);
  assert.equal((await q(admin,`SELECT count(*)::int AS n FROM ${lab}.selection_receipts`))[0].n,1);
  const bOrder=(await actor(first,'authenticated',b,'create_order',[randomUUID(),'banner_sun'])).value;
+ await admin.query('BEGIN');
+ await admin.query("UPDATE public.clan_members SET role='member' WHERE player_id=$1",[a]);
+ failed(await actor(second,'service_role',null,'precheckout',[aOrder.order_id,11,'XTR',100]),/could not obtain lock/);
+ await admin.query('ROLLBACK');
  for(const [id,tg] of [[aOrder.order_id,11],[bOrder.order_id,22]])assert.equal((await actor(first,'service_role',null,'precheckout',[id,tg,'XTR',100])).value,true);
+ await admin.query('BEGIN');
+ await admin.query("UPDATE public.clan_members SET role='member' WHERE player_id=$1",[a]);
+ failed(await actor(second,'service_role',null,'fulfill',[aOrder.order_id,11,'XTR',100,'race-charge']),/could not obtain lock/);
+ await admin.query('ROLLBACK');
  // Different clans use different locks: the global charge uniqueness still prevents duplication.
  await begin(first,'service_role',null);
  assert.equal(await call(first,'fulfill',[aOrder.order_id,11,'XTR',100,'race-charge']),'paid');

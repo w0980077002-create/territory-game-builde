@@ -124,9 +124,14 @@ with sync_playwright() as p:
         expect(page.get_by_role('heading',name='Clan workshop' if english else 'Мастерская клана')).to_be_visible()
         expect(page.get_by_text('New purchases are currently closed.' if english else 'Новые покупки пока закрыты.')).to_be_visible()
         assert page.get_by_role('button',name=re.compile('Buy ·|Купить ·')).count()==0
-        page.get_by_role('button',name='Equip' if english else 'Установить',exact=True).first.click()
-        expect(page.get_by_text('Appearance saved.' if english else 'Оформление сохранено.')).to_be_visible()
-        assert page.evaluate("window.__uiCalls.filter(c=>c.name==='style_select').length===1")
+        for en_name,ru_name,target in [('Iron frame','Железная рамка','clan-applied-crest'),('Frontier banner','Знамя рубежей','clan-applied-banner'),('Stone capital','Каменная столица','clan-applied-capital')]:
+            choice=page.get_by_role('button',name=re.compile(en_name if english else ru_name))
+            choice.click()
+            expect(page.get_by_test_id(target)).to_have_count(0)
+            choice.locator('..').get_by_role('button',name='Equip' if english else 'Установить',exact=True).click()
+            expect(page.get_by_text('Appearance saved.' if english else 'Оформление сохранено.')).to_be_visible()
+            expect(page.get_by_test_id(target)).to_contain_text(en_name if english else ru_name)
+        assert page.evaluate("window.__uiCalls.filter(c=>c.name==='style_select').length===3")
         assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
         page.close()
     # HQ acceptance: the real component reads fixture RPC data; navigation must never mutate it.

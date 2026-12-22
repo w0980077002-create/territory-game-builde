@@ -50,7 +50,7 @@ BEGIN
  IF NOT FOUND THEN RAISE EXCEPTION 'style_permission'; END IF;
  -- Recheck membership after acquiring the authoritative clan lock.
  PERFORM 1 FROM public.clan_members m JOIN public.players p ON p.id=m.player_id AND NOT p.banned
- WHERE m.player_id=auth.uid() AND m.clan_id=c AND m.role IN('leader','deputy');
+ WHERE m.player_id=auth.uid() AND m.clan_id=c AND m.role IN('leader','deputy') FOR UPDATE OF m NOWAIT;
  IF NOT FOUND THEN RAISE EXCEPTION 'style_permission'; END IF;
  RETURN c;
 END $f$;
@@ -126,7 +126,7 @@ BEGIN
  OR o.state NOT IN('pending','approved') OR o.expires_at<=clock_timestamp()
  OR EXISTS(SELECT 1 FROM territory_clan_style_lab.orders x WHERE x.clan_id=o.clan_id AND x.sku=o.sku AND x.id<>o.id AND x.state='review') THEN RETURN false; END IF;
  IF NOT EXISTS(SELECT 1 FROM public.clans c JOIN public.clan_members m ON m.clan_id=c.id JOIN public.players p ON p.id=m.player_id
- WHERE c.id=o.clan_id AND m.player_id=o.payer AND m.role IN('leader','deputy') AND NOT p.banned AND p.telegram_id=o.telegram_id) THEN RETURN false; END IF;
+ WHERE c.id=o.clan_id AND m.player_id=o.payer AND m.role IN('leader','deputy') AND NOT p.banned AND p.telegram_id=o.telegram_id FOR UPDATE OF m NOWAIT) THEN RETURN false; END IF;
  UPDATE territory_clan_style_lab.orders SET state='approved' WHERE id=p_order;
  RETURN true;
 END $f$;
@@ -150,7 +150,7 @@ BEGIN
  -- Delivery continues when sales close, but never gives an entitlement on
  -- unapproved/mismatched/abandoned orders. Review must reconcile/refund off-line.
  IF o.state='approved' AND EXISTS(SELECT 1 FROM public.clans cl JOIN public.clan_members m ON m.clan_id=cl.id
- JOIN public.players p ON p.id=m.player_id WHERE cl.id=c AND m.player_id=o.payer AND m.role IN('leader','deputy') AND NOT p.banned AND p.telegram_id=o.telegram_id)
+ JOIN public.players p ON p.id=m.player_id WHERE cl.id=c AND m.player_id=o.payer AND m.role IN('leader','deputy') AND NOT p.banned AND p.telegram_id=o.telegram_id FOR UPDATE OF m NOWAIT)
  AND NOT EXISTS(SELECT 1 FROM territory_clan_style_lab.orders WHERE clan_id=c AND sku=o.sku AND id<>o.id AND state IN('paid','review')) THEN next_state:='paid'; END IF;
  -- Late receipts on expired orders are recorded as review even while a
  -- replacement exists; no second entitlement can be granted.

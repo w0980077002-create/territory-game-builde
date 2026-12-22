@@ -20,6 +20,7 @@ import { SocialTrail, type SocialDestination } from './social/SocialTrail';
 import { ClanNextStep } from './social/ClanNextStep';
 import { ClanCapital } from './social/ClanCapital';
 import { ClanStyleLive } from './clans/ClanStyleLive';
+import { cosmetics, type Appearance } from './clans/ClanStylePreview';
 import './clanVisualFinish.css';
 
 const CLAN_COLORS = ['#eab308', '#ef4444', '#22c55e', '#3b82f6', '#f97316', '#ec4899', '#14b8a6', '#a3e635'];
@@ -60,11 +61,11 @@ function isStateShaped(v: unknown): v is ClanState {
   return !!v && typeof v === 'object' && 'clan' in (v as object) && 'members' in (v as object);
 }
 
-function Emblem({ emblem, color1, color2, size = 40 }: { emblem: number; color1: string; color2: string; size?: number }) {
+function Emblem({ emblem, color1, color2, size = 40, frame }: { emblem: number; color1: string; color2: string; size?: number; frame?: string }) {
   return (
     <div
       className="flex items-center justify-center rounded-xl border-2 shrink-0"
-      style={{ width: size, height: size, background: `linear-gradient(135deg, ${color1}, ${color2})`, borderColor: color1, fontSize: size * 0.5 }}
+      style={{ width: size, height: size, background: `linear-gradient(135deg, ${color1}, ${color2})`, borderColor: frame ?? color1, boxShadow: frame ? '0 0 0 2px '+frame+'66' : undefined, fontSize: size * 0.5 }}
     >
       <span>{EMBLEMS[(emblem - 1 + EMBLEMS.length) % EMBLEMS.length]}</span>
     </div>
@@ -89,6 +90,11 @@ export function ClanScreen({ userId, notify, onNavigate }: Props) {
   const [dir, setDir] = useState<ClanDirectory | null>(null);
   const [clanId, setClanId] = useState<string | null>(null);
   const [state, setState] = useState<ClanState | null>(null);
+  const [styleState, setStyleState] = useState<{userId:string;clanId:string;appearance:Appearance}|null>(null);
+  const appearance = styleState && styleState.userId===userId && styleState.clanId===state?.clan.id ? styleState.appearance : null;
+  const frame=cosmetics.find(c=>c.slot==='crest'&&c.sku===appearance?.crest);
+  const banner=cosmetics.find(c=>c.slot==='banner'&&c.sku===appearance?.banner);
+  const capitalTheme=cosmetics.find(c=>c.slot==='capital'&&c.sku===appearance?.capital);
   const [rankings, setRankings] = useState<Awaited<ReturnType<typeof fetchClanRankings>> | null>(null);
   const [view, setView] = useState<'home' | 'browse' | 'create' | 'detail' | 'rankings'>('home');
   const [search, setSearch] = useState('');
@@ -526,12 +532,14 @@ export function ClanScreen({ userId, notify, onNavigate }: Props) {
           <ClanNextStep state={state} onJump={(target) => document.getElementById(target)?.scrollIntoView({ behavior: 'smooth', block: 'start' })} />
           <div className="rounded-2xl border border-amber-500/25 bg-gradient-to-b from-[#1a1610] to-[#0e0c08] p-3">
             <div className="flex items-center gap-2.5">
-              <Emblem emblem={state.clan.emblem} color1={state.clan.color1} color2={state.clan.color2} size={48} />
+              <Emblem emblem={state.clan.emblem} color1={state.clan.color1} color2={state.clan.color2} size={48} frame={frame?.color} />
               <div className="flex-1">
                 <p className="text-sm font-bold text-white">{t('clanLevelShort')} {state.clan.level} · {t('clanRating')} {state.clan.rating}</p>
                 <p className="text-[11px] text-gray-400">{state.clan.members}/{state.clan.capacity} {t('clanMembersShort')} · {t('clanMedals')}: {state.clan.season_medal}</p>
               </div>
             </div>
+            {banner&&<div data-testid="clan-applied-banner" className="mt-2 rounded-lg border px-2 py-1 text-center text-xs font-bold" style={{borderColor:banner.color,color:banner.color,background:banner.color+'16'}}>{banner.motif} {banner[language==='en'?'en':'ru']}</div>}
+            {frame&&<p data-testid="clan-applied-crest" className="mt-1 text-xs" style={{color:frame.color}}>{frame[language==='en'?'en':'ru']}</p>}
             <div className="mt-2 h-2 overflow-hidden rounded-full bg-black/40">
               <div className="h-full rounded-full bg-gradient-to-r from-amber-400 to-amber-600" style={{ width: `${Math.min(100, (state.clan.xp / Math.max(1, state.clan.xp_needed)) * 100)}%` }} />
             </div>
@@ -584,12 +592,14 @@ export function ClanScreen({ userId, notify, onNavigate }: Props) {
           )}
 
           <ClanCapital buildings={state.buildings} clan={state.clan} role={state.my_role} busy={busy}
+            theme={capitalTheme?{color:capitalTheme.color,label:capitalTheme[language==='en'?'en':'ru'],motif:capitalTheme.motif}:undefined}
             onUpgrade={(key) => void doUpgrade(key)}
             onCollect={() => void simple(() => clanBuildingCollect(clanId!), () => loadState(clanId!))} />
 
           <ClanStyleLive key={userId+':'+state.clan.id} clanId={state.clan.id} language={language==='en'?'en':'ru'}
             emblem={EMBLEMS[(state.clan.emblem-1+EMBLEMS.length)%EMBLEMS.length]}
-            canManage={state.my_role==='leader'||state.my_role==='deputy'} />
+            canManage={state.my_role==='leader'||state.my_role==='deputy'}
+            onAppearance={next=>setStyleState(current=>next?{userId,clanId:state.clan.id,appearance:next}:current?.userId===userId&&current.clanId===state.clan.id?null:current)} />
 
           <div id="clan-quests" className="rounded-2xl border border-white/10 bg-white/[0.04] p-3">
             <h3 className="mb-2 text-sm font-bold text-white">{t('clanQuests')}</h3>

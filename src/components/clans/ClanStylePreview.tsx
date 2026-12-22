@@ -11,7 +11,7 @@ export const cosmetics=[
  {sku:'capital_citadel',slot:'capital',stars:200,ru:'Золотая цитадель',en:'Golden citadel',color:'#fcd34d',motif:'▥'},
 ] as const;
 export type Sku=typeof cosmetics[number]['sku'];
-type Appearance=Record<Slot,Sku|null>&{revision:number};
+export type Appearance=Record<Slot,Sku|null>&{revision:number};
 export type Snapshot={appearance:Appearance;items:{sku:Sku;slot:Slot;stars:number;owned:boolean}[];sales_enabled:boolean};
 const slots=['crest','banner','capital'] as const;
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);

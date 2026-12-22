@@ -1,10 +1,10 @@
 import {useEffect,useRef,useState} from 'react';
-import {ClanStylePreview,cosmetics,parseStyleSnapshot,type Snapshot,type Slot,type Sku} from './ClanStylePreview';
+import {ClanStylePreview,cosmetics,parseStyleSnapshot,type Snapshot,type Slot,type Sku,type Appearance} from './ClanStylePreview';
 import {fetchClanStyleCatalog,requestClanStyleInvoice,fetchClanStyleStatus,selectClanStyle} from '@/game/clanStyleApi';
 
 // Fail closed: the legacy Edge function does not expose this catalog.
 // Never mount a fixture or grant an entitlement in the live client.
-export function ClanStyleLive({clanId,language,emblem,canManage}:{clanId:string;language:'ru'|'en';emblem:string;canManage:boolean}){
+export function ClanStyleLive({clanId,language,emblem,canManage,onAppearance}:{clanId:string;language:'ru'|'en';emblem:string;canManage:boolean;onAppearance:(appearance:Appearance|null)=>void}){
  const [snapshot,setSnapshot]=useState<Snapshot|null>(null);
  const [busy,setBusy]=useState(false);
  const [notice,setNotice]=useState('');
@@ -16,13 +16,15 @@ export function ClanStyleLive({clanId,language,emblem,canManage}:{clanId:string;
  }
  async function refresh(){
   const data=accepted(await fetchClanStyleCatalog().catch(()=>null));
-  if(alive.current)setSnapshot(data);
+  if(alive.current){setSnapshot(data);onAppearance(data?.appearance??null);}
   return data;
  }
  useEffect(()=>{
   alive.current=true;
   if(window.Telegram?.WebApp?.initData)void refresh();
-  return ()=>{alive.current=false;};
+  const onVisible=()=>{if(document.visibilityState==='visible'&&!locked.current&&window.Telegram?.WebApp?.initData)void refresh();};
+  document.addEventListener('visibilitychange',onVisible);
+  return ()=>{alive.current=false;document.removeEventListener('visibilitychange',onVisible);onAppearance(null);};
  // Each clan/player instance is keyed by its parent.
  // eslint-disable-next-line react-hooks/exhaustive-deps
  },[clanId]);
@@ -38,7 +40,7 @@ export function ClanStyleLive({clanId,language,emblem,canManage}:{clanId:string;
   void run(async()=>{
    const next=accepted(await selectClanStyle(clanId,slot,sku,snapshot.appearance.revision,crypto.randomUUID()));
    if(!next)throw Error('invalid_selection');
-   if(alive.current){setSnapshot(next);setNotice(t('Оформление сохранено.','Appearance saved.'));}
+   if(alive.current){setSnapshot(next);onAppearance(next.appearance);setNotice(t('Оформление сохранено.','Appearance saved.'));}
   });
  }
  function buy(sku:Sku){
