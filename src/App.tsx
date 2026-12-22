@@ -1,7 +1,7 @@
 import { refreshGoose } from '@/game/goose/api';
 import { refreshFortuneVip } from '@/game/fortuneVip';
 import { captureGameEvent, noteStarterProgress } from '@/game/analytics';
-import { getStarterDoneIds } from '@/game/starterJourney';
+import { getFunnelDoneIds } from '@/game/starterJourney';
 import { lockedMessage, lockedSections, openedMessage, type GatedSection } from '@/game/sectionUnlocks';
 import { Suspense, lazy, useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
@@ -260,7 +260,7 @@ function GameShell({ user, isAdmin }: { user: AuthUser; isAdmin: boolean }) {
     };
   }, [loaded, screen]);
   // Newcomer funnel: each read-only starter milestone once per device.
-  const starterDone = loaded ? getStarterDoneIds(game).join(',') : '';
+  const starterDone = loaded ? getFunnelDoneIds(game).join(',') : '';
   useEffect(() => {
     if (loaded) noteStarterProgress(starterDone ? starterDone.split(',') : []);
   }, [loaded, starterDone]);
@@ -525,9 +525,14 @@ function GameShell({ user, isAdmin }: { user: AuthUser; isAdmin: boolean }) {
     const missing = lockedNow[id as GatedSection];
     return missing ? lockedMessage(id as GatedSection, missing, language === 'en') : undefined;
   };
+  // Which closed section a newcomer reaches for shows what to open earlier.
+  const showLocked = (section: string, text: string) => {
+    captureGameEvent('territory_section_locked', { screen: section });
+    notify(text);
+  };
   const goNav = (id: NavId) => {
     const closed = lockText(id);
-    if (closed) { notify(closed); return; }
+    if (closed) { showLocked(id, closed); return; }
     if (id === 'battle') setBattleView('campaign');
     if (id === 'hero') setHeroTrainingOpen(false);
     setScreen(id);
@@ -607,6 +612,7 @@ function GameShell({ user, isAdmin }: { user: AuthUser; isAdmin: boolean }) {
             user={user}
             saveStatus={saveStatus}
             notify={notify}
+            onLocked={showLocked}
             onOpen={(next) => { if (next === 'leaderboard') setLeaderboardInitialTab('rating'); if (next === 'hero') setHeroTrainingOpen(false); if (next === 'shop') setShopTab('potions'); setScreen(next); }}
             questAlerts={questAlerts}
             onBattle={(view, auto) => {
@@ -739,7 +745,7 @@ function GameShell({ user, isAdmin }: { user: AuthUser; isAdmin: boolean }) {
             { id: 'professions', icon: '/ic-professions-viking.webp', label: translate('professions'), action: () => setScreen('professions') },
           ].map((item) => (
             <button type="button" key={item.id} disabled={battleLocked} data-locked={lockText(item.id) ? 'true' : undefined}
-              onClick={() => { const closed = lockText(item.id); if (closed) notify(closed); else item.action(); }}
+              onClick={() => { const closed = lockText(item.id); if (closed) showLocked(item.id, closed); else item.action(); }}
               aria-label={lockText(item.id) ?? item.label} title={item.label}>
               <img src={item.icon} alt="" draggable={false} />
               <span>{item.label}</span>
