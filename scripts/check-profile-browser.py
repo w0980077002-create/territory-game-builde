@@ -89,7 +89,12 @@ with sync_playwright() as p:
             assert badges.nth(0).bounding_box()['y'] < badges.nth(5).bounding_box()['y'], 'VIP ranks are not in two rows'
             assert vip.locator('[data-testid="vip-stage-art"]').count() == 1, 'VIP must use one main preview model'
             assert vip.locator('.vip-actual-companion, .vip-tryon-art').count() == 0, 'Duplicated character overlay reintroduced'
-            assert vip.locator('img').evaluate_all('images => images.every(el => el.complete && el.naturalWidth > 0)'), (width, lang, 'VIP art missing')
+            # The page has just opened: give its art time to load. A missing file still fails.
+            assert vip.locator('img').evaluate_all('''async images => {
+                const ready = () => images.length > 0 && images.every(el => el.complete && el.naturalWidth > 0);
+                for (let i = 0; i < 100 && !ready(); i++) await new Promise(resolve => setTimeout(resolve, 100));
+                return ready();
+            }'''), (width, lang, 'VIP art missing')
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), (width,lang,'VIP page causes horizontal scrolling')
             assert vip.locator('[data-testid="vip-preview-not-live"]').count() == 1, 'Unreleased VIP purchases/claims must not be advertised as live'
             if width == 360 and lang == 'ru':

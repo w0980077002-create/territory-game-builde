@@ -53,6 +53,7 @@ assert.equal(a.readInstall(broken, id, t0).fresh, true, 'storage exceptions are 
 assert.equal(a.entrySource('ref_0123456789abcd'), 'referral');
 assert.equal(a.entrySource(''), 'direct');
 assert.equal(a.entrySource(null), 'direct');
+assert.equal(a.entrySource('reminder'), 'reminder', 'returns from bot reminders are countable');
 assert.equal(a.entrySource('ref_BAD'), 'other');
 assert.equal(a.entrySource('promo_x'), 'other');
 

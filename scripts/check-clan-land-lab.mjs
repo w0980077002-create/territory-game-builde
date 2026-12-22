@@ -27,7 +27,8 @@ async function snapshot(actor,role='authenticated') {
     return result;
   } catch(e) { await q('ROLLBACK'); throw e; }
 }
-const land=(region_id,status,revision=0,owner_name=null,owner_tag=null)=>({region_id,status,revision,owner_name,owner_tag});
+const land=(region_id,status,revision=0,owner_name=null,owner_tag=null,protected_until_ms=null,protection=protected_until_ms===null?'none':'active')=>({region_id,status,revision,owner_name,owner_tag,protection,protected_until_ms});
+const shield=async region=>(await q('SELECT (extract(epoch FROM protected_until)*1000)::bigint AS ms FROM territory_clan_land_lab.regions WHERE region_id=$1',[region]))[0].ms;
 try {
   await db.exec(`CREATE ROLE anon; CREATE ROLE authenticated; CREATE SCHEMA auth;
     CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS 'SELECT nullif(current_setting(''request.jwt.claim.sub'',true),'''')::uuid';
@@ -56,25 +57,39 @@ try {
   await assert.rejects(claim(null,id(20),'lab_north',0),/land_bad_request/);
   for(const actor of [D,E,F]) await assert.rejects(claim(actor,id(20),'lab_north',0),/land_permission/);
   await assert.rejects(claim(A,id(20),'not_a_region',0),/land_unknown_region/);
+  const start=Number((await q('SELECT (extract(epoch FROM clock_timestamp())*1000)::bigint AS ms'))[0].ms);
   const first=await claim(A,id(21),'lab_north',0);
+  const northShield=Number(await shield('lab_north'));
+  const finish=Number((await q('SELECT (extract(epoch FROM clock_timestamp())*1000)::bigint AS ms'))[0].ms);
+  assert.ok(northShield>=start+86400000-1 && northShield<=finish+86400000+1,'Server 24-hour shield');
   assert.deepEqual(first,{region_id:'lab_north',owner_clan_id:CA,revision:1,operation_id:id(21)});
   assert.deepEqual(await claim(A,id(21),'lab_north',0),first);
+  assert.equal(Number(await shield('lab_north')),northShield,'Replay cannot extend protection');
   await assert.rejects(claim(A,id(21),'lab_pass',0),/land_operation_conflict/);
   await assert.rejects(claim(A,id(21),'lab_north',1),/land_operation_conflict/);
   await assert.rejects(claim(B,id(22),'lab_north',0),/land_stale_revision/);
-  await assert.rejects(claim(B,id(22),'lab_north',1),/land_not_neutral/);
+  await assert.rejects(claim(B,id(22),'lab_north',1),/land_protected/);
+  await assert.rejects(claim(A,id(29),'lab_north',1),/land_not_neutral/);
   await assert.rejects(claim(C,id(23),'lab_pass',0),/land_daily_limit/);
   const second=await claim(B,id(24),'lab_pass',0);
+  const passShield=Number(await shield('lab_pass'));
   const savedRegions=await q('SELECT * FROM territory_clan_land_lab.regions ORDER BY region_id');
   const savedReceipts=await q('SELECT * FROM territory_clan_land_lab.receipts ORDER BY actor_id');
   assert.deepEqual(await snapshot(D),[
-    land('lab_north','own',1,'North','N'),land('lab_pass','other',1,'South','S'),land('lab_watch','neutral')
+    land('lab_north','own',1,'North','N',northShield),land('lab_pass','other',1,'South','S',passShield),land('lab_watch','neutral')
   ]);
   assert.deepEqual(await snapshot(B),[
-    land('lab_north','other',1,'North','N'),land('lab_pass','own',1,'South','S'),land('lab_watch','neutral')
+    land('lab_north','other',1,'North','N',northShield),land('lab_pass','own',1,'South','S',passShield),land('lab_watch','neutral')
   ]);
   assert.deepEqual(await q('SELECT * FROM territory_clan_land_lab.regions ORDER BY region_id'),savedRegions);
   assert.deepEqual(await q('SELECT * FROM territory_clan_land_lab.receipts ORDER BY actor_id'),savedReceipts);
+  // Boundary tested with DB clock fixtures, never a client clock.
+  await q("UPDATE territory_clan_land_lab.regions SET protected_until=clock_timestamp()-interval '1 second' WHERE region_id='lab_north'");
+  const expiredMs=Number(await shield('lab_north'));
+  assert.deepEqual((await snapshot(B))[0],land('lab_north','other',1,'North','N',expiredMs,'expired'));
+  await assert.rejects(claim(B,id(22),'lab_north',1),/land_not_neutral/);
+  assert.deepEqual(await claim(A,id(21),'lab_north',0),first);
+  assert.equal(Number(await shield('lab_north')),expiredMs,'Replay after expiration cannot re-arm shield');
   assert.equal(second.owner_clan_id,CB);
   assert.equal((await q('SELECT count(*)::int AS n FROM territory_clan_land_lab.receipts'))[0].n,2);
   assert.deepEqual(await q('SELECT * FROM players ORDER BY id'),beforePlayers);
@@ -86,6 +101,7 @@ try {
   await db.exec("CREATE FUNCTION territory_clan_land_lab.reject_receipt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture_reject'; END $$; CREATE TRIGGER fixture_reject BEFORE INSERT ON territory_clan_land_lab.receipts FOR EACH ROW EXECUTE FUNCTION territory_clan_land_lab.reject_receipt()");
   await assert.rejects(claim(C,id(25),'lab_watch',0),/fixture_reject/);
   assert.equal((await q("SELECT revision::int AS rev FROM territory_clan_land_lab.regions WHERE region_id='lab_watch'"))[0].rev,0);
+  assert.equal(await shield('lab_watch'),null,'Rollback must remove pending shield');
   await db.exec('DROP TRIGGER fixture_reject ON territory_clan_land_lab.receipts');
   assert.equal((await claim(C,id(25),'lab_watch',0)).owner_clan_id,CA);
   // Deleted owner does not turn an occupied land into a claimable neutral land.

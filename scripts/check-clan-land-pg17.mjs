@@ -43,7 +43,7 @@ async function waitLock(blockerPid,waitingPid) {
   assert.fail('Second session did not block on the expected first session');
 }
 async function clearLab() {
-  await admin.query('TRUNCATE territory_clan_land_lab.receipts; UPDATE territory_clan_land_lab.regions SET owner_clan_id=NULL, revision=0');
+  await admin.query('TRUNCATE territory_clan_land_lab.receipts; UPDATE territory_clan_land_lab.regions SET owner_clan_id=NULL, revision=0, protected_until=NULL');
 }
 async function assertOwnership(region,clan,count=1) {
   const [row]=await q(admin,'SELECT owner_clan_id,revision::int AS revision FROM territory_clan_land_lab.regions WHERE region_id=$1',[region]);
@@ -116,8 +116,25 @@ try {
   const snapshot=async c=>(await q(c,'SELECT territory_clan_land_lab.ownership_snapshot() AS value'))[0].value;
   assert.equal((await snapshot(second))[0].status,'neutral');
   await first.query('COMMIT');
-  assert.deepEqual((await snapshot(second))[0],{region_id:'lab_north',revision:1,status:'other',owner_name:'North',owner_tag:'N'});
+  const committed=(await snapshot(second))[0];
+  const [{ms}]=await q(admin,"SELECT (extract(epoch FROM protected_until)*1000)::bigint AS ms FROM territory_clan_land_lab.regions WHERE region_id='lab_north'");
+  assert.deepEqual(committed,{region_id:'lab_north',revision:1,status:'other',owner_name:'North',owner_tag:'N',protection:'active',protected_until_ms:Number(ms)});
+  assert.ok(committed.protected_until_ms>Number((await q(admin,'SELECT (extract(epoch FROM clock_timestamp())*1000)::bigint AS ms'))[0].ms));
   await second.query('COMMIT');
+  // An untrusted caller cannot reuse the neutral claim path during or after a shield.
+  await beginActor(second,B);
+  assert.match((await settle(capture(second,id(18),'lab_north',1))).error?.message??'',/land_protected/);
+  await second.query('ROLLBACK');
+  await admin.query("UPDATE territory_clan_land_lab.regions SET protected_until=clock_timestamp()-interval '1 second' WHERE region_id='lab_north'");
+  await beginActor(second,B);
+  assert.equal((await snapshot(second))[0].protection,'expired');
+  assert.match((await settle(capture(second,id(18),'lab_north',1))).error?.message??'',/land_not_neutral/);
+  await second.query('ROLLBACK');
+  const expiredBeforeReplay=await q(admin,"SELECT protected_until FROM territory_clan_land_lab.regions WHERE region_id='lab_north'");
+  await beginActor(first,A);
+  assert.equal((await capture(first,id(19),'lab_north')).owner_clan_id,CA);
+  await first.query('COMMIT');
+  assert.deepEqual(await q(admin,"SELECT protected_until FROM territory_clan_land_lab.regions WHERE region_id='lab_north'"),expiredBeforeReplay);
   await assertOwnership('lab_north',CA);
   await clearLab();
   console.log('PG17 PASS: snapshot sees only committed land and does not wait on claim writer');
@@ -256,7 +273,7 @@ try {
   await second.query(departed.error?'ROLLBACK':'COMMIT');
   assert.ifError(departed.error);
   const orphan=(await view(second,Y)).find(row=>row.region_id==='lab_pass');
-  assert.deepEqual(orphan,{region_id:'lab_pass',revision:1,status:'unavailable',owner_name:null,owner_tag:null});
+  assert.deepEqual(orphan,{region_id:'lab_pass',revision:1,status:'unavailable',owner_name:null,owner_tag:null,protection:'none',protected_until_ms:null});
   await assert.rejects(view(second,W),/land_permission/);
   await beginActor(second,Y);
   assert.match((await settle(capture(second,id(124),'lab_pass',1))).error?.message??'',/land_not_neutral/);

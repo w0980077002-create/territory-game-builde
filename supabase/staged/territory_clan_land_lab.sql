@@ -8,7 +8,9 @@ CREATE TABLE territory_clan_land_lab.regions (
   region_id text PRIMARY KEY,
   owner_clan_id uuid,
   revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0),
-  CHECK ((owner_clan_id IS NULL AND revision = 0) OR (owner_clan_id IS NOT NULL AND revision > 0))
+  protected_until timestamptz,
+  CHECK ((owner_clan_id IS NULL AND revision = 0 AND protected_until IS NULL)
+    OR (owner_clan_id IS NOT NULL AND revision > 0 AND protected_until IS NOT NULL))
 );
 CREATE TABLE territory_clan_land_lab.receipts (
   actor_id uuid NOT NULL,
@@ -80,12 +82,23 @@ BEGIN
     WHERE region_id = p_region FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'land_unknown_region'; END IF;
   IF v_region.revision <> p_expected THEN RAISE EXCEPTION 'land_stale_revision'; END IF;
-  IF v_region.owner_clan_id IS NOT NULL THEN RAISE EXCEPTION 'land_not_neutral'; END IF;
+  IF v_region.owner_clan_id IS NOT NULL THEN
+    -- Same owner, orphan and expired shields are still never neutral.
+    IF v_region.owner_clan_id <> v_clan AND
+      EXISTS (SELECT 1 FROM public.clans WHERE id = v_region.owner_clan_id) AND
+      v_region.protected_until > clock_timestamp() THEN
+      RAISE EXCEPTION 'land_protected';
+    END IF;
+    RAISE EXCEPTION 'land_not_neutral';
+  END IF;
   IF EXISTS (SELECT 1 FROM territory_clan_land_lab.receipts WHERE clan_id = v_clan AND claim_day = v_day) THEN
     RAISE EXCEPTION 'land_daily_limit';
   END IF;
 
-  UPDATE territory_clan_land_lab.regions SET owner_clan_id = v_clan, revision = revision + 1
+  -- Proposed lab protection: precisely 24 hours, from successful server write.
+  -- Replays return above, before any write, so cannot extend the protection.
+  UPDATE territory_clan_land_lab.regions SET owner_clan_id = v_clan, revision = revision + 1,
+    protected_until = clock_timestamp() + interval '24 hours'
     WHERE region_id = p_region;
   INSERT INTO territory_clan_land_lab.receipts(actor_id,operation_id,clan_id,region_id,
       expected_revision,claimed_revision,claim_day)
@@ -118,7 +131,14 @@ BEGIN
       WHEN c.id = v_clan THEN 'own'
       ELSE 'other'
     END,
-    'owner_name', c.name, 'owner_tag', c.tag
+    'owner_name', c.name, 'owner_tag', c.tag,
+    'protection', CASE
+      WHEN c.id IS NULL THEN 'none'
+      WHEN r.protected_until > statement_timestamp() THEN 'active'
+      ELSE 'expired'
+    END,
+    'protected_until_ms', CASE WHEN c.id IS NOT NULL
+      THEN (extract(epoch FROM r.protected_until) * 1000)::bigint ELSE NULL END
   ) ORDER BY r.region_id), '[]'::jsonb) INTO v_result
   FROM territory_clan_land_lab.regions r
   LEFT JOIN public.clans c ON c.id = r.owner_clan_id;

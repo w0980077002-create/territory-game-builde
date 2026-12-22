@@ -7,10 +7,11 @@ const labels = {
 type Region = keyof typeof labels;
 type Language = 'ru' | 'en';
 type Status = 'neutral' | 'own' | 'other' | 'unavailable';
-type Land = { region_id: Region; revision: number; status: Status; owner_name: string | null; owner_tag: string | null };
+type Protection = 'none' | 'active' | 'expired';
+type Land = { region_id: Region; revision: number; status: Status; owner_name: string | null; owner_tag: string | null; protection: Protection; protected_until_ms: number | null };
 const text = {
-  ru: { title: 'Клановые владения', preview: 'Тестовая карта · только просмотр', neutral: 'Свободная земля', own: 'Наш клан', other: 'Другой клан', unavailable: 'Владение недоступно', error: 'Данные владений недоступны' },
-  en: { title: 'Clan lands', preview: 'Test map · read only', neutral: 'Neutral land', own: 'Our clan', other: 'Another clan', unavailable: 'Ownership unavailable', error: 'Ownership data unavailable' },
+  ru: { title: 'Клановые владения', preview: 'Тестовая карта · только просмотр', neutral: 'Свободная земля', own: 'Наш клан', other: 'Другой клан', unavailable: 'Владение недоступно', error: 'Данные владений недоступны', shield: 'Защита активна до', expired: 'Защита истекла · для спора нужна война' },
+  en: { title: 'Clan lands', preview: 'Test map · read only', neutral: 'Neutral land', own: 'Our clan', other: 'Another clan', unavailable: 'Ownership unavailable', error: 'Ownership data unavailable', shield: 'Protected until', expired: 'Protection expired · war required' },
 } as const;
 const tones: Record<Status, string> = {
   neutral: 'border-amber-500/50 text-amber-100',
@@ -28,7 +29,7 @@ export function parseClanLandPreview(value: unknown): Land[] | null {
   for (const raw of value) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const r = raw as Record<string, unknown>;
-    const { region_id, revision, status, owner_name, owner_tag } = r;
+    const { region_id, revision, status, owner_name, owner_tag, protection, protected_until_ms } = r;
     if (typeof region_id !== 'string' || !Object.prototype.hasOwnProperty.call(labels, region_id) || seen.has(region_id)) return null;
     if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) return null;
     if (status !== 'neutral' && status !== 'own' && status !== 'other' && status !== 'unavailable') return null;
@@ -37,8 +38,12 @@ export function parseClanLandPreview(value: unknown): Land[] | null {
       if (typeof owner_name !== 'string' || !owner_name.trim() || owner_name.length > 100 ||
           typeof owner_tag !== 'string' || !owner_tag.trim() || owner_tag.length > 20) return null;
     } else if (owner_name !== null || owner_tag !== null) return null;
+    if (status === 'own' || status === 'other') {
+      if ((protection !== 'active' && protection !== 'expired') || typeof protected_until_ms !== 'number' ||
+        !Number.isSafeInteger(protected_until_ms) || protected_until_ms <= 0 || protected_until_ms > 8640000000000000) return null;
+    } else if (protection !== 'none' || protected_until_ms !== null) return null;
     seen.add(region_id);
-    result.push({ region_id: region_id as Region, revision, status, owner_name, owner_tag } as Land);
+    result.push({ region_id: region_id as Region, revision, status, owner_name, owner_tag, protection, protected_until_ms } as Land);
   }
   return result.sort((a, b) => a.region_id.localeCompare(b.region_id, 'en'));
 }
@@ -57,6 +62,12 @@ export function ClanLandPreview({ snapshot, language }: { snapshot: unknown; lan
               <h3 className="text-sm font-bold">{labels[land.region_id][language]}</h3>
               <p className="mt-1 text-xs">{t[land.status]}</p>
               {land.owner_name !== null && <p className="mt-2 break-words text-sm">{land.owner_name} [{land.owner_tag}]</p>}
+              {land.protection === 'active' && land.protected_until_ms !== null && (
+                <p className="mt-2 text-xs">{t.shield} {new Intl.DateTimeFormat(language === 'ru' ? 'ru-RU' : 'en-GB', {
+                  timeZone: 'UTC', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+                }).format(land.protected_until_ms)} UTC</p>
+              )}
+              {land.protection === 'expired' && <p className="mt-2 text-xs">{t.expired}</p>}
             </li>
           ))}
         </ul>
