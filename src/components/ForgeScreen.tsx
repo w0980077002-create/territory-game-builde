@@ -11,6 +11,7 @@ import { hapticNotify } from '@/game/telegram';
 import { equipmentArt } from '@/game/art';
 import { ItemArt } from './ui/ItemArt';
 import { ForgeForecastHint } from './ForgeForecastHint';
+import { ForgeHearth, ForgeResultDialog, ForgeStrike, type ForgeResult } from './forge/ForgeScene';
 import { IosGamePortal } from './ui/Modal';
 import type { Equipment, InventoryItem } from '@/game/types';
 import { upgradeEquipment } from '@/game/equipmentBalance';
@@ -28,6 +29,7 @@ export function ForgeScreen({ focusEquipmentId, onInventory, onMap, onBattle, on
   const [selected, setSelected] = useState<InventoryItem | null>(null);
   const [upgrading, setUpgrading] = useState(false);
   const [success, setSuccess] = useState(false);
+  const [result, setResult] = useState<ForgeResult | null>(null);
   const [stage8ForgeReady, setStage8ForgeReady] = useState(false);
   useEffect(() => {
     let mounted=true;
@@ -87,6 +89,14 @@ export function ForgeScreen({ focusEquipmentId, onInventory, onMap, onBattle, on
     return () => { if (previous?.isConnected) previous.focus({ preventScroll: true }); };
   }, [dialogVisible]);
 
+  /** Reveals an attempt the server has already confirmed; without the confirmed item there is nothing to show. */
+  const reveal = (item: InventoryItem, before: Equipment, upgraded: boolean) => {
+    const live = useGame.get();
+    const after = Object.values(live.player.equipped).find((eq) => eq?.id === before.id)
+      ?? live.inventory.find((entry) => entry.equipment?.id === before.id)?.equipment;
+    if (after) setResult({ item, before, after, upgraded, cost: forgeCost(before.level) });
+  };
+
   const lock = useRef(false);
   const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (pending.current) clearTimeout(pending.current); }, []);
@@ -108,10 +118,12 @@ export function ForgeScreen({ focusEquipmentId, onInventory, onMap, onBattle, on
           : 'Предыдущая заточка восстановлена по серверу. Открой вещь и нажми «Улучшить» ещё раз для новой попытки.');
       }else if(receipt.upgraded){
         setSuccess(true);
+        reveal(item,eq,true);
         hapticNotify('success');
         setTimeout(()=>setSuccess(false),2200);
       }else{
         setError(t('upgradeFailed'));
+        reveal(item,eq,false);
         hapticNotify('error');
       }
     }catch(cause){
@@ -200,10 +212,12 @@ export function ForgeScreen({ focusEquipmentId, onInventory, onMap, onBattle, on
           setSelected(null);
           if (result.status === 'success') {
             setSuccess(true);
+            reveal(item, eq, true);
             hapticNotify('success');
             setTimeout(() => setSuccess(false), 2200);
           } else {
             setError(t('upgradeFailed'));
+            reveal(item, eq, false);
             hapticNotify('error');
           }
         } catch (cause) {
@@ -261,10 +275,7 @@ export function ForgeScreen({ focusEquipmentId, onInventory, onMap, onBattle, on
   return (
     <div className="viking-screen viking-screen--forge space-y-4 animate-fade-in pb-4">
       <div className="card text-center">
-        <div className="flex items-center justify-center gap-2 mb-2">
-          <Hammer className="w-6 h-6 text-orange-400" />
-          <h2 className="text-xl font-bold text-white">{t('forgeTitle')}</h2>
-        </div>
+        <ForgeHearth title={t('forgeTitle')} />
         <p className="text-sm text-gray-400">{language === 'en' ? 'Upgrade gear using gold and materials' : 'Улучшай экипировку за золото и материалы'}</p>
         <div className="flex justify-center gap-4 mt-3 text-sm">
           <span className="text-amber-400">🪙 {state.player.gold}</span>
@@ -481,6 +492,7 @@ export function ForgeScreen({ focusEquipmentId, onInventory, onMap, onBattle, on
               </button>
             </div>
 
+            {upgrading && <ForgeStrike item={selectedCurrent} label={t('blacksmithWorking')} />}
             <div className="forge-upgrade-scroll">
             {/* Current stats */}
             <div className="space-y-1 mb-3">
@@ -594,6 +606,8 @@ export function ForgeScreen({ focusEquipmentId, onInventory, onMap, onBattle, on
         </div>
         </IosGamePortal>
       )}
+      {result && <ForgeResultDialog result={result} onClose={() => setResult(null)}
+        onAgain={() => { setResult(null); setError(null); setSelected({ ...result.item, equipment: result.after }); }} />}
     </div>
   );
 }
