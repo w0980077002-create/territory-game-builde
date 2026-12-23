@@ -63,6 +63,14 @@ with sync_playwright() as p:
             w = label.bounding_box(); road = box(page, '.cx-road')
             assert w['x'] >= 0 and w['x'] + w['width'] <= width + 1 and w['y'] + 1 >= road['y'] + road['height'], f'Champion label collides with the road label: {w} vs {road}'
             page.screenshot(path=str(OUT / f'champion-{move}-{width}-{lang}.png'))
+        # Common foes: hop, delayed blow and dug-in stance stay small and carry no banner.
+        page.evaluate("""()=>{const w=__caveDemo.world,b=w.enemies[0],at=w.heroX;w.hitStop=0;w.effects=[];w.cooldown.cleave=0;
+          const foe=(id,species,x,extra)=>({...b,id,species,elite:undefined,openUntil:undefined,braceUntil:undefined,worldX:at+x,lane:id%3,hp:60,maxHp:115,heavy:false,impact:0,pose:'idle',poseUntil:w.time+9,ready:w.time+9,reacted:true,...extra});
+          w.enemies=[foe(901,'eel',95,{braceUntil:w.time+1}),foe(902,'moth',165,{feint:true,pose:'attack',impact:w.time+.6,poseUntil:w.time+.9}),foe(903,'shardling',225,{pose:'dodge',hopUntil:w.time+.2})];
+          __caveDemo.step(.025);w.hitStop=99}""")
+        page.wait_for_timeout(200)
+        assert page.locator('.cx-warning').count() == 0 and page.locator('.cx-advised').count() == 0
+        page.screenshot(path=str(OUT / f'common-reactions-{width}-{lang}.png'))
         page.evaluate('Object.assign(__caveDemo.world,window.__resume)')
         advance(page, lambda s: s['phase'] == 'BOSS')
         page.wait_for_timeout(200)

@@ -8,7 +8,7 @@ import { warmProps } from './props';
 import { drawPortal, PORTAL_ART, warmPortals, portalFocused, focusPortal } from './portals';
 import { BIOMES, BIOME_EN, CREATURES, APPROVED_CAVE_ART, caveActorArt } from '../../../game/cavePreviewWorld/catalog';
 import { animationPaths, prepareAnimations, drawCaveActor } from './actorAnimation';
-import { bossTelegraph, eliteFx, electricCut, bladeTrail, bolt, BLADE_REACH, type VisualQuality } from './combatVfx';
+import { bossTelegraph, eliteFx, reactionFx, hopLift, electricCut, bladeTrail, bolt, BLADE_REACH, type VisualQuality } from './combatVfx';
 import type { World, Pose } from '../../../game/cavePreviewWorld/engine';
 export const ASSET_ROOT = 'assets/territory/';
 export const PARTY = ['heroes/male_viking', 'followers/northern_warrior', 'followers/forest_healer'];
@@ -248,7 +248,9 @@ export function render(c: CanvasRenderingContext2D, w: World, images: Images, he
     let alpha = 1;
     if (dead) alpha = flight ? flight.alpha : isBoss && w.rules === 2 ? clamp01((1.08 - fallen) / .16) : Math.max(0, 1 - fallen / 1.4);
     else if (w.rules === 2 && isBoss && w.phase === 'BOSS') alpha = .45 + .55 * clamp01(age / .8);
+    const lift = hopLift(w, e, reduced) * actorScale;
     const body = (d: Ctx) => {
+      if (lift && !dead) d.translate(0, -lift);
       if (w.rules !== 2 && e.pose === 'attack') { const duration = isBoss ? (e.heavy ? 1.45 : .95) : .5; const progress = Math.max(0, Math.min(1, 1 - (e.impact - w.time) / duration)); d.translate(e.impact > w.time ? 10 * Math.sin(progress * Math.PI) : -18 * Math.max(0, (e.poseUntil - w.time) / .3), 0); }
       if (flight) { const py = y - size * .45; d.translate(x + flight.dx * actorScale, py + flight.dy * actorScale); d.rotate(flight.turn); d.scale(flight.size, flight.size); d.translate(-x, -py); }
       else if (w.rules === 2 && !dead && !reduced) {
@@ -274,6 +276,7 @@ export function render(c: CanvasRenderingContext2D, w: World, images: Images, he
     c.restore();
     if (bloom > .02 && !low) { c.save(); c.globalCompositeOperation = 'lighter'; light(c, '#fff1cf', x, y - size * .5, size * .52, bloom * alpha); c.restore(); }
     if (!dead && !isBoss) bar(c, x, y - size + 3, e.elite ? 74 : 50, e.hp / e.maxHp, e.elite ? '#ffb648' : '#ee6f7a');
+    reactionFx(c, w, e, x, y, size, actorScale, reduced);
     if (e.elite) eliteFx(c, w, e, x, y, heroX, size, actorScale, reduced);
     if (w.rules !== 2 && isBoss && !dead && e.impact > w.time) { c.fillStyle = '#f15d5d40'; c.fillRect(heroX - 40, floor - 6, 190, 10); }
   }

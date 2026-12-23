@@ -175,3 +175,24 @@ export function eliteFx(c: Ctx, w: World, e: Enemy, x: number, y: number, heroX:
   }
   c.restore();
 }
+
+/** Common foe reactions: a hop's dust, a delayed blow's glint, a dug-in stance. Small on purpose: packs stay readable. */
+export function reactionFx(c: Ctx, w: World, e: Enemy, x: number, y: number, size: number, scale: number, reduced: boolean) {
+  if (e.elite || e.hp <= 0 || !e.reacted) return;
+  c.save();
+  if ((e.braceUntil ?? 0) > w.time) {
+    c.strokeStyle = '#ffd08a'; c.lineWidth = 3 * scale; c.lineCap = 'round';
+    c.beginPath(); c.ellipse(x - 8 * scale, y - size * .42, size * .4, size * .48, 0, Math.PI * .65, Math.PI * 1.35); c.stroke();
+  }
+  if (e.feint && e.impact > w.time) {
+    const k = reduced ? 1 : .8 + .2 * Math.sin(w.time * 14);
+    c.globalAlpha = k; c.fillStyle = '#d9a6ff';
+    for (let i = -1; i <= 1; i++) { c.beginPath(); c.arc(x + i * 8 * scale, y - size - 8 * scale, 2.6 * scale, 0, Math.PI * 2); c.fill(); }
+  }
+  c.restore();
+}
+/** Height of the hop in stage pixels; zero outside it and under reduced motion. */
+export function hopLift(w: World, e: Enemy, reduced: boolean) {
+  const left = (e.hopUntil ?? 0) - w.time;
+  return reduced || left <= 0 ? 0 : Math.sin(Math.PI * Math.min(1, left / .35)) * 26;
+}

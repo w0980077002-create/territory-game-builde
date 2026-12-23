@@ -4,7 +4,7 @@ export type Pose = 'idle' | 'run' | 'attack' | 'hit' | 'block' | 'dodge' | 'deat
 export type Skill = 'cleave' | 'ward' | 'heal' | 'dodge';
 /** How the floor master answers the player's habits; every other heavy blow keeps the plain pattern. */
 export type BossMove = 'shove' | 'breaker';
-export interface Enemy { /** Hall champion (#490): own pattern, same total wave health. */ elite?: boolean; openUntil?: number; braceUntil?: number; braceReady?: number; struck?: number; move?: BossMove; id: number; species: Species; worldX: number; hp: number; maxHp: number; pose: Pose; poseUntil: number; ready: number; impact: number; deathAt: number; lane: number; attacks: number; heavy: boolean }
+export interface Enemy { /** Hall champion (#490): own pattern, same total wave health. */ elite?: boolean; openUntil?: number; braceUntil?: number; braceReady?: number; struck?: number; /** Common foes (#490): one reaction per life. */ reacted?: boolean; hopUntil?: number; feint?: boolean; move?: BossMove; id: number; species: Species; worldX: number; hp: number; maxHp: number; pose: Pose; poseUntil: number; ready: number; impact: number; deathAt: number; lane: number; attacks: number; heavy: boolean }
 export interface Effect { x: number; lane: number; text: string; kind: 'hit' | 'block' | 'heal' | 'slash' | 'shock' | 'energy' | 'dodge' | 'impact'; born: number }
 export interface World {
   rules: 1 | 2; floor: number; unlockedFloor: number; stars: number[];
@@ -45,6 +45,10 @@ export const BOSS_ANSWER = { firstAttack: 6, blocks: 2, strikes: 12, shovePower:
 /** Champions close every hall. Each third blow is telegraphed, twice as hard and followed by a matching rest.
  * Casters brace after a flurry of basic strikes: Cleave breaks the guard. The others are left open by a timed evade. */
 export const ELITE = { hp: 1.8, windup: 1, power: 2, rest: 2.4, open: 1.5, flurry: 3, brace: 1.8, braceCooldown: 6, braceResist: .5 };
+/** Raiders hop away when badly hurt, casters delay the blow after meeting a guard, boars dig in after Cleave.
+ * Once per foe, never stronger or more frequent attacks. */
+export const REACTION = { hop: .35, hopSpeed: 200, hopRest: .9, feint: .95, dig: 1.2 };
+const canReact = (w: World, e: Enemy) => w.rules === 2 && !e.elite && e.species !== 'boss' && !e.reacted && e.hp > 0;
 export const eliteAlive = (w: World) => w.enemies.find(e => e.elite && e.hp > 0);
 export const isBraced = (w: World, e: Enemy) => (e.braceUntil ?? 0) > w.time;
 export const isOpen = (w: World, e: Enemy) => e.hp > 0 && (e.species === 'boss' ? w.bossOpenUntil : e.openUntil ?? 0) > w.time;
@@ -212,7 +216,7 @@ export function update(w: World, delta: number) {
   }
   if (w.cleaveImpact && w.time >= w.cleaveImpact) {
     w.cleaveImpact = 0;
-    w.enemies.filter(e => w.cleaveTargets.includes(e.id) && e.worldX - w.heroX < 260).forEach(e => { if (e.species === 'boss') w.bossStrikes++; if (e.elite) { e.braceUntil = 0; e.struck = 0; } hurt(w, e, Math.round(BALANCE.cleaveDamage * might(w))); });
+    w.enemies.filter(e => w.cleaveTargets.includes(e.id) && e.worldX - w.heroX < 260).forEach(e => { if (e.species === 'boss') w.bossStrikes++; if (e.elite) { e.braceUntil = 0; e.struck = 0; } hurt(w, e, Math.round(BALANCE.cleaveDamage * might(w))); if (e.species === 'eel' && canReact(w, e)) { e.reacted = true; e.braceUntil = w.time + REACTION.dig; } });
     fx(w, w.heroX + 70, '', 'slash'); w.cleaveTargets = [];
   }
   const age = w.time - w.phaseAt;
@@ -249,13 +253,14 @@ export function update(w: World, delta: number) {
     else { w.heroV = 0; if (w.time > w.poseUntil) w.pose = 'idle'; }
     for (const e of alive) {
       const spec = CREATURES[e.species]; const gap = e.worldX - w.heroX;
+      if ((e.hopUntil ?? 0) > w.time) { e.worldX += dt * REACTION.hopSpeed; continue; }
       const formationGap = Math.max(spec.range, 80 + alive.indexOf(e) * 56);
       if (gap > formationGap && w.time > e.poseUntil) { e.worldX -= dt * spec.speed; e.pose = 'run'; }
       else if (w.time > e.poseUntil) e.pose = 'idle';
       if (gap <= spec.range + 16 && w.time >= e.ready && e.pose !== 'hit' && !e.impact) {
         e.attacks++; e.heavy = (e.species === 'boss' || !!e.elite) && e.attacks % 3 === 0;
         e.move = e.heavy ? bossAnswer(w, e) : undefined;
-        const windup = e.species === 'boss' ? (e.heavy ? 1.45 : .95) : e.heavy ? ELITE.windup : .5;
+        const windup = e.species === 'boss' ? (e.heavy ? 1.45 : .95) : e.heavy ? ELITE.windup : e.feint ? REACTION.feint : .5;
         e.pose = 'attack'; e.poseUntil = w.time + windup + .3; e.impact = w.time + windup; e.ready = w.time + (e.species === 'boss' ? 3.6 - w.bossPhase * .15 : e.heavy ? 2.4 + ELITE.rest : 2.4);
       }
       if (e.impact && w.time >= e.impact) {
@@ -269,6 +274,8 @@ export function update(w: World, delta: number) {
           if (blocked) w.blocks++;
           if (dodged) w.dodges++;
           w.hp = Math.max(0, w.hp - damage); w.pose = dodged ? 'dodge' : blocked ? 'block' : 'hit'; w.poseUntil = Math.max(w.poseUntil, w.time + .28); w.heroActionAt = w.time;
+          e.feint = undefined;
+          if (e.species === 'moth' && blocked && canReact(w, e)) { e.reacted = true; e.feint = true; }
           if (e.elite && e.heavy && dodged) e.openUntil = w.time + ELITE.open;
           if (e.move === 'shove' && !dodged && !blocked) { w.heroImpact = 0; w.heroReady = Math.max(w.heroReady, w.time + BOSS_ANSWER.stagger); }
           if (e.move === 'breaker' && dodged) { w.bossOpenUntil = w.time + BOSS_ANSWER.openSeconds; e.ready += 1; }
@@ -296,6 +303,9 @@ export function update(w: World, delta: number) {
     if (w.heroImpact && w.time >= w.heroImpact) {
       w.heroImpact = 0; const e = w.enemies.find(e => e.id === w.target);
       if (e && e.hp > 0 && e.worldX - w.heroX <= (e.species === 'boss' ? 195 : 158)) { if (e.species === 'boss') w.bossStrikes++; hurt(w, e, heroStrikeDamage(w));
+        if (e.species === 'shardling' && canReact(w, e) && e.hp <= e.maxHp * .5 && !e.impact) {
+          e.reacted = true; e.hopUntil = w.time + REACTION.hop; e.pose = 'dodge'; e.poseUntil = e.hopUntil; e.ready = Math.max(e.ready, w.time + REACTION.hopRest);
+        }
         if (e.elite && e.species === 'moth' && e.hp > 0 && !isBraced(w, e)) {
           e.struck = (e.struck ?? 0) + 1;
           if (e.struck >= ELITE.flurry && w.time >= (e.braceReady ?? 0)) { e.struck = 0; e.braceUntil = w.time + ELITE.brace; e.braceReady = w.time + ELITE.braceCooldown; }
