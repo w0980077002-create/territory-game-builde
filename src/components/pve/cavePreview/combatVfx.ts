@@ -148,3 +148,30 @@ export function bladeTrail(c: Ctx, w: World, blade: BladeSegment | undefined, re
   }
   c.restore();
 }
+
+/** Hall champion (#490): crown and ground sigil, danger ring under the hero, guard shell and stumble mark. */
+export function eliteFx(c: Ctx, w: World, e: Enemy, x: number, y: number, heroX: number, size: number, scale: number, reduced: boolean) {
+  if (!e.elite || e.hp <= 0) return;
+  const time = reduced ? 0 : w.time, braced = (e.braceUntil ?? 0) > w.time, open = (e.openUntil ?? 0) > w.time, top = y - size - 9 * scale;
+  c.save();
+  c.globalAlpha = .55 + (reduced ? 0 : .15 * Math.sin(time * 4)); c.strokeStyle = '#ffcf5a'; c.lineWidth = 2 * scale;
+  c.beginPath(); c.ellipse(x, y + 3, size * .42, 10 * scale, 0, 0, Math.PI * 2); c.stroke();
+  c.globalAlpha = 1; c.fillStyle = '#ffd35c'; c.strokeStyle = '#4a2408'; c.lineWidth = 1.5 * scale; c.lineJoin = 'round';
+  const u = 9 * scale;
+  c.beginPath(); c.moveTo(x - u, top); c.lineTo(x - u * 1.2, top - u); c.lineTo(x - u * .5, top - u * .5); c.lineTo(x, top - u * 1.35); c.lineTo(x + u * .5, top - u * .5); c.lineTo(x + u * 1.2, top - u); c.lineTo(x + u, top); c.closePath(); c.fill(); c.stroke();
+  if (braced) {
+    c.strokeStyle = '#c58bff'; c.fillStyle = '#8a4fd038'; c.lineWidth = 3 * scale;
+    c.beginPath(); c.ellipse(x, y - size * .45, size * .44, size * .55, 0, 0, Math.PI * 2); c.fill(); c.stroke();
+  }
+  if (e.heavy && e.impact > w.time) {
+    const p = animationState(e, w.time, reduced).preparation, radius = 78 * scale, hx = heroX + 6 * scale;
+    c.globalAlpha = .14 + p * .2; c.fillStyle = '#ff8a3d'; c.beginPath(); c.ellipse(hx, y + 2, radius, 13 * scale, 0, 0, Math.PI * 2); c.fill();
+    c.globalAlpha = .85; c.strokeStyle = '#ff8a3d'; c.lineWidth = 3 * scale;
+    c.beginPath(); c.ellipse(hx, y + 2, radius, 13 * scale, 0, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (reduced ? 1 : p)); c.stroke();
+  }
+  if (open) {
+    c.globalAlpha = 1; c.fillStyle = '#8dffae';
+    for (let i = 0; i < 3; i++) { const a = time * 5 + i * 2.1; c.beginPath(); c.arc(x + Math.cos(a) * 17 * scale, top - 18 * scale + Math.sin(a) * 4 * scale, 3 * scale, 0, Math.PI * 2); c.fill(); }
+  }
+  c.restore();
+}
