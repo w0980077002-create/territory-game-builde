@@ -131,6 +131,17 @@ assert.ok(skill(exact, 'ward')); assert.equal(exact.energy, 0);
  step(g,2);assert.equal(isBraced(g,g.enemies[0]),false);
  console.log('✓ hall champions: four per floor, conserved wave health and kills, charge/evade/open, guard/cleave');
 }
+// #490: common foes react once per life and never hit harder or more often.
+{
+ const foe=(species,extra={},rules=2)=>{const d=newWorld();newStart(d);Object.assign(d,{rules,phase:'FIGHT',time:10,phaseAt:10,portalX:0,stars:[1],energy:100,followerHp:[0,0],critChance:0});d.enemies=[{id:1,species,worldX:d.heroX+80,hp:900,maxHp:900,pose:'idle',poseUntil:0,ready:100,impact:0,deathAt:0,lane:0,attacks:0,heavy:false,...extra}];return d;};
+ const raid=foe('shardling',{hp:470});while(!raid.enemies[0].reacted&&raid.time<20)update(raid,.025);const r=raid.enemies[0],from=r.worldX;assert.equal(r.pose,'dodge');step(raid,.4);assert.ok(r.worldX-from>50&&r.worldX-from<90,`Hop distance ${r.worldX-from}`);
+ let hops=0;for(let i=0;i<400;i++){const was=r.hopUntil;update(raid,.025);if(r.hopUntil!==was)hops++;}assert.equal(hops,0,'One hop per life');assert.ok(r.hp<440||r.hp===0,'The hero catches up and keeps striking');
+ const mage=foe('moth',{pose:'attack',impact:10.1,poseUntil:10.4,ready:12.4,attacks:1});mage.heroReady=100;assert.ok(skill(mage,'ward'));step(mage,.2);const m=mage.enemies[0];assert.equal(m.feint,true);
+ while(!m.impact)update(mage,.025);assert.ok(m.impact-mage.time>.9,'The blow after a guard is delayed');mage.hp=MAX_HP;step(mage,1.1);assert.equal(mage.hp,MAX_HP-15,'Same damage');assert.equal(m.feint,undefined);while(!m.impact)update(mage,.025);assert.ok(m.impact-mage.time<.55,'Then the usual rhythm');
+ const boar=foe('eel');boar.heroReady=100;assert.ok(skill(boar,'cleave'));step(boar,.4);assert.equal(boar.enemies[0].hp,795,'Cleave itself lands in full');assert.ok(isBraced(boar,boar.enemies[0]));step(boar,1.4);assert.equal(isBraced(boar,boar.enemies[0]),false);
+ for(const species of ['shardling','moth','eel']){const old=foe(species,{hp:400},1);skill(old,'cleave');step(old,3);assert.equal(old.enemies[0].reacted,undefined,'Old attempts keep their rules');}
+ console.log('✓ common foes: hop, delayed blow after a guard, dug-in after Cleave; once per life');
+}
 const lost=createWorld();start(lost);until(lost,w=>w.phase==='FIGHT');lost.hp=1;until(lost,w=>w.phase==='DEFEAT');assert.equal(lost.pose,'death');start(lost);assert.equal(lost.hp,MAX_HP);assert.equal(lost.phase,'ENTER');
 for (const manual of [false,true]) {
  const w=createWorld();start(w);const phases=new Set();let camera=0;

@@ -45,7 +45,7 @@ export function animationImage(images: Images, id: VisualId) {
 
 const clamp = (v: number) => Math.max(0, Math.min(1, v));
 export function animationState(e: Enemy, time: number, reduced = false) {
-  const duration = e.species === 'boss' ? (e.heavy ? 1.45 : .95) : e.heavy ? 1 : .5;
+  const duration = e.species === 'boss' ? (e.heavy ? 1.45 : .95) : e.heavy ? 1 : e.feint ? .95 : .5;
   const windup = e.pose === 'attack' && e.impact > time;
   const release = e.pose === 'attack' && !windup;
   const recovery = release ? clamp((e.poseUntil - time) / .3) : 0;

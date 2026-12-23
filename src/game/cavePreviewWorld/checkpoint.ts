@@ -49,8 +49,8 @@ export function decodeCheckpoint(raw: string): Checkpoint | null {
       && ['id', 'worldX', 'hp', 'maxHp', 'poseUntil', 'ready', 'impact', 'deathAt', 'lane', 'attacks'].every(key => finite(e[key]))
       && Number(e.hp) >= 0 && Number(e.hp) <= Number(e.maxHp) && Number(e.maxHp) > 0 && typeof e.heavy === 'boolean'
       && (e.move === undefined || e.move === 'shove' || e.move === 'breaker')
-      && (e.elite === undefined || typeof e.elite === 'boolean')
-      && ['openUntil', 'braceUntil', 'braceReady', 'struck'].every(key => e[key] === undefined || finite(e[key])))) return null;
+      && ['elite', 'reacted', 'feint'].every(key => e[key] === undefined || typeof e[key] === 'boolean')
+      && ['openUntil', 'hopUntil', 'braceUntil', 'braceReady', 'struck'].every(key => e[key] === undefined || finite(e[key])))) return null;
     if (!Array.isArray(w.effects) || w.effects.length > 256 || !w.effects.every(e => record(e)
       && finite(e.x) && finite(e.lane) && finite(e.born) && typeof e.text === 'string' && e.text.length < 120
       && ['hit', 'block', 'heal', 'slash', 'shock', 'energy', 'dodge', 'impact'].includes(String(e.kind)))) return null;
