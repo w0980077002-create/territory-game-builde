@@ -4,7 +4,7 @@ export type Pose = 'idle' | 'run' | 'attack' | 'hit' | 'block' | 'dodge' | 'deat
 export type Skill = 'cleave' | 'ward' | 'heal' | 'dodge';
 /** How the floor master answers the player's habits; every other heavy blow keeps the plain pattern. */
 export type BossMove = 'shove' | 'breaker';
-export interface Enemy { move?: BossMove; id: number; species: Species; worldX: number; hp: number; maxHp: number; pose: Pose; poseUntil: number; ready: number; impact: number; deathAt: number; lane: number; attacks: number; heavy: boolean }
+export interface Enemy { /** Hall champion (#490): own pattern, same total wave health. */ elite?: boolean; openUntil?: number; braceUntil?: number; braceReady?: number; struck?: number; move?: BossMove; id: number; species: Species; worldX: number; hp: number; maxHp: number; pose: Pose; poseUntil: number; ready: number; impact: number; deathAt: number; lane: number; attacks: number; heavy: boolean }
 export interface Effect { x: number; lane: number; text: string; kind: 'hit' | 'block' | 'heal' | 'slash' | 'shock' | 'energy' | 'dodge' | 'impact'; born: number }
 export interface World {
   rules: 1 | 2; floor: number; unlockedFloor: number; stars: number[];
@@ -42,6 +42,21 @@ export function createWorld(): World {
  * a breaker halves Ward's protection and leaves the boss open when evaded.
  * One heavy cycle holds about nine strikes, so 12 means the previous heavy blow was not answered at all. */
 export const BOSS_ANSWER = { firstAttack: 6, blocks: 2, strikes: 12, shovePower: .7, stagger: 1.2, breakerWard: .5, openSeconds: 2, openDamage: 1.25 };
+/** Champions close every hall. Each third blow is telegraphed, twice as hard and followed by a matching rest.
+ * Casters brace after a flurry of basic strikes: Cleave breaks the guard. The others are left open by a timed evade. */
+export const ELITE = { hp: 1.8, windup: 1, power: 2, rest: 2.4, open: 1.5, flurry: 3, brace: 1.8, braceCooldown: 6, braceResist: .5 };
+export const eliteAlive = (w: World) => w.enemies.find(e => e.elite && e.hp > 0);
+export const isBraced = (w: World, e: Enemy) => (e.braceUntil ?? 0) > w.time;
+export const isOpen = (w: World, e: Enemy) => e.hp > 0 && (e.species === 'boss' ? w.bossOpenUntil : e.openUntil ?? 0) > w.time;
+function crown(w: World) {
+  const pack = w.enemies, chief = pack[pack.length - 1];
+  if (!chief || pack.length < 2) return;
+  // Health is moved, never added: the wave costs exactly as much effort as before.
+  const extra = Math.round(chief.maxHp * (ELITE.hp - 1)), others = pack.slice(0, -1), pool = others.reduce((n, e) => n + e.maxHp, 0);
+  let moved = 0;
+  for (const e of others) { const part = Math.floor(extra * e.maxHp / pool); e.maxHp -= part; e.hp = e.maxHp; moved += part; }
+  chief.maxHp += moved; chief.hp = chief.maxHp; chief.elite = true;
+}
 function bossAnswer(w: World, boss: Enemy): BossMove | undefined {
   if (w.rules !== 2 || boss.attacks < BOSS_ANSWER.firstAttack) return undefined;
   const move = w.bossBlocks >= BOSS_ANSWER.blocks ? 'breaker' : w.bossStrikes >= BOSS_ANSWER.strikes ? 'shove' : undefined;
@@ -127,7 +142,8 @@ function fx(w: World, x: number, text: string, kind: Effect['kind'], lane = 0) {
 function hurt(w: World, enemy: Enemy, damage: number) {
   if (enemy.hp <= 0) return;
   damage = Math.round(damage / (w.rules === 2 && enemy.species !== 'boss' ? difficulty(w).resistance : 1));
-  if (enemy.species === 'boss' && w.time < w.bossOpenUntil) damage = Math.round(damage * BOSS_ANSWER.openDamage);
+  if (isBraced(w, enemy)) damage = Math.max(1, Math.round(damage * ELITE.braceResist));
+  if (isOpen(w, enemy)) damage = Math.round(damage * BOSS_ANSWER.openDamage);
   enemy.hp = Math.max(0, enemy.hp - damage);
   w.hitStop = .025;
   if (!enemy.hp || !enemy.impact) { enemy.pose = enemy.hp ? 'hit' : 'death'; enemy.poseUntil = w.time + .32; }
@@ -170,6 +186,7 @@ function spawn(w: World, boss = false) {
   const species: Species[] = boss ? ['boss'] : w.rules === 2 ? Array.from({ length: w.wave === 2 ? difficulty(w).count - 6 : 3 }, (_, i) => pool[i % pool.length]) : pool;
   const leg = boss ? TRAVEL.bossLeg : w.wave === 0 ? TRAVEL.firstLeg : TRAVEL.leg;
   species.forEach((s, i) => { const spec = CREATURES[s]; w.enemies.push({ id: w.nextId++, species: s, hp: Math.round((boss ? BALANCE.bossHp : spec.hp) * depth(might(w)) * (w.rules === 2 && !boss ? difficulty(w).hp : 1)), maxHp: Math.round((boss ? BALANCE.bossHp : spec.hp) * depth(might(w)) * (w.rules === 2 && !boss ? difficulty(w).hp : 1)), worldX: w.heroX + leg + i * 85, pose: 'idle', poseUntil: 0, ready: 0, impact: 0, deathAt: 0, lane: i % 3, attacks: 0, heavy: false }); });
+  if (w.rules === 2 && !boss && w.wave === 2) crown(w);
   w.stopX = w.heroX + leg; phase(w, 'RUN_RIGHT');
 }
 const toward = (value: number, target: number, amount: number) => value < target ? Math.min(target, value + amount) : Math.max(target, value - amount);
@@ -195,7 +212,7 @@ export function update(w: World, delta: number) {
   }
   if (w.cleaveImpact && w.time >= w.cleaveImpact) {
     w.cleaveImpact = 0;
-    w.enemies.filter(e => w.cleaveTargets.includes(e.id) && e.worldX - w.heroX < 260).forEach(e => { if (e.species === 'boss') w.bossStrikes++; hurt(w, e, Math.round(BALANCE.cleaveDamage * might(w))); });
+    w.enemies.filter(e => w.cleaveTargets.includes(e.id) && e.worldX - w.heroX < 260).forEach(e => { if (e.species === 'boss') w.bossStrikes++; if (e.elite) { e.braceUntil = 0; e.struck = 0; } hurt(w, e, Math.round(BALANCE.cleaveDamage * might(w))); });
     fx(w, w.heroX + 70, '', 'slash'); w.cleaveTargets = [];
   }
   const age = w.time - w.phaseAt;
@@ -236,22 +253,23 @@ export function update(w: World, delta: number) {
       if (gap > formationGap && w.time > e.poseUntil) { e.worldX -= dt * spec.speed; e.pose = 'run'; }
       else if (w.time > e.poseUntil) e.pose = 'idle';
       if (gap <= spec.range + 16 && w.time >= e.ready && e.pose !== 'hit' && !e.impact) {
-        e.attacks++; e.heavy = e.species === 'boss' && e.attacks % 3 === 0;
+        e.attacks++; e.heavy = (e.species === 'boss' || !!e.elite) && e.attacks % 3 === 0;
         e.move = e.heavy ? bossAnswer(w, e) : undefined;
-        const windup = e.species === 'boss' ? (e.heavy ? 1.45 : .95) : .5;
-        e.pose = 'attack'; e.poseUntil = w.time + windup + .3; e.impact = w.time + windup; e.ready = w.time + (e.species === 'boss' ? 3.6 - w.bossPhase * .15 : 2.4);
+        const windup = e.species === 'boss' ? (e.heavy ? 1.45 : .95) : e.heavy ? ELITE.windup : .5;
+        e.pose = 'attack'; e.poseUntil = w.time + windup + .3; e.impact = w.time + windup; e.ready = w.time + (e.species === 'boss' ? 3.6 - w.bossPhase * .15 : e.heavy ? 2.4 + ELITE.rest : 2.4);
       }
       if (e.impact && w.time >= e.impact) {
         e.impact = 0;
         if (Math.abs(e.worldX - w.heroX) <= spec.range + 35) {
           const dodged = w.time < w.dodgeUntil;
-          const blocked = !dodged && w.time < w.shieldUntil; const rawPower = Math.round((e.species === 'boss' ? (e.heavy ? 125 + w.bossPhase * 30 : 45 + w.bossPhase * 12) : spec.damage) * depth(vigor(w)) * (w.rules === 2 && e.species !== 'boss' ? difficulty(w).damage : 1));
+          const blocked = !dodged && w.time < w.shieldUntil; const rawPower = Math.round((e.species === 'boss' ? (e.heavy ? 125 + w.bossPhase * 30 : 45 + w.bossPhase * 12) : spec.damage * (e.heavy ? ELITE.power : 1)) * depth(vigor(w)) * (w.rules === 2 && e.species !== 'boss' ? difficulty(w).damage : 1));
           const power = Math.max(1, (rawPower - Math.floor(w.defenseBonus / 15)) / (1 + w.honorBonus)); const force = e.move === 'shove' ? power * BOSS_ANSWER.shovePower : power;
           const damage = dodged ? 0 : blocked ? Math.ceil(force * (e.move === 'breaker' ? BOSS_ANSWER.breakerWard : .15)) : e.move === 'shove' ? Math.max(1, Math.round(force)) : power;
           if (e.species === 'boss' && (blocked || dodged)) { w.bossStrikes = 0; if (blocked) w.bossBlocks++; }
           if (blocked) w.blocks++;
           if (dodged) w.dodges++;
           w.hp = Math.max(0, w.hp - damage); w.pose = dodged ? 'dodge' : blocked ? 'block' : 'hit'; w.poseUntil = Math.max(w.poseUntil, w.time + .28); w.heroActionAt = w.time;
+          if (e.elite && e.heavy && dodged) e.openUntil = w.time + ELITE.open;
           if (e.move === 'shove' && !dodged && !blocked) { w.heroImpact = 0; w.heroReady = Math.max(w.heroReady, w.time + BOSS_ANSWER.stagger); }
           if (e.move === 'breaker' && dodged) { w.bossOpenUntil = w.time + BOSS_ANSWER.openSeconds; e.ready += 1; }
           fx(w, w.heroX, dodged ? 'dodge' : blocked ? 'block' : `−${damage}`, dodged ? 'dodge' : blocked ? 'block' : 'hit');
@@ -277,7 +295,12 @@ export function update(w: World, delta: number) {
     }
     if (w.heroImpact && w.time >= w.heroImpact) {
       w.heroImpact = 0; const e = w.enemies.find(e => e.id === w.target);
-      if (e && e.hp > 0 && e.worldX - w.heroX <= (e.species === 'boss' ? 195 : 158)) { if (e.species === 'boss') w.bossStrikes++; hurt(w, e, heroStrikeDamage(w)); fx(w, e.worldX - 25, '', 'slash', e.lane); }
+      if (e && e.hp > 0 && e.worldX - w.heroX <= (e.species === 'boss' ? 195 : 158)) { if (e.species === 'boss') w.bossStrikes++; hurt(w, e, heroStrikeDamage(w));
+        if (e.elite && e.species === 'moth' && e.hp > 0 && !isBraced(w, e)) {
+          e.struck = (e.struck ?? 0) + 1;
+          if (e.struck >= ELITE.flurry && w.time >= (e.braceReady ?? 0)) { e.struck = 0; e.braceUntil = w.time + ELITE.brace; e.braceReady = w.time + ELITE.braceCooldown; }
+        }
+        fx(w, e.worldX - 25, '', 'slash', e.lane); }
     }
     for (let i = 0; i < 2; i++) {
       if (w.followerHp[i] <= 0) { w.followerPose[i] = 'death'; continue; }
@@ -294,12 +317,12 @@ export function update(w: World, delta: number) {
     }
     if (w.auto) {
       // Reserve energy for readable boss counterplay; basic attacks remain automatic.
-      if (alive.some(e => e.species === 'boss' && e.heavy && e.impact > w.time && e.impact - w.time < .6) && w.shieldUntil <= w.time && w.dodgeUntil <= w.time) {
+      if (alive.some(e => (e.species === 'boss' || e.elite) && e.heavy && e.impact > w.time && e.impact - w.time < .6) && w.shieldUntil <= w.time && w.dodgeUntil <= w.time) {
         const [first, second]: Skill[] = alive.some(e => e.move === 'breaker' && e.impact > w.time) ? ['dodge', 'ward'] : ['ward', 'dodge'];
         if (!skill(w, first)) skill(w, second);
       }
       if (w.hp <= w.maxHp - BALANCE.healing * vigor(w)) skill(w, 'heal');
-      if (alive.length >= 2 && w.energy >= SKILLS.cleave.cost + SKILLS.ward.cost) skill(w, 'cleave');
+      if ((alive.length >= 2 || alive.some(e => isBraced(w, e))) && w.energy >= SKILLS.cleave.cost + SKILLS.ward.cost) skill(w, 'cleave');
     }
     if (!w.hp) { w.pose = 'death'; w.followerHp = [0, 0]; w.followerPose = ['death', 'death']; w.heroImpact = 0; phase(w, 'DEFEAT'); return; }
     if (!w.enemies.some(e => e.hp > 0)) phase(w, 'CLEAR');

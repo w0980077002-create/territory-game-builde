@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { readFileSync, readdirSync } from 'node:fs';
 const result = await build({entryPoints:['src/game/cavePreviewWorld/engine.ts'],bundle:true,write:false,format:'esm',platform:'node'});
-const { createWorld: newWorld, start: newStart, update, choosePortal, skill, skillBlock, collectRune, MAX_HP, TRAVEL } = await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
+const { createWorld: newWorld, start: newStart, update, choosePortal, skill, skillBlock, collectRune, MAX_HP, TRAVEL, isBraced } = await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
 // Preserve regression coverage for already-saved three-room attempts.
 const createWorld=()=>({...newWorld(),rules:1});
 const start=w=>{w.rules=1;newStart(w)};
@@ -103,6 +103,33 @@ assert.ok(skill(exact, 'ward')); assert.equal(exact.energy, 0);
  saved.enemies=[{...arena().enemies[0],move:'breaker'}];assert.equal(decodeCheckpoint(pack(saved)).world.enemies[0].move,'breaker');
  saved.enemies[0].move='nuke';assert.equal(decodeCheckpoint(pack(saved)),null);
  console.log(`✓ boss answers the player's style: guard → ${heavies(guard).join('/')}, attack → ${heavies(attack).join('/')}; counters, opening, old saves`);
+}
+// #490: a champion closes every hall without changing the wave's count or total health.
+{
+ const w=newWorld();newStart(w);w.auto=true;w.autoPotions=true;const halls=new Set(),seen=new Set();let bosses=0;
+ for(let i=0;i<60000&&w.phase!=='VICTORY';i++){
+  if(w.phase==='PORTAL_CHOICE')choosePortal(w,i%3);
+  update(w,.025);assert.notEqual(w.phase,'DEFEAT');
+  const elites=w.enemies.filter(e=>e.elite);assert.ok(elites.length<=1);
+  if(elites.length){assert.equal(w.wave,2);halls.add(w.room);if(!seen.has(elites[0].id)){seen.add(elites[0].id);
+   const raw=w.enemies.reduce((n,e)=>n+Math.round({shardling:115,moth:100,eel:145}[e.species]*[1,1.12,1.25][w.stars.at(-1)-1]),0);
+   assert.equal(w.enemies.reduce((n,e)=>n+e.maxHp,0),raw,'Champion health is moved from the pack, not added');assert.ok(w.enemies.every(e=>e.maxHp>0));assert.equal(elites[0],w.enemies.at(-1));}}
+  if(w.enemies.some(e=>e.species==='boss')){bosses=1;assert.equal(elites.length,0);}
+ }
+ assert.equal(w.phase,'VICTORY');assert.equal(halls.size,4);assert.equal(seen.size,4);assert.ok(bosses);
+ assert.equal(w.kills,w.stars.reduce((n,s)=>n+8+s,1),'Kill count formula is unchanged');
+ const duo=(species,extra={})=>{const d=newWorld();newStart(d);Object.assign(d,{phase:'FIGHT',time:10,phaseAt:10,portalX:0,stars:[1],energy:100,followerHp:[0,0],critChance:0});d.enemies=[{id:1,species,elite:true,worldX:d.heroX+80,hp:9000,maxHp:9000,pose:'idle',poseUntil:0,ready:100,impact:0,deathAt:0,lane:0,attacks:0,heavy:false,...extra}];return d;};
+ // Charge: every third blow, long windup, evade leaves it open, and the rest pays for the power.
+ const c=duo('eel',{ready:0});const marks=[];let n=0;while(marks.length<6){c.hp=MAX_HP;update(c,.025);if(c.enemies[0].attacks!==n){n=c.enemies[0].attacks;marks.push([c.enemies[0].heavy,c.enemies[0].impact-c.time,c.enemies[0].ready-c.time]);}}
+ assert.deepEqual(marks.map(m=>m[0]),[false,false,true,false,false,true]);assert.ok(marks[2][1]>.95&&marks[0][1]<.55&&marks[2][2]>marks[0][2]*1.9);
+ const rush=d=>{const x=duo('eel',{heavy:true,attacks:3,pose:'attack',impact:10.2,poseUntil:10.5});x.heroReady=100;if(d)assert.ok(skill(x,d));step(x,.3);return x;};
+ assert.ok(rush('dodge').hp===MAX_HP&&rush('dodge').enemies[0].openUntil>10.3);assert.ok(rush().hp<rush('ward').hp);assert.equal(rush('ward').enemies[0].openUntil,undefined);
+ // Guard: a flurry raises it, basic strikes are halved, Cleave breaks it, and it expires alone.
+ const g=duo('moth');for(let i=0;i<400&&!isBraced(g,g.enemies[0]);i++)update(g,.025);assert.ok(isBraced(g,g.enemies[0]));assert.equal(9000-g.enemies[0].hp,90);
+ const soft=structuredClone(g),hp=soft.enemies[0].hp;while(soft.enemies[0].hp===hp)update(soft,.025);assert.equal(hp-soft.enemies[0].hp,15);
+ const broken=structuredClone(g);assert.ok(skill(broken,'cleave'));step(broken,.4);assert.equal(isBraced(broken,broken.enemies[0]),false);assert.equal(g.enemies[0].hp-broken.enemies[0].hp,105,'Cleave lands in full');
+ step(g,2);assert.equal(isBraced(g,g.enemies[0]),false);
+ console.log('✓ hall champions: four per floor, conserved wave health and kills, charge/evade/open, guard/cleave');
 }
 const lost=createWorld();start(lost);until(lost,w=>w.phase==='FIGHT');lost.hp=1;until(lost,w=>w.phase==='DEFEAT');assert.equal(lost.pose,'death');start(lost);assert.equal(lost.hp,MAX_HP);assert.equal(lost.phase,'ENTER');
 for (const manual of [false,true]) {

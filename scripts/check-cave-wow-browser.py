@@ -50,6 +50,20 @@ with sync_playwright() as p:
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.on('request', lambda r: external.append(r.url) if not r.url.startswith(('http://127.0.0.1', 'data:', 'blob:')) else None)
         begin(page, lang)
+        # #490: the champion that closes a hall: crown, named move, and the skill that beats it.
+        advance(page, lambda s: s['phase'] == 'FIGHT' and page.evaluate('__caveDemo.world.enemies.some(e=>e.elite&&e.hp>0)'))
+        page.evaluate('window.__resume=structuredClone(__caveDemo.world)')
+        for move, words, advised in [('charge', ('Уклон', 'Evade'), 'dodge'), ('brace', ('Расколом', 'Cleave'), 'cleave'), ('open', ('раскрылся', 'open'), None)]:
+            page.evaluate("""m=>{const w=__caveDemo.world,b=w.enemies.find(e=>e.elite);w.auto=false;w.energy=100;w.hp=w.maxHp;w.hitStop=0;w.heroReady=w.time+9;for(const k in w.cooldown)w.cooldown[k]=0;
+              w.enemies=[b];Object.assign(b,{worldX:w.heroX+112,hp:b.maxHp*.8,heavy:m==='charge',pose:m==='charge'?'attack':'idle',impact:m==='charge'?w.time+.8:0,poseUntil:w.time+1.1,ready:w.time+9,braceUntil:m==='brace'?w.time+1.8:0,openUntil:m==='open'?w.time+1.5:0});__caveDemo.step(.2);w.hitStop=99}""", move)
+            label = page.locator(f'.cx-warning[data-champion={move}]'); label.wait_for(state='visible', timeout=2000)
+            assert words[lang == 'en'] in label.inner_text()
+            assert page.locator('.cx-advised').count() == (1 if advised else 0)
+            if advised: assert page.locator(f'.cx-skill-{advised}.cx-advised').count() == 1
+            w = label.bounding_box(); road = box(page, '.cx-road')
+            assert w['x'] >= 0 and w['x'] + w['width'] <= width + 1 and w['y'] + 1 >= road['y'] + road['height'], f'Champion label collides with the road label: {w} vs {road}'
+            page.screenshot(path=str(OUT / f'champion-{move}-{width}-{lang}.png'))
+        page.evaluate('Object.assign(__caveDemo.world,window.__resume)')
         advance(page, lambda s: s['phase'] == 'BOSS')
         page.wait_for_timeout(200)
         # Defect: the header's second line wrapped into the boss bar on narrow phones.

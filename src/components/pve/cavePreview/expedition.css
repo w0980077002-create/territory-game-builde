@@ -404,3 +404,6 @@
 .cx-warning[data-move=breaker]{background:#0d3444f0;border-color:#62e3ff;color:#dff8ff}
 .cx-warning.open{background:#143a20f0;border-color:#7fe39a;color:#dcffe4}
 .cx-demo .cx-actions button.cx-advised:not(:disabled)::before{border-color:#fff2c4;box-shadow:0 0 0 2px #fff2c4,0 0 14px 3px #ffd76a}
+.cx-warning.champion{top:86px;background:#4a2412f0;border-color:#ff8a3d}
+.cx-warning.champion.brace{background:#321a4cf0;border-color:#c58bff}
+.cx-warning.champion.open{background:#143a20f0;border-color:#7fe39a}
