@@ -70,6 +70,24 @@ with sync_playwright() as p:
         if page.evaluate(STATE)['phase'] == 'BOSS':
             assert page.locator('.cx-boss').get_attribute('data-phase') == '2'
             page.screenshot(path=str(OUT / f'boss-phase2-{width}-{lang}.png'))
+        # #490: each boss answer is named, readable, and lights the skill that beats it.
+        # A long hit-stop holds the simulation clock, so a slow machine still sees the windup.
+        if page.evaluate(STATE)['phase'] == 'BOSS':
+            page.evaluate('window.__resume=structuredClone(__caveDemo.world)')
+            for move, words, advised in [('shove', ('Толчок', 'Shove'), 'ward'), ('breaker', ('Уклон', 'Evade'), 'dodge')]:
+                page.evaluate("""m=>{const w=__caveDemo.world,b=w.enemies.find(e=>e.species==='boss');w.auto=false;w.energy=100;w.shieldUntil=0;w.dodgeUntil=0;for(const k in w.cooldown)w.cooldown[k]=0;
+                  Object.assign(b,{pose:'attack',heavy:true,move:m,impact:w.time+1.2,poseUntil:w.time+1.5,ready:w.time+4});w.hitStop=0;__caveDemo.step(.3);w.hitStop=99}""", move)
+                warning = page.locator(f'.cx-warning[data-move={move}]'); warning.wait_for(state='visible', timeout=2000)
+                assert words[lang == 'en'] in warning.inner_text()
+                assert page.locator('.cx-advised').count() == 1 and page.locator(f'.cx-skill-{advised}.cx-advised').count() == 1
+                w = warning.bounding_box(); hud = box(page, '.cx-boss')
+                assert w['x'] >= 0 and w['x'] + w['width'] <= width + 1 and w['y'] + 1 >= hud['y'] + hud['height'], f'Warning collides with the boss bar: {w} vs {hud}'
+                assert warning.evaluate('e=>e.scrollWidth<=e.clientWidth+1')
+                page.screenshot(path=str(OUT / f'boss-{move}-{width}-{lang}.png'))
+            page.evaluate("""()=>{const w=__caveDemo.world,b=w.enemies.find(e=>e.species==='boss');Object.assign(b,{impact:0,ready:w.time+4,pose:'idle',poseUntil:0});w.hitStop=0;w.bossOpenUntil=w.time+2;__caveDemo.step(.1);w.hitStop=99}""")
+            page.locator('.cx-warning.open').wait_for(state='visible', timeout=2000)
+            page.screenshot(path=str(OUT / f'boss-open-{width}-{lang}.png'))
+            page.evaluate('Object.assign(__caveDemo.world,window.__resume)')
         state = advance(page, lambda s: s['phase'] in ['VICTORY', 'DEFEAT'])
         assert state['phase'] == 'VICTORY', state
         # Ending: the card arrives after the finale, fits the stage, and nothing is cut off.

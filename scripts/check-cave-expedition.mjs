@@ -67,6 +67,43 @@ const exact = createWorld(); start(exact); until(exact, w => w.phase === 'FIGHT'
 exact.energy = 22; exact.cooldown.ward = exact.time;
 assert.equal(skillBlock(exact, 'ward'), null);
 assert.ok(skill(exact, 'ward')); assert.equal(exact.energy, 0);
+// #490: the floor master answers the player's habits, inside the existing heavy slot.
+{
+ const arena=()=>{const w=newWorld();newStart(w);Object.assign(w,{phase:'BOSS',time:10,phaseAt:10,portalX:0,stars:[1,1,1,1],bossSpawned:true,hp:MAX_HP,energy:100,followerHp:[0,0],critChance:0});
+  w.enemies=[{id:1,species:'boss',worldX:w.heroX+170,hp:90000,maxHp:90000,pose:'idle',poseUntil:0,ready:0,impact:0,deathAt:0,lane:0,attacks:0,heavy:false}];return w;};
+ const fight=(style,count=15)=>{const w=arena(),moves=[];let seen=0,ticks=0;
+  while(moves.length<count&&ticks++<9000){const b=w.enemies[0];w.hp=MAX_HP;w.energy=100;style(w,b);update(w,.025);if(b.attacks!==seen){seen=b.attacks;moves.push(b.move??(b.heavy?'heavy':'strike'));}}
+  assert.equal(moves.length,count);return moves;};
+ const soon=(w,b)=>b.heavy&&b.impact>w.time&&b.impact-w.time<.5;
+ const guard=fight((w,b)=>{if(soon(w,b)&&w.shieldUntil<=w.time)skill(w,'ward');});
+ const attack=fight(()=>{});
+ const heavies=list=>list.filter((_,i)=>(i+1)%3===0);
+ assert.equal(guard.filter(m=>m==='strike').length,10,'Answers never add blows');assert.equal(attack.filter(m=>m==='strike').length,10);
+ assert.equal(guard[2],'heavy','The first heavy blow is always plain');assert.equal(attack[2],'heavy');
+ assert.ok(heavies(guard).includes('breaker')&&!guard.includes('shove'),`Guarding is answered by a breaker: ${guard}`);
+ assert.ok(heavies(attack).includes('shove')&&!attack.includes('breaker'),`Pure attack is answered by a shove: ${attack}`);
+ for(const list of [guard,attack])heavies(list).forEach((m,i,all)=>assert.ok(m==='heavy'||m!==all[i-1],'No answer twice in a row'));
+ const blow=(move,defence)=>{const w=arena(),b=w.enemies[0];Object.assign(b,{heavy:true,move,attacks:6,pose:'attack',impact:w.time+.2,poseUntil:w.time+.5,ready:w.time+3});w.heroReady=100;
+  if(defence)assert.ok(skill(w,defence));step(w,.3);return w;};
+ const lost=(...a)=>MAX_HP-blow(...a).hp;
+ assert.ok(lost('shove')<lost(undefined),'A shove hurts less than a plain heavy blow');
+ assert.equal(lost('breaker'),lost(undefined),'An unanswered breaker is no stronger than a plain heavy blow');
+ assert.ok(lost('breaker','ward')>lost(undefined,'ward')*3&&lost('breaker','ward')<lost('breaker'),'Ward still helps against a breaker, but less');
+ for(const m of [undefined,'shove','breaker'])assert.equal(lost(m,'dodge'),0,'A timed evade beats every heavy blow');
+ const open=blow('breaker','dodge');assert.ok(open.bossOpenUntil>open.time);assert.equal(blow('breaker','ward').bossOpenUntil,0);
+ const hit=w=>{w.heroReady=0;w.poseUntil=0;const hp=w.enemies[0].hp;while(w.enemies[0].hp===hp)update(w,.025);return hp-w.enemies[0].hp;};
+ const plain=arena();plain.enemies[0].ready=100;assert.ok(hit(open)>hit(plain),'An evaded breaker leaves the boss open');
+ const old=arena();old.rules=1;Object.assign(old,{bossBlocks:9,bossStrikes:9});old.enemies[0].attacks=5;update(old,.025);assert.equal(old.enemies[0].heavy,true);assert.equal(old.enemies[0].move,undefined,'Old three-room attempts keep their rules');
+ // A run saved before this change must resume, and a mid-answer save must round-trip.
+ const cp=await build({entryPoints:['src/game/cavePreviewWorld/checkpoint.ts'],bundle:true,write:false,format:'esm',platform:'node'});
+ const {decodeCheckpoint}=await import('data:text/javascript;base64,'+Buffer.from(cp.outputFiles[0].text).toString('base64'));
+ const saved=newWorld();newStart(saved);const pack=w=>JSON.stringify({version:1,runId:'r1',world:w});
+ const before=JSON.parse(JSON.stringify(saved));for(const k of ['bossBlocks','bossStrikes','bossAnswer','bossOpenUntil'])delete before[k];
+ assert.equal(decodeCheckpoint(pack(before))?.world.bossBlocks,0,'Older checkpoint resumes');
+ saved.enemies=[{...arena().enemies[0],move:'breaker'}];assert.equal(decodeCheckpoint(pack(saved)).world.enemies[0].move,'breaker');
+ saved.enemies[0].move='nuke';assert.equal(decodeCheckpoint(pack(saved)),null);
+ console.log(`✓ boss answers the player's style: guard → ${heavies(guard).join('/')}, attack → ${heavies(attack).join('/')}; counters, opening, old saves`);
+}
 const lost=createWorld();start(lost);until(lost,w=>w.phase==='FIGHT');lost.hp=1;until(lost,w=>w.phase==='DEFEAT');assert.equal(lost.pose,'death');start(lost);assert.equal(lost.hp,MAX_HP);assert.equal(lost.phase,'ENTER');
 for (const manual of [false,true]) {
  const w=createWorld();start(w);const phases=new Set();let camera=0;
