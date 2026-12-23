@@ -398,3 +398,9 @@
 @keyframes cx-crown{50%{transform:translateY(-3px) scale(1.07);text-shadow:0 0 26px #ffd98a,0 2px 0 #5a3410}}
 @keyframes cx-boss-in{from{opacity:0;transform:translateY(-12px) scaleX(.6)}to{opacity:1;transform:none}}
 @media(max-height:620px){.cx-result{padding-top:42px}.cx-result-card{gap:4px;padding:8px 8px 7px}.cx-result-head .cx-result-emblem{font-size:28px}.cx-result-head h1{font-size:16px}.cx-loot>div{width:54px;height:70px}.cx-loot img{width:46px;height:44px}}
+
+/* The floor master's answers (#490): own colour, and the useful skill lights up during the windup. */
+.cx-warning[data-move=shove]{background:#4a2a0ff0;border-color:#ff9a3d}
+.cx-warning[data-move=breaker]{background:#0d3444f0;border-color:#62e3ff;color:#dff8ff}
+.cx-warning.open{background:#143a20f0;border-color:#7fe39a;color:#dcffe4}
+.cx-demo .cx-actions button.cx-advised:not(:disabled)::before{border-color:#fff2c4;box-shadow:0 0 0 2px #fff2c4,0 0 14px 3px #ffd76a}

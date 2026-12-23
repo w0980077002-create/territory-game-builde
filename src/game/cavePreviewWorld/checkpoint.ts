@@ -19,6 +19,8 @@ export function decodeCheckpoint(raw: string): Checkpoint | null {
     if (!('honorBonus' in w)) w.honorBonus = 0;
     if (!('critChance' in w)) w.critChance = 0;
     if (!('critDamage' in w)) w.critDamage = 50;
+    // Runs saved before the boss learned to answer continue with an empty memory.
+    for (const key of ['bossBlocks', 'bossStrikes', 'bossAnswer', 'bossOpenUntil']) if (!(key in w)) w[key] = 0;
     for (const [key, value] of Object.entries(template)) {
       if (!(key in w) || (typeof value === 'number' && !finite(w[key]))
         || (typeof value === 'boolean' && typeof w[key] !== 'boolean')) return null;
@@ -45,7 +47,8 @@ export function decodeCheckpoint(raw: string): Checkpoint | null {
     if (!Array.isArray(w.enemies) || w.enemies.length > 30 || !w.enemies.every(e => record(e)
       && ['shardling', 'moth', 'eel', 'boss'].includes(String(e.species)) && poses.includes(String(e.pose))
       && ['id', 'worldX', 'hp', 'maxHp', 'poseUntil', 'ready', 'impact', 'deathAt', 'lane', 'attacks'].every(key => finite(e[key]))
-      && Number(e.hp) >= 0 && Number(e.hp) <= Number(e.maxHp) && Number(e.maxHp) > 0 && typeof e.heavy === 'boolean')) return null;
+      && Number(e.hp) >= 0 && Number(e.hp) <= Number(e.maxHp) && Number(e.maxHp) > 0 && typeof e.heavy === 'boolean'
+      && (e.move === undefined || e.move === 'shove' || e.move === 'breaker'))) return null;
     if (!Array.isArray(w.effects) || w.effects.length > 256 || !w.effects.every(e => record(e)
       && finite(e.x) && finite(e.lane) && finite(e.born) && typeof e.text === 'string' && e.text.length < 120
       && ['hit', 'block', 'heal', 'slash', 'shock', 'energy', 'dodge', 'impact'].includes(String(e.kind)))) return null;

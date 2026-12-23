@@ -43,10 +43,12 @@ export class CaveVisualBudget {
   }
 }
 
+/** Boss answers have their own colour and glyph, so they read apart from the plain heavy blow. */
+export const MOVE_COLORS = { shove: '#ff9a3d', breaker: '#62e3ff' } as const;
 const phaseColors = ['#ffc574', '#cf96ff', '#ff6e81'];
 export function bossTelegraph(c: Ctx, w: World, e: Enemy, x: number, y: number, heroX: number, scale: number, reduced: boolean, quality: VisualQuality) {
   if (e.hp <= 0 || e.species !== 'boss') return;
-  const p = animationState(e, w.time, reduced), color = phaseColors[w.bossPhase - 1] ?? phaseColors[0];
+  const p = animationState(e, w.time, reduced), color = p.windup && e.move ? MOVE_COLORS[e.move] : phaseColors[w.bossPhase - 1] ?? phaseColors[0], glyph = e.move === 'shove' ? '«!' : e.move === 'breaker' ? '✕!' : e.heavy ? '!!' : '!';
   const id = visualId(w, e);
   c.save();
   // Secondary elements are separate from the rigid original portrait.
@@ -74,8 +76,8 @@ export function bossTelegraph(c: Ctx, w: World, e: Enemy, x: number, y: number, 
     const swell = reduced ? 1 : 1 + p.preparation * .35 + (e.heavy ? Math.sin(w.time * 22) * .06 : 0);
     c.globalAlpha = 1; c.fillStyle = color; c.font = `900 ${(e.heavy ? 26 : 21) * scale * swell}px system-ui`; c.textAlign = 'center';
     const outlined = c as Ctx & { strokeText?: Ctx['strokeText'] };
-    if (typeof outlined.strokeText === 'function') { c.strokeStyle = '#1a0810'; c.lineWidth = 4 * scale; c.lineJoin = 'round'; outlined.strokeText(e.heavy ? '!!' : '!', x, y - 232 * scale); }
-    c.fillText(e.heavy ? '!!' : '!', x, y - 232 * scale);
+    if (typeof outlined.strokeText === 'function') { c.strokeStyle = '#1a0810'; c.lineWidth = 4 * scale; c.lineJoin = 'round'; outlined.strokeText(glyph, x, y - 232 * scale); }
+    c.fillText(glyph, x, y - 232 * scale);
   }
   c.restore();
 }
