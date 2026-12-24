@@ -66,7 +66,10 @@ try{
  assert.equal(buy.amount,100);assert.equal(buy.currency,'XTR');
  assert.equal((await order(a,'banner_sun',buyOp)).order_id,buy.order_id);
  await denied(order(a,'capital_citadel',buyOp),/style_operation_conflict/);
- await denied(order(a,'banner_sun'),/style_order_exists/);
+ const retryOp=randomUUID();
+ assert.equal((await order(a,'banner_sun',retryOp)).order_id,buy.order_id);
+ assert.equal((await order(a,'banner_sun',retryOp)).order_id,buy.order_id);
+ await denied(order(a,'capital_citadel',retryOp),/style_operation_conflict/);
  assert.equal(await pre(buy.order_id,22,100),false);
  assert.equal(await pre(buy.order_id,11,99),false);
  assert.equal(await pre(buy.order_id,11,100,'USD'),false);

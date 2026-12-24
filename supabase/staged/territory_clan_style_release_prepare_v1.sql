@@ -29,6 +29,11 @@ CREATE TABLE territory_clan_style_v1.orders(
 );
 CREATE UNIQUE INDEX style_one_order ON territory_clan_style_v1.orders(clan_id,sku)
  WHERE state IN('pending','approved','paid');
+-- A fresh retry operation may point to the same unpaid invoice; never rebind it.
+CREATE TABLE territory_clan_style_v1.order_retries(
+ operation_id uuid PRIMARY KEY, order_id uuid NOT NULL REFERENCES territory_clan_style_v1.orders(id)
+);
+ALTER TABLE territory_clan_style_v1.order_retries ENABLE ROW LEVEL SECURITY;
 CREATE TABLE territory_clan_style_v1.appearance(
  clan_id uuid PRIMARY KEY, revision bigint NOT NULL DEFAULT 0 CHECK(revision>=0),
  crest text REFERENCES territory_clan_style_v1.catalog, banner text REFERENCES territory_clan_style_v1.catalog, capital text REFERENCES territory_clan_style_v1.catalog
@@ -108,17 +113,25 @@ BEGIN
  IF p_op IS NULL OR p_sku IS NULL THEN RAISE EXCEPTION 'style_bad_request'; END IF;
  SELECT telegram_id INTO tg FROM public.players WHERE id=auth.uid() AND NOT banned;
  IF tg IS NULL OR tg<=0 THEN RAISE EXCEPTION 'style_telegram_required'; END IF;
- SELECT * INTO o FROM territory_clan_style_v1.orders WHERE operation_id=p_op;
+ -- Serialize operation identifiers across clans and canonical/retry receipts.
+ PERFORM pg_advisory_xact_lock(hashtextextended('territory_clan_style_v1:order:'||p_op::text,0));
+ SELECT * INTO o FROM territory_clan_style_v1.orders WHERE operation_id=p_op OR id=(SELECT order_id FROM territory_clan_style_v1.order_retries WHERE operation_id=p_op);
  IF FOUND THEN
   IF o.clan_id<>c OR o.payer<>auth.uid() OR o.sku<>p_sku OR o.telegram_id<>tg THEN RAISE EXCEPTION 'style_operation_conflict'; END IF;
  ELSE
   IF NOT (SELECT sales_enabled FROM territory_clan_style_v1.settings WHERE singleton) THEN RAISE EXCEPTION 'style_sales_closed'; END IF;
   SELECT stars INTO cost FROM territory_clan_style_v1.catalog WHERE sku=p_sku AND stars>=100;
   IF NOT FOUND THEN RAISE EXCEPTION 'style_unknown_item'; END IF;
-  UPDATE territory_clan_style_v1.orders SET state='expired' WHERE clan_id=c AND sku=p_sku AND state='pending' AND expires_at<=clock_timestamp();
-  IF EXISTS(SELECT 1 FROM territory_clan_style_v1.orders WHERE clan_id=c AND sku=p_sku AND state IN('pending','approved','paid','review')) THEN RAISE EXCEPTION 'style_order_exists'; END IF;
-  INSERT INTO territory_clan_style_v1.orders(operation_id,clan_id,payer,telegram_id,sku,amount,state,expires_at)
+  UPDATE territory_clan_style_v1.orders SET state='expired' WHERE clan_id=c AND sku=p_sku AND state IN('pending','approved') AND expires_at<=clock_timestamp();
+  IF EXISTS(SELECT 1 FROM territory_clan_style_v1.orders WHERE clan_id=c AND sku=p_sku AND state IN('approved','paid','review')) THEN RAISE EXCEPTION 'style_order_exists'; END IF;
+  SELECT * INTO o FROM territory_clan_style_v1.orders WHERE clan_id=c AND sku=p_sku AND state='pending' FOR UPDATE;
+  IF FOUND THEN
+   IF o.payer<>auth.uid() OR o.telegram_id<>tg OR o.amount<>cost OR o.expires_at<=clock_timestamp() THEN RAISE EXCEPTION 'style_order_exists'; END IF;
+   INSERT INTO territory_clan_style_v1.order_retries(operation_id,order_id) VALUES(p_op,o.id);
+  ELSE
+   INSERT INTO territory_clan_style_v1.orders(operation_id,clan_id,payer,telegram_id,sku,amount,state,expires_at)
     VALUES(p_op,c,auth.uid(),tg,p_sku,cost,'pending',clock_timestamp()+interval '15 minutes') RETURNING * INTO o;
+  END IF;
  END IF;
  RETURN jsonb_build_object('order_id',o.id,'amount',o.amount,'currency','XTR','state',o.state,'payload','clan-style-v1:'||o.id);
 END $f$;
@@ -134,7 +147,8 @@ BEGIN
  OR EXISTS(SELECT 1 FROM territory_clan_style_v1.orders x WHERE x.clan_id=o.clan_id AND x.sku=o.sku AND x.id<>o.id AND x.state='review') THEN RETURN false; END IF;
  IF NOT EXISTS(SELECT 1 FROM public.clans c JOIN public.clan_members m ON m.clan_id=c.id JOIN public.players p ON p.id=m.player_id
  WHERE c.id=o.clan_id AND m.player_id=o.payer AND m.role IN('leader','deputy') AND NOT p.banned AND p.telegram_id=o.telegram_id FOR UPDATE OF m NOWAIT) THEN RETURN false; END IF;
- UPDATE territory_clan_style_v1.orders SET state='approved' WHERE id=p_order;
+ -- Match the existing Stars reservation window; retries never extend it.
+ UPDATE territory_clan_style_v1.orders SET state='approved',expires_at=CASE WHEN state='pending' THEN clock_timestamp()+interval '10 minutes' ELSE expires_at END WHERE id=p_order;
  RETURN true;
 END $f$;
 
@@ -156,7 +170,7 @@ BEGIN
  next_state:='review';
  -- Delivery continues when sales close, but never gives an entitlement on
  -- unapproved/mismatched/abandoned orders. Review must reconcile/refund off-line.
- IF o.state='approved' AND EXISTS(SELECT 1 FROM public.clans cl JOIN public.clan_members m ON m.clan_id=cl.id
+ IF o.state='approved' AND o.expires_at>clock_timestamp() AND EXISTS(SELECT 1 FROM public.clans cl JOIN public.clan_members m ON m.clan_id=cl.id
  JOIN public.players p ON p.id=m.player_id WHERE cl.id=c AND m.player_id=o.payer AND m.role IN('leader','deputy') AND NOT p.banned AND p.telegram_id=o.telegram_id FOR UPDATE OF m NOWAIT)
  AND NOT EXISTS(SELECT 1 FROM territory_clan_style_v1.orders WHERE clan_id=c AND sku=o.sku AND id<>o.id AND state IN('paid','review')) THEN next_state:='paid'; END IF;
  -- Late receipts on expired orders are recorded as review even while a

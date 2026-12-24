@@ -65,7 +65,8 @@ try{
  let next=actor(second,'authenticated',a,'create_order',[randomUUID(),'banner_sun']);
  await waitLock();
  await first.query('COMMIT');
- failed(await next,/style_order_exists/);
+ assert.equal((await next).value.order_id,aOrder.order_id);
+ assert.equal((await q(admin,`SELECT count(*)::int n FROM ${lab}.orders WHERE clan_id=$1 AND sku='banner_sun'`,[ca]))[0].n,1);
  // Same operation in two sessions gives the same CAS receipt, not a second mutation.
  const op=randomUUID();
  await begin(first,'authenticated',a);

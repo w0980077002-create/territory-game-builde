@@ -90,7 +90,22 @@ try{
  assert.equal((await send({action:'clan_style_select',clanId:cb,slot:'crest',sku:'crest_iron',revision:0,operationId:randomUUID()})).status,503);
  const select=(sku,revision,operationId=randomUUID())=>send({action:'clan_style_select',clanId:ca,slot:'banner',sku,revision,operationId});
  assert.equal((await select('banner_sun',0)).status,503);
+ // Cancel/reopen from a new operation must keep one unpaid invoice.
  const st=await invoice('banner_sun');assert.equal(st.status,200);
+ const reopened=await invoice('banner_sun');assert.equal(reopened.status,200);
+ assert.equal(reopened.body.orderId,st.body.orderId);
+ assert.equal((await q(`SELECT count(*)::int n FROM ${lab}.orders WHERE clan_id=$1 AND sku='banner_sun'`,[ca]))[0].n,1);
+ // Abandoned approved reservation: new invoice after expiry, delayed old receipt stays in review.
+ const abandoned=await invoice('crest_royal',b);assert.equal(abandoned.status,200);
+ const abandonedPayload=payload();assert.equal(await pre(abandonedPayload,22,150,'abandoned-query'),true);
+ await db.query(`UPDATE ${lab}.orders SET expires_at=clock_timestamp()-interval '1 minute' WHERE id=$1`,[abandoned.body.orderId]);
+ const replacement=await invoice('crest_royal',b);assert.equal(replacement.status,200);
+ assert.notEqual(replacement.body.orderId,abandoned.body.orderId);
+ assert.equal((await payment(abandonedPayload,22,150,'abandoned-late')).status,200);
+ assert.equal(await status(abandoned.body.orderId,b),'review');
+ assert.equal((await catalog(b)).items.find(i=>i.sku==='crest_royal').owned,false);
+ // Restore payload ordering for the existing assertions below.
+ assert.equal((await invoice('banner_sun')).body.orderId,st.body.orderId);
  const p=payload();assert.equal(p,'clan-style-v1:'+st.body.orderId);
  assert.equal(tg.at(-1).args.prices[0].amount,100);
  assert.equal(await status(st.body.orderId,b),'unknown');
