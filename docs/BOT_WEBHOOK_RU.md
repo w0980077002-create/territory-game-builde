@@ -23,6 +23,7 @@ curl -s -X POST https://wmyrdpbwlkzsktnhookx.supabase.co/functions/v1/territory-
 ```
 
    - `{"webhook":"connected"}` — подключён. После смены токена или секрета вызвать ещё раз.
-   - `{"webhook":"occupied"}` — webhook занят другим сервисом, он не заменён. Сначала выяснить, чей он.
+   - `{"webhook":"occupied","host":"…"}` — webhook занят сервисом на этом домене, он не заменён. Сначала выяснить, чей он.
+   - Заменяется только старый обработчик проекта `territory-sdolars-server` (`/start` и `/game`, без оплат). Обе команды теперь отвечает `territory-stars`.
    - `503` — Telegram отказал. Повторить через минуту.
 4. Проверка: отправить боту `/start` — придёт приветствие с кнопкой «Играть».
