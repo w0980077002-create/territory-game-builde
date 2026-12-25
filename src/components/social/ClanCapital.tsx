@@ -15,9 +15,10 @@ const blockText = (block: UpgradeBlock, en: boolean) => {
   return en ? `The treasury is short of ${missing}.` : `В казне не хватает: ${missing}.`;
 };
 
-export function ClanCapital({ buildings, clan, role, busy, onUpgrade, onCollect }: {
+export function ClanCapital({ buildings, clan, role, busy, onUpgrade, onCollect, theme }: {
   buildings: Record<string, ClanBuilding>; clan: Parameters<typeof getUpgradeBlock>[2]; role: string; busy: boolean;
   onUpgrade: (key: string) => void; onCollect: () => void;
+  theme?: {color:string;label:string;motif:string};
 }) {
   const { language, t } = useLanguage();
   const en = language === 'en';
@@ -27,8 +28,9 @@ export function ClanCapital({ buildings, clan, role, busy, onUpgrade, onCollect 
   const pending = Object.values(buildings).filter(b => b.until != null).length;
   const label = (key: string) => t(`clanB_${key}`) || key;
   return (
-    <section id="clan-capital" data-testid="clan-capital" className="rounded-2xl border border-amber-500/30 bg-white/[0.04] p-3">
+    <section id="clan-capital" data-testid="clan-capital" style={theme?{borderColor:theme.color,backgroundColor:theme.color+'10'}:undefined} className="rounded-2xl border border-amber-500/30 bg-white/[0.04] p-3">
       <h3 className="text-sm font-bold text-white">{en ? 'Clan capital' : 'Столица клана'}</h3>
+      {theme&&<p data-testid="clan-applied-capital" className="mt-1 text-xs font-bold" style={{color:theme.color}}>{theme.motif} {theme.label}</p>}
       <p className="mb-3 text-xs text-gray-300">{en ? 'Buildings under upgrade:' : 'Зданий на улучшении:'} {pending}</p>
       <div className="grid grid-cols-2 gap-2">
         {Object.entries(buildings).map(([key, b]) => {
