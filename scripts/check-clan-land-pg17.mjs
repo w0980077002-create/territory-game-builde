@@ -864,19 +864,23 @@ try {
   // allied matchmaking and combined Stars checks. The same disposable PG17.
   await admin.query(read('supabase/staged/territory_clan_land_deadline_lab.sql'));
   for (const role of ['authenticated','anon','service_role']) {
-    for (const fn of ['process_contest(uuid)','process_due_contests(integer)']) {
+    for (const fn of ['process_contest(uuid)','process_due_contests(integer)','has_due_contest(uuid)']) {
       assert.equal((await q(admin,"SELECT has_function_privilege($1,$2,'EXECUTE') AS ok",[role,'territory_clan_land_lab.'+fn]))[0].ok,false);
     }
   }
   // CREATE OR REPLACE + explicit revoke: restore only fixture API permissions.
-  await admin.query('GRANT EXECUTE ON FUNCTION territory_clan_land_lab.open_contest(uuid,text,bigint),territory_clan_land_lab.contest_snapshot() TO authenticated');
-  const TA=id(501),TB=id(502),TC=id(503),TD=id(504),TCA=id(511),TCB=id(512),TCC=id(513),TCD=id(514);
-  for(const [clan,actor,tag] of [[TCA,TA,'TCA'],[TCB,TB,'TCB'],[TCC,TC,'TCC'],[TCD,TD,'TCD']]) {
+  await admin.query(`GRANT EXECUTE ON FUNCTION territory_clan_land_lab.open_contest(uuid,text,bigint),
+    territory_clan_land_lab.contest_snapshot(),territory_clan_land_lab.respond_alliance(uuid,boolean),
+    territory_clan_land_lab.begin_fortification(uuid,text,bigint),territory_clan_land_lab.complete_fortification(uuid),
+    public.clan_war_signup(uuid) TO authenticated;
+    DELETE FROM public.clan_war_signups`); // old fixture snapshots have already been checked
+  const TA=id(501),TB=id(502),TC=id(503),TD=id(504),TE=id(505),TCA=id(511),TCB=id(512),TCC=id(513),TCD=id(514),TCE=id(515);
+  for(const [clan,actor,tag] of [[TCA,TA,'TCA'],[TCB,TB,'TCB'],[TCC,TC,'TCC'],[TCD,TD,'TCD'],[TCE,TE,'TCE']]) {
     await q(admin,'INSERT INTO public.players(id) VALUES($1)',[actor]);
     await q(admin,'INSERT INTO public.clans(id,name,tag,leader_id,rating) VALUES($1,$2,$2,$3,1000)',[clan,tag,actor]);
     await q(admin,"INSERT INTO public.clan_members(clan_id,player_id,role) VALUES($1,$2,'leader')",[clan,actor]);
   }
-  for(const [region,owner] of [['lab_auto_a',TCB],['lab_auto_b',TCB],['lab_auto_c',TCD]]) {
+  for(const [region,owner] of [['lab_auto_a',TCB],['lab_auto_b',TCB],['lab_auto_c',TCD],['lab_auto_d',TCB],['lab_auto_e',TCB]]) {
     await q(admin,"INSERT INTO territory_clan_land_lab.regions(region_id,owner_clan_id,revision,protected_until) VALUES($1,$2,1,clock_timestamp()-interval '1 hour')",[region,owner]);
   }
   const opRow=async op=>(await q(admin,'SELECT * FROM territory_clan_land_lab.contests WHERE operation_id=$1',[op]))[0];
@@ -886,7 +890,9 @@ try {
   const due=async(op,old=false)=>q(admin,"UPDATE territory_clan_land_lab.contests SET opened_at=clock_timestamp()-CASE WHEN $2 THEN interval '50 hours' ELSE interval '25 hours' END,expires_at=clock_timestamp()-CASE WHEN $2 THEN interval '25 hours' ELSE interval '1 hour' END,next_attempt_at=NULL WHERE operation_id=$1",[op,old]);
   const regionRows=()=>q(admin,"SELECT * FROM territory_clan_land_lab.regions WHERE region_id LIKE 'lab_auto_%' ORDER BY region_id");
   const warCount=async()=>Number((await q(admin,'SELECT count(*) AS n FROM public.clan_wars'))[0].n);
-  const release=async op=>{ const row=await opRow(op); await q(admin,"UPDATE public.clan_wars SET status='cancelled' WHERE id=$1",[row.war_id]); assert.equal((await cancel(op)).outcome,'cancelled'); };
+  const ageCooldown=async op=>q(admin,"UPDATE territory_clan_land_lab.contests SET finished_at=clock_timestamp()-interval '25 hours' WHERE operation_id=$1",[op]); // fixture clock only
+  const retryNow=async op=>q(admin,"UPDATE territory_clan_land_lab.contests SET next_attempt_at=clock_timestamp()-interval '1 second' WHERE operation_id=$1",[op]);
+  const release=async(op,age=true)=>{ const row=await opRow(op); await q(admin,"UPDATE public.clan_wars SET status='cancelled' WHERE id=$1",[row.war_id]); assert.equal((await cancel(op)).outcome,'cancelled'); if(age)await ageCooldown(op); };
   const openNew=async(op,actor=TA,region='lab_auto_a',rev=1)=>assert.equal((await reserve(second,actor,op,region,rev)).value,op);
   const empty=await regionRows();
   const firstOp=id(521);
@@ -896,10 +902,20 @@ try {
   assert.ok(Number(hh.find(x=>x.id===firstOp).deadline_ms)>Date.now());
   assert.equal(hh.find(x=>x.id===firstOp).started_by_deadline,false);
   err(await reserve(second,TA,id(522),'lab_auto_c'),'land_contest_limit');
-  err(await reserve(second,TC,id(523),'lab_auto_b'),'land_contest_limit');
+  // Weak friendly clan cannot reserve an incoming slot. Three independent
+  // valid incoming challenges fit on distinct regions; fourth is rejected.
+  await q(admin,'UPDATE public.clans SET rating=50 WHERE id=$1',[TCC]);
+  err(await reserve(second,TC,id(523),'lab_auto_b'),'land_rating_mismatch');
+  assert.equal(await opRow(id(523)),undefined);
+  await q(admin,'UPDATE public.clans SET rating=1000 WHERE id=$1',[TCC]);
+  const secondOp=id(523),thirdOp=id(537);
+  await openNew(secondOp,TC,'lab_auto_b');
+  await openNew(thirdOp,TD,'lab_auto_d');
+  err(await reserve(second,TE,id(538),'lab_auto_e'),'land_contest_limit');
   assert.equal((await process(firstOp)).state,'waiting');
   await assert.rejects(startWar(firstOp),/land_consent_required/);
   await due(firstOp);
+  await due(secondOp); await due(thirdOp);
   await assert.rejects(accept(TB,firstOp),/land_contest_expired/);
   await assert.rejects(cancel(firstOp),/land_contest_not_expired/);
   err(await reserve(second,TC,id(524),'lab_auto_a'),'land_contest_busy');
@@ -920,7 +936,15 @@ try {
   assert.equal(await warCount(),beforeAuto+1);
   assert.deepEqual(await regionRows(),empty);
   await q(admin,'UPDATE public.players SET banned=false WHERE id=$1',[TB]);
-  await release(firstOp);
+  await release(firstOp,false);
+  err(await reserve(second,TA,id(539),'lab_auto_a'),'land_pair_cooldown');
+  await ageCooldown(firstOp);
+  // Oldest due shared opponent has priority even when it is retried out of order.
+  assert.equal((await process(thirdOp)).reason,'land_match_busy');
+  assert.equal((await process(secondOp)).state,'bound'); await release(secondOp);
+  await retryNow(thirdOp);
+  assert.equal((await process(thirdOp)).state,'bound'); await release(thirdOp);
+  assert.deepEqual(await regionRows(),empty);
   // Race with early acceptance on a separate transaction. The worker cannot
   // see or supersede uncommitted consent and only one war materializes.
   const early=id(525);
@@ -947,36 +971,48 @@ try {
   assert.equal((await opRow(revoked)).started_by_deadline,true);
   await q(admin,'UPDATE public.players SET banned=false WHERE id=$1',[TB]);
   await release(revoked);
-  // Busy signup is retried at most every 15 minutes, never consumed.
-  const busy=id(526);
-  await openNew(busy);
+  // R6 exploit 1: ordinary queue predating the deadline is atomically
+  // preempted on actual land start. New due signups and candidate selection
+  // cannot create a new ordinary war for the defender.
+  const busy=id(526); await openNew(busy);
+  await q(admin,"INSERT INTO public.clan_war_signups(war_key,clan_id,rating) VALUES (to_char(now(),'IYYY-\"W\"IW'),$1,1000)",[TCB]);
   await due(busy);
-  await q(admin,"INSERT INTO public.clan_war_signups(war_key,clan_id,rating) VALUES ('lab-deadline-busy',$1,1000)",[TCB]);
   const busyCount=await warCount();
-  const retry=await process(busy);
-  assert.equal(retry.state,'retry'); assert.equal(retry.reason,'land_match_busy');
-  assert.ok(retry.retry_after_ms>Date.now());
+  await assert.rejects(callRpc(second,TB,'SELECT public.clan_war_signup($1)',[TCB]),/land_contest_due/);
+  await assert.rejects(callRpc(second,TA,'SELECT public.clan_war_signup($1)',[TCA]),/land_contest_due/);
+  await callRpc(second,TC,'SELECT public.clan_war_signup($1)',[TCC]);
   assert.equal(await warCount(),busyCount);
   assert.equal((await q(admin,'SELECT count(*)::int AS n FROM public.clan_war_signups WHERE clan_id=$1',[TCB]))[0].n,1);
-  await q(admin,'DELETE FROM public.clan_war_signups WHERE clan_id=$1',[TCB]);
-  assert.deepEqual(await process(busy),retry);
-  await q(admin,"UPDATE territory_clan_land_lab.contests SET next_attempt_at=clock_timestamp()-interval '1 second' WHERE operation_id=$1",[busy]);
+  assert.equal((await q(admin,'SELECT count(*)::int AS n FROM public.clan_war_signups WHERE clan_id=$1',[TCC]))[0].n,1);
+  await q(admin,'DELETE FROM public.clan_war_signups WHERE clan_id=$1',[TCC]); // independent fixture signup
   assert.equal((await process(busy)).state,'bound');
   assert.equal(await warCount(),busyCount+1);
+  assert.equal((await q(admin,'SELECT count(*)::int AS n FROM public.clan_war_signups WHERE clan_id=$1',[TCB]))[0].n,0);
   await release(busy);
-  // Existing active ordinary war is neither modified nor consumed; after
-  // the hard retry window the challenge terminates without creating a war.
+  // If a normal war is already active, preserve it and wait even after the
+  // former grace deadline. No new queue or silent cancellation can evade it.
   const timeout=id(527); await openNew(timeout); await due(timeout);
   const ordinary=await createWar(TCB,TCD);
   const normalWar=(await q(admin,'SELECT * FROM public.clan_wars WHERE id=$1',[ordinary]))[0];
-  assert.equal((await process(timeout)).reason,'land_match_busy');
+  const retry=await process(timeout);
+  assert.equal(retry.reason,'land_match_busy'); assert.ok(retry.retry_after_ms>Date.now());
+  assert.deepEqual(await process(timeout),retry);
   await due(timeout,true);
   const beforeTimeout=await warCount();
-  assert.equal((await process(timeout)).reason,'land_start_window_closed');
-  assert.equal((await opRow(timeout)).state,'cancelled');
+  assert.equal((await process(timeout)).reason,'land_match_busy');
+  assert.equal((await opRow(timeout)).state,'pending');
+  await assert.rejects(cancel(timeout),/land_contest_not_expired/);
+  await assert.rejects(callRpc(second,TB,'SELECT public.clan_war_signup($1)',[TCB]),/land_contest_due/);
   assert.equal(await warCount(),beforeTimeout);
   assert.deepEqual((await q(admin,'SELECT * FROM public.clan_wars WHERE id=$1',[ordinary]))[0],normalWar);
-  await q(admin,"UPDATE public.clan_wars SET status='cancelled' WHERE id=$1",[ordinary]);
+  // Existing authoritative resolver, not worker, settles ordinary war.
+  await q(admin,"UPDATE public.clan_wars SET ends_at=clock_timestamp()-interval '1 millisecond' WHERE id=$1",[ordinary]);
+  await admin.query('SELECT public.clan_war_resolve_if_done()');
+  assert.equal((await q(admin,'SELECT status FROM public.clan_wars WHERE id=$1',[ordinary]))[0].status,'resolved');
+  await retryNow(timeout);
+  assert.equal((await process(timeout)).state,'bound');
+  assert.equal(await warCount(),beforeTimeout+1);
+  await release(timeout);
   const rejectDue=async(op,reason,mutate,restore)=> {
     await openNew(op); await due(op); await mutate();
     const before=await regionRows(),count=await warCount();
@@ -985,13 +1021,36 @@ try {
     assert.equal((await opRow(op)).war_id,null);
     assert.equal(await warCount(),count); assert.deepEqual(await regionRows(),before);
     await restore();
+    err(await reserve(second,TA,id(540),'lab_auto_a'),'land_pair_cooldown');
+    await ageCooldown(op);
   };
   await rejectDue(id(528),'land_rating_mismatch',()=>q(admin,'UPDATE public.clans SET rating=3000 WHERE id=$1',[TCB]),()=>q(admin,'UPDATE public.clans SET rating=1000 WHERE id=$1',[TCB]));
   await rejectDue(id(529),'land_stale_revision',()=>q(admin,"UPDATE territory_clan_land_lab.regions SET revision=2 WHERE region_id='lab_auto_a'"),()=>q(admin,"UPDATE territory_clan_land_lab.regions SET revision=1 WHERE region_id='lab_auto_a'"));
   await rejectDue(id(530),'land_protected',()=>q(admin,"UPDATE territory_clan_land_lab.regions SET protected_until=clock_timestamp()+interval '1 hour' WHERE region_id='lab_auto_a'"),()=>q(admin,"UPDATE territory_clan_land_lab.regions SET protected_until=clock_timestamp()-interval '1 hour' WHERE region_id='lab_auto_a'"));
   await rejectDue(id(531),'land_stale_revision',()=>q(admin,"UPDATE territory_clan_land_lab.regions SET owner_clan_id=$1 WHERE region_id='lab_auto_a'",[TCD]),()=>q(admin,"UPDATE territory_clan_land_lab.regions SET owner_clan_id=$1 WHERE region_id='lab_auto_a'",[TCB]));
-  const ali=id(532); assert.equal((await req(TA,ali,TCB)).value,ali);
-  await rejectDue(id(533),'land_allied',async()=>assert.equal((await response(TB,ali,true)).value,'active'),async()=>assert.equal((await end(TA,ali)).value,'ended'));
+  // A captain who deliberately loses role cannot repeatedly reserve the pair.
+  await rejectDue(id(541),'land_permission',()=>q(admin,"UPDATE public.clan_members SET role='member' WHERE player_id=$1",[TA]),()=>q(admin,"UPDATE public.clan_members SET role='leader' WHERE player_id=$1",[TA]));
+  // R6 exploit 3: expired-by-clock pending remains an active reservation for
+  // fortification and alliance. A valid war eventually starts without shield.
+  const fort=id(542),ali=id(532),guarded=id(533);
+  assert.equal((await beginFort(TB,fort,'lab_auto_a',1)).value,fort);
+  await ready(fort);
+  assert.equal((await req(TA,ali,TCB)).value,ali);
+  await openNew(guarded); await due(guarded,true);
+  const beforeGuarded=await regionRows();
+  err(await completeFort(TB,fort),'land_contest_busy');
+  err(await beginFort(TB,id(543),'lab_auto_a',1),'land_contest_busy');
+  err(await response(TB,ali,true),'land_alliance_conflict');
+  assert.deepEqual(await regionRows(),beforeGuarded);
+  assert.equal((await process(guarded)).state,'bound');
+  assert.deepEqual(await regionRows(),beforeGuarded);
+  await release(guarded);
+  assert.equal((await response(TB,ali,true)).value,'active');
+  assert.equal((await end(TA,ali)).value,'ended');
+  // The start guard still fails closed for an out-of-band alliance change.
+  const forcedAlliance=id(544);
+  assert.equal((await req(TA,forcedAlliance,TCB)).value,forcedAlliance);
+  await rejectDue(id(545),'land_allied',()=>q(admin,"UPDATE territory_clan_land_lab.alliances SET state='active',changed_at=clock_timestamp() WHERE operation_id=$1",[forcedAlliance]),async()=>assert.equal((await end(TA,forcedAlliance)).value,'ended'));
   // Bounded server batch: two distinct eligible pairs, one per call.
   const batchA=id(534),batchB=id(535);
   await openNew(batchA); await openNew(batchB,TC,'lab_auto_c');
@@ -1004,7 +1063,23 @@ try {
   assert.deepEqual(await batch(20),[]);
   await assert.rejects(batch(51),/land_bad_request/);
   await release(batchA); await release(batchB);
-  console.log('PG17 PASS: 24h deadline auto-start, no fabricated consent, one war under races/replay, quotas, bounded retries, invalid-state cancellation, ordinary war unchanged; no land awarded on start');
+  // A failing op cannot roll back the next independent eligible war.
+  const bad=id(546),good=id(547); await openNew(bad); await openNew(good,TC,'lab_auto_c');
+  await due(bad); await due(good);
+  await admin.query(`CREATE FUNCTION territory_clan_land_lab.fixture_fail_one() RETURNS trigger LANGUAGE plpgsql AS $
+    BEGIN IF NEW.operation_id='${bad}'::uuid AND NEW.state='bound' THEN RAISE EXCEPTION 'fixture_failure'; END IF; RETURN NEW; END $;
+    CREATE TRIGGER fixture_fail_one BEFORE UPDATE ON territory_clan_land_lab.contests FOR EACH ROW EXECUTE FUNCTION territory_clan_land_lab.fixture_fail_one()`);
+  const beforeError=await warCount(), errors=await batch(2);
+  assert.equal(errors.find(x=>x.operation_id===bad).state,'error');
+  assert.equal(errors.find(x=>x.operation_id===good).state,'bound');
+  assert.equal((await opRow(bad)).state,'pending');
+  assert.equal((await opRow(bad)).war_id,null);
+  assert.equal(await warCount(),beforeError+1);
+  await admin.query('DROP TRIGGER fixture_fail_one ON territory_clan_land_lab.contests; DROP FUNCTION territory_clan_land_lab.fixture_fail_one()');
+  assert.equal((await process(bad)).state,'bound');
+  await release(bad); await release(good);
+  console.log('PG17 PASS: 24h deadline auto-start, no fabricated consent, one war under races/replay, quotas, retry, invalid-state cancellation, no land at start');
+  console.log('PG17 PASS R7: due ordinary signup preemption/candidate exclusion, existing war resolve then land, opening rating and pair cooldown, three incoming FIFO, pending fort/ally guards, batch error isolation');
 } finally {
   // Closing each session rolls back its transaction even on assertion failure.
   await Promise.allSettled(clients.map(c=>c.end()));
