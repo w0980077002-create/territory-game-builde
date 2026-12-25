@@ -65,6 +65,26 @@ with sync_playwright() as pw:
     assert p.evaluate('document.documentElement.scrollWidth<=innerWidth')
     p.wait_for_timeout(250); p.screenshot(path=str(OUT/f'{lang}-{width}-{en.split()[0]}.png'),animations='disabled')
     button(p,'← В бой','← To battle',lang).click()
+   # The optional video is visible at the entrance, only while the server offers one. Opening it never starts an ad.
+   v=ctx.new_page(); v.on('pageerror',lambda e:errors.append(str(e)))
+   v.add_init_script("window.Telegram={WebApp:{initData:'fixture'}};window.__caveVideoState={state:'ready',remaining:2}")
+   v.goto(URL+'?lang='+lang);ready(v)
+   shortcut=v.get_by_test_id('cave-video-shortcut'); shortcut.wait_for()
+   assert shortcut.bounding_box()['height']>=43.9
+   assert v.evaluate('document.documentElement.scrollWidth<=innerWidth')
+   entry=button(v,'В путь →','Set out →',lang); assert entry.bounding_box()['y']>=shortcut.bounding_box()['y']+44
+   v.screenshot(path=str(OUT/f'{lang}-{width}-video.png'),animations='disabled')
+   shortcut.click(); assert v.locator('.cx-panel').is_visible()
+   button(v,'Смотреть видео · +1 Тёмный камень','Watch video · +1 Dark Stone',lang).wait_for()
+   v.evaluate("window.__caveVideoState={state:'limit'}"); button(v,'← В бой','← To battle',lang).click()
+   v.wait_for_timeout(150); assert shortcut.count()==0
+   # Without a stone the refusal leads to the place that explains how to get one.
+   saved=v.evaluate("localStorage.getItem('cave-fixture-server')")
+   v.evaluate("localStorage.setItem('cave-fixture-server',JSON.stringify({completed_stage:0,unlocked_stage:1,dark_stones:0,runs:{}}))")
+   v.reload();ready(v); entry.click(); v.get_by_test_id('cave-get-stones').click()
+   assert v.locator('.cx-panel').is_visible() and ledger(v)['runs']=={}
+   v.evaluate("(s)=>s===null?localStorage.removeItem('cave-fixture-server'):localStorage.setItem('cave-fixture-server',s)",saved)
+   v.close()
    # Telegram fullscreen draws its own buttons over the top of the page.
    p.evaluate("()=>{const s=document.documentElement.style;s.setProperty('--territory-top-inset','84px');s.setProperty('--territory-bottom-inset','24px')}")
    p.locator('.cx-cloud-progress button').first.click(); back=button(p,'← В бой','← To battle',lang)
