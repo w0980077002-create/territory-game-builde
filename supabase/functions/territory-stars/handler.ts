@@ -2,6 +2,8 @@ import { createBotCommands } from './bot.ts';
 /** Pure HTTP handler; all reward state transitions are one database transaction. */
 export interface StarsDependencies {
   webhookSecret: string;
+  /** The only address `connect_bot` may register with Telegram. */
+  webhookUrl: string;
   /** Explicit opt-in for issuing invoices; receipt delivery remains available when sales pause. */
   newPurchasesEnabled: boolean;
   authenticate(bearer: string): Promise<boolean>;
@@ -42,7 +44,30 @@ async function boundedBody(request: Request): Promise<string> {
     return text + decoder.decode();
   } finally { reader.releaseLock(); }
 }
+type BotConnection = { webhook: 'connected' | 'occupied' };
+/**
+ * Registers the payment webhook from the server, so nobody has to handle the bot token by hand. Safe to call by anyone:
+ * the address and the secret are fixed, a webhook of another service is never replaced, and Telegram is asked at most once a minute.
+ */
+function createBotConnection(deps: StarsDependencies) {
+  let last: { at: number; result: Promise<BotConnection> } | null = null;
+  const connect = async (): Promise<BotConnection> => {
+    const info = object(await deps.telegram('getWebhookInfo', {}));
+    if (typeof info?.url !== 'string') throw new Error('webhook_unknown');
+    if (info.url !== '' && info.url !== deps.webhookUrl) return { webhook: 'occupied' };
+    if (await deps.telegram('setWebhook', { url: deps.webhookUrl, secret_token: deps.webhookSecret,
+      allowed_updates: ['message', 'pre_checkout_query'] }) !== true) throw new Error('webhook_refused');
+    const after = object(await deps.telegram('getWebhookInfo', {}));
+    if (after?.url !== deps.webhookUrl) throw new Error('webhook_unconfirmed');
+    return { webhook: 'connected' };
+  };
+  return () => {
+    if (!last || Date.now() - last.at >= 60_000) last = { at: Date.now(), result: connect() };
+    return last.result;
+  };
+}
 export function createStarsHandler(deps: StarsDependencies) {
+  const connectBot = createBotConnection(deps);
   const botCommand = createBotCommands(deps.telegram);
   return async (request: Request): Promise<Response> => {
     const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: {
@@ -104,6 +129,7 @@ export function createStarsHandler(deps: StarsDependencies) {
         if (message) await botCommand(message);
         return reply({ ok: true });
       }
+      if (body.action === 'connect_bot') return reply(await connectBot());
       const bearer = request.headers.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1];
       if (!bearer || !await deps.authenticate(bearer)) return reply({ error: 'auth_required' }, 401);
       if (body.action === 'catalog') return reply(await deps.callerRpc(bearer, 'territory_stars_catalog_v1', {}));
