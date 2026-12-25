@@ -89,7 +89,9 @@ try {
       assert.equal(started.zone, ZONE);
       assert.equal((await call('done', started.attempt)).state, 'pending', 'SDK alone never pays');
       assert.equal(await status(postback(valid({ ymid: started.attempt, reward: 'non_valued' }))), 200);
-      assert.equal((await call('check', started.attempt)).state, 'pending', 'non-valued callback never pays');
+      assert.equal((await call('check', started.attempt)).state, 'unpaid', 'non-valued callback never pays');
+      assert.equal((await call('done', started.attempt)).state, 'unpaid');
+      assert.equal((await call('status')).state, 'ready', 'completed unpaid does not block a fresh attempt');
       assert.equal(await status(postback(valid({ ymid: started.attempt }))), 200);
       assert.equal((await call('check', started.attempt)).state, 'paid');
       assert.equal(await status(postback(valid({ ymid: started.attempt }))), 200, 'replayed postback');

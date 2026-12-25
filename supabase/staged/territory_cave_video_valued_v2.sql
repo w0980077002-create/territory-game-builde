@@ -30,6 +30,7 @@ BEGIN
     IF used>=3 THEN RETURN jsonb_build_object('state','limit'); END IF;
     SELECT * INTO ad FROM territory_private.cave_video_v1
       WHERE player_id=uid AND started>stamp-interval '10 minutes' AND NOT closed
+        AND NOT (sdk_done AND network IS NOT DISTINCT FROM 'non_valued')
       ORDER BY started DESC LIMIT 1;
     IF FOUND THEN RETURN jsonb_build_object('state','pending'); END IF;
     IF action='status' THEN RETURN jsonb_build_object('state','ready','remaining',3-used); END IF;
@@ -42,15 +43,21 @@ BEGIN
   IF NOT FOUND THEN RETURN jsonb_build_object('state','unavailable'); END IF;
   IF ad.paid_day IS NOT NULL THEN RETURN jsonb_build_object('state','paid'); END IF;
   IF ad.closed OR ad.started<=stamp-interval '10 minutes' THEN RETURN jsonb_build_object('state','expired'); END IF;
-  IF action='check' THEN RETURN jsonb_build_object('state','pending'); END IF;
+  IF action='check' THEN
+    IF ad.sdk_done AND ad.network='non_valued' THEN RETURN jsonb_build_object('state','unpaid'); END IF;
+    IF ad.sdk_done AND ad.network='valued' AND used>=3 THEN RETURN jsonb_build_object('state','limit'); END IF;
+    RETURN jsonb_build_object('state','pending');
+  END IF;
   IF action='cancel' AND NOT ad.sdk_done THEN
     UPDATE territory_private.cave_video_v1 SET closed=true WHERE id=attempt;
     RETURN jsonb_build_object('state','cancelled');
   END IF;
   UPDATE territory_private.cave_video_v1 SET sdk_done=sdk_done OR action='done',
     network=CASE WHEN event_type='valued' THEN 'valued' ELSE coalesce(network,event_type) END WHERE id=attempt RETURNING * INTO ad;
-  -- A non-valued callback is not an eligible impression. Preserve the grace
-  -- window for a later valued callback, and never downgrade a valued event.
+  -- A finished non-valued attempt is unpaid, does not block a new attempt,
+  -- and remains eligible for a later valued callback during the existing window.
+  -- Do not close it, debit the daily quota, or downgrade a valued event.
+  IF ad.sdk_done AND ad.network='non_valued' THEN RETURN jsonb_build_object('state','unpaid'); END IF;
   IF NOT ad.sdk_done OR ad.network IS DISTINCT FROM 'valued' THEN
     RETURN jsonb_build_object('state','pending');
   END IF;
