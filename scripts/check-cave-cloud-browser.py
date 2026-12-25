@@ -65,6 +65,15 @@ with sync_playwright() as pw:
     assert p.evaluate('document.documentElement.scrollWidth<=innerWidth')
     p.wait_for_timeout(250); p.screenshot(path=str(OUT/f'{lang}-{width}-{en.split()[0]}.png'),animations='disabled')
     button(p,'← В бой','← To battle',lang).click()
+   # Telegram fullscreen draws its own buttons over the top of the page.
+   p.evaluate("()=>{const s=document.documentElement.style;s.setProperty('--territory-top-inset','84px');s.setProperty('--territory-bottom-inset','24px')}")
+   p.locator('.cx-cloud-progress button').first.click(); back=button(p,'← В бой','← To battle',lang)
+   p.wait_for_timeout(250); p.screenshot(path=str(OUT/f'{lang}-{width}-fullscreen.png'),animations='disabled')
+   box=back.bounding_box(); assert box['y']>=84,box
+   panel=p.locator('.cx-panel').bounding_box(); nav=p.locator('.cx-native-nav').bounding_box()
+   assert panel['y']==0 and panel['y']+panel['height']<=nav['y']+1,(panel,nav)
+   back.click()
+   p.evaluate("()=>{const s=document.documentElement.style;s.removeProperty('--territory-top-inset');s.removeProperty('--territory-bottom-inset')}")
    if width==320:
     p.set_viewport_size({'width':320,'height':568})
     assert p.evaluate('document.documentElement.scrollWidth<=innerWidth')
