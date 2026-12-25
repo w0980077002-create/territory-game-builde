@@ -1066,8 +1066,8 @@ try {
   // A failing op cannot roll back the next independent eligible war.
   const bad=id(546),good=id(547); await openNew(bad); await openNew(good,TC,'lab_auto_c');
   await due(bad); await due(good);
-  await admin.query(`CREATE FUNCTION territory_clan_land_lab.fixture_fail_one() RETURNS trigger LANGUAGE plpgsql AS $
-    BEGIN IF NEW.operation_id='${bad}'::uuid AND NEW.state='bound' THEN RAISE EXCEPTION 'fixture_failure'; END IF; RETURN NEW; END $;
+  await admin.query(`CREATE FUNCTION territory_clan_land_lab.fixture_fail_one() RETURNS trigger LANGUAGE plpgsql AS $fixture$
+    BEGIN IF NEW.operation_id='${bad}'::uuid AND NEW.state='bound' THEN RAISE EXCEPTION 'fixture_failure'; END IF; RETURN NEW; END $fixture$;
     CREATE TRIGGER fixture_fail_one BEFORE UPDATE ON territory_clan_land_lab.contests FOR EACH ROW EXECUTE FUNCTION territory_clan_land_lab.fixture_fail_one()`);
   const beforeError=await warCount(), errors=await batch(2);
   assert.equal(errors.find(x=>x.operation_id===bad).state,'error');
