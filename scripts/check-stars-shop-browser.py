@@ -166,6 +166,66 @@ with sync_playwright() as p:
             assert pack(page).is_enabled() and page.get_by_role('status').count() == 0, 'an abandoned invoice does not lock the shop'
         close(page)
 
+    def run(page, seconds):
+        for _ in range(seconds * 2):
+            page.clock.run_for(500)
+            page.evaluate('0')
+
+    def restart(page, state):  # the game was closed with the invoice open and started again
+        page.add_init_script('addEventListener("DOMContentLoaded",()=>{window.__states=%s})' % state)
+        page.reload()
+        page.locator('.stars-terms').wait_for()
+
+    page = shelf(browser)  # the order expired while the panel was closed
+    assert WAIT['ru'] in buy(page, ['pending'], 'pending')
+    page.evaluate('window.__open(false)')
+    page.clock.fast_forward('01:01:00')
+    page.evaluate('window.__open(true)')
+    run(page, 1)
+    assert pack(page).is_enabled() and page.get_by_role('status').count() == 0
+    close(page)
+
+    page = shelf(browser)  # no connection after a restart proves nothing about the payment
+    start(page, 'window.__hold=true')
+    restart(page, '["offline"]')
+    run(page, 40)
+    assert pack(page).is_disabled()
+    page.evaluate('window.__states=["paid"]')
+    assert PAID['ru'] in settle(page)
+    close(page)
+
+    page = shelf(browser)  # a disputed payment stays known when a request is lost
+    start(page, 'window.__hold=true')
+    restart(page, '["review"]')
+    run(page, 20)
+    page.evaluate('window.__states=["offline"]')
+    run(page, 40)
+    assert WAIT['ru'] in page.get_by_role('status').inner_text() and pack(page).is_disabled()
+    close(page)
+
+    page = shelf(browser)  # a very late receipt is still reported and the shop was not locked
+    start(page, 'window.__hold=true')
+    restart(page, '["pending"]')
+    run(page, 40)
+    assert pack(page).is_enabled()
+    page.evaluate('window.__states=["paid"]')
+    toggle(page)
+    assert PAID['ru'] in settle(page, 2)
+    close(page)
+
+    page = shelf(browser)  # Telegram never answers, the server does
+    start(page, 'window.__hold=true;window.__states=["pending","pending","paid"]')
+    assert PAID['ru'] in settle(page) and pack(page).is_enabled()
+    page.evaluate('window.__done("cancelled")')
+    run(page, 1)
+    assert PAID['ru'] in page.get_by_role('status').inner_text(), 'a late answer does not undo the result'
+    # The finished order's checks never touch the next one.
+    page.evaluate('window.__states=["pending"]')
+    pack(page).tap()
+    run(page, 40)
+    assert opened(page) == 2 and pack(page).is_disabled()
+    close(page)
+
     page = shelf(browser, 'ru', 320, '&cave')
     assert PAID['ru'] in buy(page, ['paid']) and page.evaluate('window.__refresh') == 1
     page.evaluate('window.__paused=true;window.__open(false)')

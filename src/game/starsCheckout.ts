@@ -8,8 +8,11 @@ import { getTelegramUser } from './telegram';
  */
 export type CheckoutMode = 'idle' | 'terms' | 'opening' | 'checking' | 'paid' | 'pending' | 'review' | 'refunded' | 'failed';
 type Checkout = { mode: CheckoutMode; gained: number };
-/** `confirmed`: Telegram reported the payment. An unconfirmed order never blocks the shop after a short check. */
-type Order = { orderId: string; darkStones: number; confirmed: boolean; until: number };
+/**
+ * `confirmed`: Telegram or the server reported a payment. `quiet`: the server answered that an unconfirmed
+ * order is unpaid, so it no longer blocks the shop, but a late receipt is still looked for until `until`.
+ */
+type Order = { orderId: string; darkStones: number; confirmed: boolean; quiet?: boolean; until: number };
 
 const MINUTE = 60_000;
 const FIRST_CHECKS = [0, 1000, 2000, 4000, 8000];
@@ -53,19 +56,23 @@ async function track() {
     if (!panels.size || mine !== run) return;
     const order = openOrder();
     if (!order) return checkoutBusy(checkout.mode) ? show('idle') : undefined;
-    const state = await starsStatus(order.orderId).catch(() => 'pending' as const);
+    const state = await starsStatus(order.orderId).catch(() => 'offline' as const);
     // Another check has already settled this order.
     if (current?.orderId !== order.orderId) return;
     if (state === 'paid' || state === 'refunded') {
+      run++;
       if (state === 'paid') captureGameEvent('territory_stars_checkout', { mode: 'stars-pack', outcome: 'success' });
       remember(null);
       return show(state, order.darkStones);
     }
     if (mine !== run) return;
-    if (state === 'review') show('review');
-    else if (check >= FIRST_CHECKS.length - 1) {
-      if (!order.confirmed) { remember(null); return show('idle'); }
-      show('pending');
+    if (state === 'review') {
+      if (!order.confirmed) remember({ ...order, confirmed: true, quiet: false, until: Date.now() + 24 * 60 * MINUTE });
+      show('review');
+    } else if (check >= FIRST_CHECKS.length - 1 && checkout.mode !== 'opening' && !order.quiet) {
+      if (order.confirmed) show(checkout.mode === 'review' && state === 'offline' ? 'review' : 'pending');
+      // Only a real answer proves that the invoice was abandoned; a lost connection proves nothing.
+      else if (state !== 'offline') { remember({ ...order, quiet: true }); show('idle'); }
     }
   }
 }
@@ -75,10 +82,12 @@ export const checkoutBusy = (mode: CheckoutMode) => mode === 'opening' || mode =
 
 export function openCheckoutPanel(update: () => void) {
   panels.add(update);
-  if (checkout.mode !== 'opening' && openOrder()) {
-    if (!checkoutBusy(checkout.mode)) show('checking');
+  const known = current !== null;
+  const order = openOrder();
+  if (order) {
+    if (!order.quiet && !checkoutBusy(checkout.mode)) show('checking');
     void track();
-  }
+  } else if (checkoutBusy(checkout.mode) && (known || checkout.mode !== 'opening')) show('idle'); // The order expired.
   return () => {
     panels.delete(update);
     // A result already seen is not repeated; one that arrives after closing waits for the next panel.
@@ -93,14 +102,20 @@ export const askForTerms = (missing: boolean) => {
 export async function buyStars(item: StarsItem) {
   const app = window.Telegram?.WebApp;
   if (!app?.openInvoice || checkoutBusy(checkout.mode)) return;
-  if (openOrder()) { show('checking'); return void track(); }
+  const earlier = openOrder();
+  if (earlier && !earlier.quiet) { show('checking'); return void track(); }
+  run++;
   show('opening');
   try {
     const { orderId, invoiceLink } = await starsInvoice(item.sku, crypto.randomUUID());
     // Saved before the invoice opens: the game may be closed right after the payment.
     remember({ orderId, darkStones: item.darkStones, confirmed: false, until: Date.now() + 30 * MINUTE });
+    // Telegram may never answer, so the server is asked meanwhile.
+    void track();
     const outcome = await new Promise<string>(resolve => app.openInvoice!(invoiceLink, resolve));
+    if (current?.orderId !== orderId || current.confirmed) return; // Already settled by the server.
     if (outcome === 'cancelled' || outcome === 'failed') {
+      run++;
       remember(null);
       if (outcome === 'failed') captureGameEvent('territory_stars_checkout', { mode: 'stars-pack', outcome: 'error' });
       return show(outcome === 'failed' ? 'failed' : 'idle');
