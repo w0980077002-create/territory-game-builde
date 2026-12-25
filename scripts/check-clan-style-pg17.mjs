@@ -107,7 +107,30 @@ try{
  assert.equal(final.items.find(i=>i.sku==='banner_sun').owned,false);
  assert.deepEqual(await q(admin,'SELECT * FROM public.players ORDER BY id'),stablePlayers);
  assert.deepEqual(await q(admin,'SELECT * FROM public.clans ORDER BY id'),stableClans);
- console.log('PG17 PASS: concurrent same-SKU orders, CAS replay, cross-clan charge uniqueness, refund vs selection and no live writes');
+ // Receipt-first vs replacement-first after expiry, both serialized by the clan row.
+ const lateFirst=(await actor(first,'authenticated',a,'create_order',[randomUUID(),'banner_sun'])).value;
+ assert.equal((await actor(first,'service_role',null,'precheckout',[lateFirst.order_id,11,'XTR',100])).value,true);
+ await q(admin,`UPDATE ${lab}.orders SET expires_at=clock_timestamp()-interval '1 minute' WHERE id=$1`,[lateFirst.order_id]);
+ await begin(first,'service_role',null);
+ assert.equal(await call(first,'fulfill',[lateFirst.order_id,11,'XTR',100,'late-first-charge']),'paid');
+ next=actor(second,'authenticated',a,'create_order',[randomUUID(),'banner_sun']);
+ await waitLock();await first.query('COMMIT');
+ failed(await next,/style_order_exists/);
+ assert.equal((await q(admin,`SELECT count(*)::int n FROM ${lab}.orders WHERE clan_id=$1 AND sku='banner_sun' AND state='paid'`,[ca]))[0].n,1);
+ const oldB=(await actor(first,'authenticated',b,'create_order',[randomUUID(),'capital_citadel'])).value;
+ assert.equal((await actor(first,'service_role',null,'precheckout',[oldB.order_id,22,'XTR',200])).value,true);
+ await q(admin,`UPDATE ${lab}.orders SET expires_at=clock_timestamp()-interval '1 minute' WHERE id=$1`,[oldB.order_id]);
+ await begin(first,'authenticated',b);
+ const newB=await call(first,'create_order',[randomUUID(),'capital_citadel']);
+ assert.notEqual(newB.order_id,oldB.order_id);
+ next=actor(second,'service_role',null,'fulfill',[oldB.order_id,22,'XTR',200,'replacement-first-charge']);
+ await waitLock();await first.query('COMMIT');
+ assert.equal((await next).value,'review');
+ assert.equal((await q(admin,`SELECT count(*)::int n FROM ${lab}.orders WHERE clan_id=$1 AND sku='capital_citadel' AND state='paid'`,[cb]))[0].n,0);
+ assert.equal((await actor(first,'service_role',null,'precheckout',[newB.order_id,22,'XTR',200])).value,false);
+ assert.deepEqual(await q(admin,'SELECT * FROM public.players ORDER BY id'),stablePlayers);
+ assert.deepEqual(await q(admin,'SELECT * FROM public.clans ORDER BY id'),stableClans);
+ console.log('PG17 PASS: concurrent same-SKU orders, CAS replay, cross-clan charge uniqueness, refund vs selection, late receipt vs replacement and no live writes');
 
  // Real legacy ledger + bridge in the SAME PG17 database, not a mocked charge table.
  await admin.query('CREATE SCHEMA territory_private; GRANT USAGE ON SCHEMA territory_private TO authenticated,service_role');

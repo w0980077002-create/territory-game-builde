@@ -120,10 +120,17 @@ try{
   assert.equal((await catalog()).sales_enabled,false);
   assert.equal((await invoice('capital_citadel')).status,503);
  }
+ // Telegram already approved/paid; a 503 can delay the trusted webhook past the reservation.
+ const beforeLateReview=(await q(`SELECT count(*)::int n FROM ${lab}.payment_review`))[0].n;
  assert.equal((await payment(p,11,100,'style-charge',routeOff)).status,503);
+ await db.query(`UPDATE ${lab}.orders SET expires_at=clock_timestamp()-interval '1 minute' WHERE id=$1`,[st.body.orderId]);
+ assert.equal((await q(`SELECT state,charge FROM ${lab}.orders WHERE id=$1`,[st.body.orderId]))[0].state,'approved');
+ assert.equal((await catalog()).items.find(i=>i.sku==='banner_sun').owned,false);
  assert.equal((await payment(p,11,100,'style-charge',salesOff)).status,200);
+ assert.equal((await q(`SELECT count(*)::int n FROM ${lab}.payment_review`))[0].n,beforeLateReview);
  assert.equal((await payment(p,11,100,'style-charge',salesOff)).status,200);
  assert.equal(await status(st.body.orderId),'paid');
+ assert.equal((await q(`SELECT count(*)::int n FROM ${lab}.orders WHERE clan_id=$1 AND sku='banner_sun' AND state='paid'`,[ca]))[0].n,1);
  if(release)await apply('territory_clan_style_release_enable_v1.sql');
  assert.equal((await catalog()).items.find(i=>i.sku==='banner_sun').owned,true);
  assert.equal((await catalog(b)).items.find(i=>i.sku==='banner_sun').owned,false);

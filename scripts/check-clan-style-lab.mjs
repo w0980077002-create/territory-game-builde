@@ -76,6 +76,9 @@ try{
  assert.equal(await pre(buy.order_id,11,100),true);
  await db.exec(`UPDATE ${lab}.settings SET sales_enabled=false`);
  assert.equal(await pre(buy.order_id,11,100),false);
+ // The approved receipt remains deliverable after expiry while no replacement exists.
+ await db.query(`UPDATE ${lab}.orders SET expires_at=clock_timestamp()-interval '1 minute' WHERE id=$1`,[buy.order_id]);
+ assert.equal((await q(`SELECT state FROM ${lab}.orders WHERE id=$1`,[buy.order_id]))[0].state,'approved');
  await denied(settle(buy.order_id,22,100,'charge1'),/style_receipt_mismatch/);
  assert.equal(await settle(buy.order_id,11,100,'charge1'),'paid');
  assert.equal(await settle(buy.order_id,11,100,'charge1'),'paid');

@@ -169,8 +169,12 @@ BEGIN
  IF EXISTS(SELECT 1 FROM territory_clan_style_v1.orders WHERE charge=p_charge) THEN RAISE EXCEPTION 'style_charge_reused'; END IF;
  next_state:='review';
  -- Delivery continues when sales close, but never gives an entitlement on
- -- unapproved/mismatched/abandoned orders. Review must reconcile/refund off-line.
- IF o.state='approved' AND o.expires_at>clock_timestamp() AND EXISTS(SELECT 1 FROM public.clans cl JOIN public.clan_members m ON m.clan_id=cl.id
+ -- unapproved/mismatched/superseded orders. Review must reconcile/refund off-line.
+ -- The reservation deadline gates new pre-checkout/order attempts, not delivery
+ -- of an already approved receipt. create_order expires the old row under the
+ -- same clan lock before a replacement can exist. Delayed webhook retries on an
+ -- unsuperseded approved order therefore retain the right to settle exactly once.
+ IF o.state='approved' AND EXISTS(SELECT 1 FROM public.clans cl JOIN public.clan_members m ON m.clan_id=cl.id
  JOIN public.players p ON p.id=m.player_id WHERE cl.id=c AND m.player_id=o.payer AND m.role IN('leader','deputy') AND NOT p.banned AND p.telegram_id=o.telegram_id FOR UPDATE OF m NOWAIT)
  AND NOT EXISTS(SELECT 1 FROM territory_clan_style_v1.orders WHERE clan_id=c AND sku=o.sku AND id<>o.id AND state IN('paid','review')) THEN next_state:='paid'; END IF;
  -- Late receipts on expired orders are recorded as review even while a
