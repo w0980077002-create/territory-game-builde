@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {PGlite} from '@electric-sql/pglite';
 import {build} from 'esbuild';
+import {inspectClanStyleCharge} from './clan-style-review-report.mjs';
 const entry=new URL('../supabase/functions/territory-stars/handler.ts',import.meta.url);
 const {outputFiles}=await build({entryPoints:[entry.pathname],write:false,format:'esm',bundle:true});
 const {createStarsHandler}=await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].contents).toString('base64'));
@@ -169,7 +170,61 @@ try{
  assert.ok((await q(`SELECT count(*)::int n FROM ${lab}.payment_review`))[0].n>=5);
  assert.equal((await refund(lp,11,150,'stone-charge')).status,200);
  assert.equal((await q('SELECT state FROM territory_private.stars_orders_v1 WHERE id=$1',[stone.body.orderId]))[0].state,'refunded');
+ // Support report: no grants, no real data, no mutation, no payment RPC calls.
+ const probe=charge=>inspectClanStyleCharge(db,lab,charge);
+ // A clean isolated receipt serves as a control; diagnostics never issue or refund.
+ const clean=await invoice('banner_sun',b);assert.equal(clean.status,200);
+ const cleanPayload=payload();assert.equal(await pre(cleanPayload,22,100),true);
+ assert.equal((await payment(cleanPayload,22,100,'support-clean')).status,200);
+ assert.equal((await probe('support-clean')).classification,'ledger_paid');
+ assert.equal((await refund(cleanPayload,22,100,'support-clean')).status,200);
+ assert.equal((await probe('support-clean')).classification,'ledger_refunded');
+ const fixtureSnapshot=async()=>({
+  style:await q(`SELECT * FROM ${lab}.orders ORDER BY id`),
+  review:await q(`SELECT * FROM ${lab}.payment_review ORDER BY kind,charge,payload,reason`),
+  legacy:await q('SELECT * FROM territory_private.stars_orders_v1 ORDER BY id'),
+  unmatched:await q('SELECT * FROM territory_private.stars_unmatched_v1 ORDER BY charge_id'),
+  balances:await q('SELECT * FROM territory_private.dark_stones_v1')
+ });
+ const savedBefore=await fixtureSnapshot(),callsBefore=calls.length,tgBefore=tg.length;
+ await db.exec('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+ try{
+  const disputed=await probe('abandoned-late');
+  assert.equal(disputed.classification,'manual_review');
+  assert.equal(disputed.style_state,'review');
+  assert.ok(disputed.payment_reviews>=1);
+  const crossStyle=await probe('style-charge');
+  assert.equal(crossStyle.classification,'manual_review');
+  assert.equal(crossStyle.style_state,'refunded');
+  assert.equal(crossStyle.cross_product_review,true);
+  assert.equal(crossStyle.other_legacy_order,true);
+  const crossLegacy=await probe('stone-charge');
+  assert.equal(crossLegacy.classification,'manual_review');
+  assert.equal(crossLegacy.legacy_state,'refunded');
+  assert.equal(crossLegacy.other_style_order,true);
+  const refundFirst=await probe('early-refund');
+  assert.equal(refundFirst.classification,'manual_review');
+  assert.ok(refundFirst.refund_reviews>0);
+  const orphan=await probe('unknown-order');
+  assert.equal(orphan.classification,'manual_review');
+  assert.equal(orphan.style_state,null);
+  assert.equal((await probe('no-such-receipt')).classification,'no_evidence');
+  for(const result of [disputed,crossStyle,crossLegacy,refundFirst,orphan]){
+   assert.equal(result.action,'none');
+   assert.ok(!Object.keys(result).some(key=>['charge','payload','telegram_id','amount','id','payer','clan_id'].includes(key)));
+  }
+ }finally{await db.exec('ROLLBACK');}
+ // Read-only branch does not open a new RPC or access any ledger for API roles.
+ for(const role of ['anon','authenticated','service_role']){
+  await db.exec('SET ROLE '+role);
+  try{await assert.rejects(probe('early-refund'),/permission denied/);}
+  finally{await db.exec('RESET ROLE');}
+ }
+ await assert.rejects(inspectClanStyleCharge(db,'untrusted_schema','receipt'),/Unsupported/);
+ await assert.rejects(probe(''),/Invalid receipt/);
+ assert.deepEqual(await fixtureSnapshot(),savedBefore);
+ assert.equal(calls.length,callsBefore);assert.equal(tg.length,tgBefore);
  assert.deepEqual(await q('SELECT * FROM public.players ORDER BY id'),players);
  assert.deepEqual(await q('SELECT * FROM public.clans ORDER BY id'),clans);
- console.log((release?'Production release candidate':'Clan Stars bridge')+' PASS: HTTP+SQL, disabled paths, query binding, legacy/appearance charge isolation, durable review, out-of-order refund and no legacy player/clan changes');
+ console.log((release?'Production release candidate':'Clan Stars bridge')+' PASS: HTTP+SQL, disabled paths, query binding, legacy/appearance charge isolation, durable review, read-only support, out-of-order refund and no legacy player/clan changes');
 }finally{await db.close();}
