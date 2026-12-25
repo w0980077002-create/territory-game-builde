@@ -202,6 +202,10 @@
 .cv-wing-card{padding:8px;border:1px solid #b98b4c;border-radius:9px;background:#251a17;display:grid;gap:4px}.cv-wing-card small{font-size:10px;color:#c7b899}.cv-wing-card button{display:flex;flex-direction:column;align-items:center;justify-content:center}.cv-wing-card button[aria-pressed=true]{border-color:#ffd58a;background:#75532b}.cv-doll-hero>.cv-test-wings{position:absolute;width:150%;max-width:none;left:-25%;top:14%;height:62%;object-fit:contain;z-index:0;pointer-events:none}.cv-doll-figure{position:relative;z-index:1}
 
 @keyframes cx-result-reveal{from{opacity:0}to{opacity:1}}
+/* The panel is absolute, so it ignores the padding of the focused screen: keep its
+   heading below Telegram's own fullscreen buttons and its end above the game menu. */
+.cx-focus .cx-panel{margin-bottom:var(--territory-bottom-inset,0px)}
+.cx-focus .cx-panel-heading{padding-top:calc(6px + max(env(safe-area-inset-top,0px),var(--territory-top-inset,0px)))}
 @keyframes cx-panel-in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
 @keyframes cx-pulse{50%{opacity:.55}}
 @keyframes cx-glow{50%{box-shadow:0 4px 0 #7a4e1c,0 0 22px #ffd98acc}}
