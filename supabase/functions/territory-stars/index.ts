@@ -9,6 +9,7 @@ const backend = () => createClient(url, service, { auth: { persistSession: false
 const caller = (bearer: string) => createClient(url, anon, { global: { headers: { Authorization: `Bearer ${bearer}` } }, auth: { persistSession: false, autoRefreshToken: false } });
 const handler = createStarsHandler({
   webhookSecret: secret,
+  webhookUrl: `${url}/functions/v1/territory-stars/webhook`,
   newPurchasesEnabled: Deno.env.get('TERRITORY_STARS_ENABLED') === 'true',
   async authenticate(bearer) { const { data, error } = await caller(bearer).auth.getUser(bearer); return !error && !!data.user; },
   async callerRpc(bearer, name, args) { const { data, error } = await caller(bearer).rpc(name, args); if (error) throw error; return data; },

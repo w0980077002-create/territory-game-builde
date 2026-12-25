@@ -15,14 +15,14 @@
    - `TERRITORY_STARS_WEBHOOK_SECRET` — 32–256 символов `A-Za-z0-9_-`.
 
    Продажи остаются выключенными, пока не задан `TERRITORY_STARS_ENABLED=true` и не включены позиции каталога. Команды работают и без этого.
-3. Перед заменой webhook проверить, не занят ли он: `getWebhookInfo` должен вернуть пустой `url`.
-4. Зарегистрировать webhook:
+3. Подключить бота. Токен и секрет вводить не нужно, сервер берёт их сам:
 
 ```
-curl -s "https://api.telegram.org/bot<TOKEN>/setWebhook" \
-  -d url=https://wmyrdpbwlkzsktnhookx.supabase.co/functions/v1/territory-stars/webhook \
-  -d secret_token=<TERRITORY_STARS_WEBHOOK_SECRET> \
-  -d 'allowed_updates=["message","pre_checkout_query"]'
+curl -s -X POST https://wmyrdpbwlkzsktnhookx.supabase.co/functions/v1/territory-stars \
+  -H 'content-type: application/json' -d '{"action":"connect_bot"}'
 ```
 
-5. Проверка: отправить боту `/start` — придёт приветствие с кнопкой «Играть».
+   - `{"webhook":"connected"}` — подключён. После смены токена или секрета вызвать ещё раз.
+   - `{"webhook":"occupied"}` — webhook занят другим сервисом, он не заменён. Сначала выяснить, чей он.
+   - `503` — Telegram отказал. Повторить через минуту.
+4. Проверка: отправить боту `/start` — придёт приветствие с кнопкой «Играть».
