@@ -4,6 +4,8 @@ export interface StarsDependencies {
   webhookSecret: string;
   /** The only address `connect_bot` may register with Telegram. */
   webhookUrl: string;
+  /** The project's own retired bot handler: the only other address `connect_bot` may take over from. */
+  retiredWebhookUrl: string;
   /** Explicit opt-in for issuing invoices; receipt delivery remains available when sales pause. */
   newPurchasesEnabled: boolean;
   authenticate(bearer: string): Promise<boolean>;
@@ -44,7 +46,9 @@ async function boundedBody(request: Request): Promise<string> {
     return text + decoder.decode();
   } finally { reader.releaseLock(); }
 }
-type BotConnection = { webhook: 'connected' | 'occupied' };
+type BotConnection = { webhook: 'connected' } | { webhook: 'occupied'; host: string };
+/** Only the host is reported: the path of a webhook may hold a secret. */
+const hostOf = (url: string) => { try { return new URL(url).host; } catch { return 'unknown'; } };
 /**
  * Registers the payment webhook from the server, so nobody has to handle the bot token by hand. Safe to call by anyone:
  * the address and the secret are fixed, a webhook of another service is never replaced, and Telegram is asked at most once a minute.
@@ -54,7 +58,7 @@ function createBotConnection(deps: StarsDependencies) {
   const connect = async (): Promise<BotConnection> => {
     const info = object(await deps.telegram('getWebhookInfo', {}));
     if (typeof info?.url !== 'string') throw new Error('webhook_unknown');
-    if (info.url !== '' && info.url !== deps.webhookUrl) return { webhook: 'occupied' };
+    if (!['', deps.webhookUrl, deps.retiredWebhookUrl].includes(info.url)) return { webhook: 'occupied', host: hostOf(info.url) };
     if (await deps.telegram('setWebhook', { url: deps.webhookUrl, secret_token: deps.webhookSecret,
       allowed_updates: ['message', 'pre_checkout_query'] }) !== true) throw new Error('webhook_refused');
     const after = object(await deps.telegram('getWebhookInfo', {}));

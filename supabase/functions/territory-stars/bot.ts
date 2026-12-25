@@ -55,7 +55,7 @@ export function createBotCommands(telegram: Telegram) {
         chat_id: chat.id, text, parse_mode: 'HTML', link_preview_options: { is_disabled: true },
         reply_markup: { inline_keyboard: [[button]] },
       });
-      if (command === 'start') {
+      if (command === 'start' || command === 'game') {
         const referral = argument && REFERRAL.test(argument) ? argument : null;
         const link = `https://t.me/${await botUsername()}?startapp=${referral ?? 'bot'}`;
         await send(t.start + (referral ? t.invited : ''), { text: t.play, url: link });
