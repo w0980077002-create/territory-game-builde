@@ -6,7 +6,7 @@
  */
 import { caveBoss } from '../../../game/cavePreviewWorld/catalog';
 import { MOVE_COLORS } from './combatVfx';
-import type { Effect, Enemy, World } from '../../../game/cavePreviewWorld/engine';
+import { bossWindup, type Effect, type Enemy, type World } from '../../../game/cavePreviewWorld/engine';
 import { burst, clamp01, comicText, easeBack, easeOut, hash, light, pool, silhouette, starPath, window01, type Ctx } from './kit';
 
 export const PHASE_COLORS = ['#ffc574', '#cf96ff', '#ff6e81'];
@@ -207,7 +207,7 @@ export function bossPresence(c: Ctx, w: World, boss: Enemy, img: HTMLImageElemen
 /** Extra danger read for an incoming boss attack, on top of the existing ring. */
 export function telegraphFx(c: Ctx, w: World, boss: Enemy, heroX: number, y: number, scale: number, reduced: boolean, low: boolean) {
   if (boss.hp <= 0 || boss.impact <= w.time) return;
-  const total = boss.heavy ? 1.45 : .95, k = clamp01(1 - (boss.impact - w.time) / total), color = boss.move ? MOVE_COLORS[boss.move] : PHASE_COLORS[w.bossPhase - 1] ?? PHASE_COLORS[0];
+  const total = bossWindup(boss), k = clamp01(1 - (boss.impact - w.time) / total), color = boss.move ? MOVE_COLORS[boss.move] : PHASE_COLORS[w.bossPhase - 1] ?? PHASE_COLORS[0];
   const radius = (boss.heavy ? 91 : 63) * scale, zx = heroX + 6 * scale;
   c.save();
   pool(c, color, zx, y + 2, radius * 1.25, 17 * scale * 1.25, .25 + k * .45);
@@ -300,7 +300,7 @@ export function bossScreen(c: Ctx, w: World, memory: StageMemory, h: number, en:
     }
     // Heavy attack closing in: the edges of the screen take the phase colour.
     if (boss.heavy && boss.impact > w.time) {
-      const k = clamp01(1 - (boss.impact - w.time) / 1.45), pulse = reduced ? 1 : .7 + .3 * Math.sin(w.time * 20), tone = boss.move ? MOVE_COLORS[boss.move] : color;
+      const k = clamp01(1 - (boss.impact - w.time) / bossWindup(boss)), pulse = reduced ? 1 : .7 + .3 * Math.sin(w.time * 20), tone = boss.move ? MOVE_COLORS[boss.move] : color;
       const edge = c.createRadialGradient(215, h * .55, h * .32, 215, h * .55, h * .78); edge.addColorStop(0, tone + '00'); edge.addColorStop(1, tone);
       c.globalAlpha = k * .34 * pulse; c.fillStyle = edge; c.fillRect(0, 0, 430, h); c.globalAlpha = 1;
     }

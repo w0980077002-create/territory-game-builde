@@ -48,8 +48,8 @@ export function decodeCheckpoint(raw: string): Checkpoint | null {
       && ['shardling', 'moth', 'eel', 'boss'].includes(String(e.species)) && poses.includes(String(e.pose))
       && ['id', 'worldX', 'hp', 'maxHp', 'poseUntil', 'ready', 'impact', 'deathAt', 'lane', 'attacks'].every(key => finite(e[key]))
       && Number(e.hp) >= 0 && Number(e.hp) <= Number(e.maxHp) && Number(e.maxHp) > 0 && typeof e.heavy === 'boolean'
-      && (e.move === undefined || e.move === 'shove' || e.move === 'breaker')
-      && ['elite', 'reacted', 'feint'].every(key => e[key] === undefined || typeof e[key] === 'boolean')
+      && (e.move === undefined || ['shove', 'breaker', 'echo', 'channel'].includes(String(e.move)))
+      && ['elite', 'reacted', 'feint', 'echoed'].every(key => e[key] === undefined || typeof e[key] === 'boolean')
       && ['openUntil', 'hopUntil', 'braceUntil', 'braceReady', 'struck'].every(key => e[key] === undefined || finite(e[key])))) return null;
     if (!Array.isArray(w.effects) || w.effects.length > 256 || !w.effects.every(e => record(e)
       && finite(e.x) && finite(e.lane) && finite(e.born) && typeof e.text === 'string' && e.text.length < 120
