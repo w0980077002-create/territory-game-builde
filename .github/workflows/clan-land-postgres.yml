@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'supabase/staged/territory_clan_land_lab.sql'
+      - 'supabase/staged/territory_clan_land_deadline_lab.sql'
       - 'supabase/staged/territory_clan_expansion_lab.sql'
       - 'supabase/staged/territory_clan_allied_matchmaking_lab.sql'
       - 'supabase/staged/territory_clan_style_lab.sql'

@@ -158,6 +158,9 @@ CREATE TABLE territory_clan_land_lab.contests (
   state text NOT NULL CHECK (state IN ('pending','bound','expired','settled','cancelled')),
   accepted_by uuid,
   accepted_at timestamptz,
+  started_by_deadline boolean NOT NULL DEFAULT false,
+  next_attempt_at timestamptz,
+  start_block_reason text CHECK (start_block_reason IN ('land_match_busy','land_rating_mismatch','land_not_contestable','land_stale_revision','land_protected','land_allied','land_permission','land_start_window_closed')),
   war_id bigint UNIQUE,
   war_started_at timestamptz,
   war_ends_at timestamptz,
@@ -169,7 +172,8 @@ CREATE TABLE territory_clan_land_lab.contests (
   CHECK (attacker_clan_id <> defender_clan_id),
   CHECK ((accepted_by IS NULL) = (accepted_at IS NULL)),
   CHECK ((war_id IS NULL AND war_started_at IS NULL AND war_ends_at IS NULL)
-    OR (war_id IS NOT NULL AND war_started_at IS NOT NULL AND war_ends_at IS NOT NULL AND war_ends_at > war_started_at AND accepted_at IS NOT NULL)),
+    OR (war_id IS NOT NULL AND war_started_at IS NOT NULL AND war_ends_at IS NOT NULL AND war_ends_at > war_started_at AND (accepted_at IS NOT NULL OR started_by_deadline))),
+  CHECK (NOT started_by_deadline OR (war_id IS NOT NULL AND war_started_at >= expires_at)),
   CHECK ((state IN ('bound','settled') AND war_id IS NOT NULL) OR state = 'cancelled'
     OR (state IN ('pending','expired') AND war_id IS NULL)),
   CHECK ((state = 'settled' AND outcome IN ('captured','defended','draw','stale','orphan') AND finished_at IS NOT NULL AND result_revision IS NOT NULL)
