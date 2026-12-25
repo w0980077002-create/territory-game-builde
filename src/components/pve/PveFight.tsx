@@ -840,6 +840,7 @@ export function PveFight({ userId, enemy, kind, onExit, onNext, onQuests, onEqui
                     scale={1.22}
                     alive={hero.hp > 0}
                     won={false}
+                    comic={kind !== 'trial'}
                     strike={strike}
                     combatSpeed={busy || outcome ? roundSpeed : speed}
                     idleSeconds={3.1}
@@ -859,6 +860,7 @@ export function PveFight({ userId, enemy, kind, onExit, onNext, onQuests, onEqui
                   scale={activeEnemy.isBoss ? 1.07 : 1.1}
                   alive={foe.hp > 0}
                   won={false}
+                  comic={kind !== 'trial'}
                   strike={strike}
                   combatSpeed={busy || outcome ? roundSpeed : speed}
                   idleSeconds={2.8}
