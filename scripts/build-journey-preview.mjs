@@ -16,7 +16,9 @@ import {useGame} from './src/game/actions';
 import {createInitialGame, generateChapter, getComputedStats, PVE_STONE_COST} from './src/game/engine';
 
 const seed=createInitialGame();
-if(location.search==='?boss') seed.chapterWins=5;
+if(location.search.startsWith('?boss')) seed.chapterWins=5;
+if(location.search==='?boss-auto') seed.settings.auto=true;
+window.__journeyState=()=>useGame.get();
 const firstSession=location.search==='?first-session';
 if(firstSession){
   window.__journey=()=>{

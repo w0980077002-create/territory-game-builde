@@ -382,6 +382,18 @@ export function BattleScreen({ userId, view, onView, autoStart, onAutoStartHandl
                   : 'Не хватает боевых камней. Загляни в лавку перед следующим боем.'}
               </p>
             )}
+            {/* New heroes lose about 95% of first-boss fights on auto and win them by hand. */}
+            {nextIndex === chapter.enemies.length && chapter.number <= 2 && state.settings.auto && (
+              <div data-testid="boss-auto-warning" role="note" className="mt-2 rounded-lg border border-emerald-300/50 bg-black/35 px-2.5 py-2 text-xs leading-snug text-amber-50">
+                {language === 'en'
+                  ? 'Auto-battle is on and strikes at random: it often loses to a boss. Fight yourself and you will see where the boss will hit.'
+                  : 'Включён автобой: он бьёт наугад и часто проигрывает боссу. В своём бою видно, куда ударит босс.'}
+                <button type="button" onClick={() => useGame.set(s => ({ ...s, settings: { ...s.settings, auto: false } }))}
+                  className="mt-2 min-h-11 w-full rounded-lg border border-emerald-200/80 bg-emerald-700 px-3 font-black text-white active:scale-[.99]">
+                  {language === 'en' ? 'Turn auto-battle off' : 'Выключить автобой'}
+                </button>
+              </div>
+            )}
             <button type="button" data-testid="campaign-next-fight" onClick={() => {
               if (state.battleStones < PVE_STONE_COST && !caveRecoveryNeeded) {
                 onShop();

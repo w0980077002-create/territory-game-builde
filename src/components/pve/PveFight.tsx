@@ -746,8 +746,8 @@ export function PveFight({ userId, enemy, kind, onExit, onNext, onQuests, onEqui
 
       {firstFightHelp && !outcome && !auto && <p className="rounded-xl border border-amber-400/40 bg-amber-950/50 px-3 py-2 text-xs leading-relaxed text-amber-100" role="note">
         {language === 'en'
-          ? 'Choose 2 defense zones on the left and 1 attack zone on the right, then press STRIKE. You can also turn on auto-battle.'
-          : 'Слева выбери 2 зоны защиты, справа — 1 зону удара, затем нажми «УДАР». Можно включить автобой.'}
+          ? 'Choose 2 defense zones on the left and 1 attack zone on the right, then press STRIKE. “Guard” below shows what the enemy covers: tap it to pick an open zone.'
+          : 'Слева выбери 2 зоны защиты, справа — 1 зону удара, затем нажми «УДАР». «Щит» внизу показывает, что закрыл враг: нажми на него, и удар встанет в открытую зону.'}
       </p>}
 
       <div className="relative rounded-2xl overflow-hidden border border-white/10 shadow-xl shadow-black/40">
