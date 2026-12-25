@@ -139,10 +139,13 @@ export function createStarsHandler(deps: StarsDependencies) {
         if (message) await botCommand(message);
         return reply({ ok: true });
       }
-      if (body.action === 'connect_bot') return reply(await connectBot());
+      if (body.action === 'connect_bot') return reply({ ...await connectBot(), sales: deps.newPurchasesEnabled ? 'catalog' : 'paused' });
       const bearer = request.headers.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1];
       if (!bearer || !await deps.authenticate(bearer)) return reply({ error: 'auth_required' }, 401);
-      if (body.action === 'catalog') return reply(await deps.callerRpc(bearer, 'territory_stars_catalog_v1', {}));
+      if (body.action === 'catalog') {
+        // A paused shop lists nothing: the client must not show packs that cannot be bought.
+        return reply(deps.newPurchasesEnabled ? await deps.callerRpc(bearer, 'territory_stars_catalog_v1', {}) : { items: [] });
+      }
       if (body.action === 'status' && typeof body.orderId === 'string' && uuid.test(body.orderId)) {
         return reply(await deps.callerRpc(bearer, 'territory_stars_status_v1', { p_order: body.orderId }));
       }

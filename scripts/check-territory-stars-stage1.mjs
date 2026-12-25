@@ -69,6 +69,16 @@ await status('new sales disabled', invoice, {config:{...deps,newPurchasesEnabled
 await status('wrong SKU', {...invoice,sku:'invalid sku'}, {},400,0,0);
 await status('invalid operation', {...invoice,operationId:'bad'}, {},400,0,0);
 await status('catalog authenticated', {action:'catalog'}, {},200,1,0);
+{
+  const items = [{ sku: 'starter_stones', available: true }];
+  const active = { ...deps, callerRpc: async () => ({ items }) };
+  assert.deepEqual(await (await status('open shop lists active packs', {action:'catalog'}, {config:active},200,0,0)).json(), { items });
+  const paused = { ...active, newPurchasesEnabled: false };
+  assert.deepEqual(await (await status('paused shop lists nothing', {action:'catalog'}, {config:paused},200,0,0)).json(), { items: [] });
+  await status('paused shop still needs a session', {action:'catalog'}, {config:paused,token:'wrong'},401,0,0);
+  await status('paused shop sells nothing with active packs', invoice, {config:paused},503,0,0);
+}
+await status('receipt status during a pause', {action:'status',orderId:id}, {config:{...deps,newPurchasesEnabled:false}},200,1,0);
 await status('status authenticated', {action:'status',orderId:id}, {},200,1,0);
 badOrder = true;
 await status('server payload mismatch', invoice, {},503,1,0);
@@ -89,14 +99,14 @@ assert.equal((await created.json()).invoiceLink,'https://t.me/$TEST_01');
   const call = handler => handler(new Request(base, { method: 'POST', body: JSON.stringify({ action: 'connect_bot', url: 'https://evil.invalid' }) }));
   for (const before of ['', base + '/webhook', 'https://retired.invalid/telegram/webhook']) {
     const free = bot(before), handler = createStarsHandler(free.config), result = await call(handler), text = await result.text();
-    assert.equal(result.status, 200); assert.deepEqual(JSON.parse(text), { webhook: 'connected' }); assert.ok(!text.includes(secret));
+    assert.equal(result.status, 200); assert.deepEqual(JSON.parse(text), { webhook: 'connected', sales: 'paused' }); assert.ok(!text.includes(secret));
     assert.deepEqual(free.log.filter(c => c.name === 'setWebhook').map(c => c.args),
       [{ url: base + '/webhook', secret_token: secret, allowed_updates: ['message', 'pre_checkout_query'] }]);
     const sent = free.log.length; await call(handler); assert.equal(free.log.length, sent, 'repeated calls do not reach Telegram');
   }
   for (const [url, host] of [['https://other.invalid/hook/private-path', 'other.invalid'], ['https://retired.invalid.other.invalid/telegram/webhook', 'retired.invalid.other.invalid']]) {
     const taken = bot(url), kept = await call(createStarsHandler(taken.config));
-    assert.deepEqual(await kept.json(), { webhook: 'occupied', host }); assert.ok(taken.log.every(c => c.name !== 'setWebhook'), 'another webhook is never replaced');
+    assert.deepEqual(await kept.json(), { webhook: 'occupied', host, sales: 'paused' }); assert.ok(taken.log.every(c => c.name !== 'setWebhook'), 'another webhook is never replaced');
   }
   assert.equal((await call(createStarsHandler(bot('', false).config))).status, 503);
   checks += 6;

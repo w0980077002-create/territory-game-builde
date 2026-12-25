@@ -11,3 +11,9 @@
 .territory-shop-stars__pack b{flex-shrink:0;padding:6px 10px;border-radius:14px;background:linear-gradient(#ffcf55,#d9921c);color:#3a1d05}
 .territory-shop-stars__pack--starter{border-color:#ffcf55;box-shadow:0 0 12px #ffb83b66}
 .territory-shop-stars [role=status]{margin:0;font-size:12px;color:#fff3da}
+
+.stars-terms{display:grid;gap:2px;font-size:12px;color:#fff3da;text-align:left}
+.stars-terms label{display:flex;align-items:center;gap:10px;min-height:44px;font-weight:600}
+.stars-terms input{flex-shrink:0;width:22px;height:22px;accent-color:#d9921c}
+.stars-terms summary{min-height:32px;padding:6px 0;color:#ffd36b}
+.stars-terms p{margin:0;line-height:1.4}

@@ -86,6 +86,8 @@ jobs:
         if: matrix.suite == 'workshop-ui'
       - run: node scripts/build-workshop-preview.mjs && python scripts/check-workshop-browser.py
         if: matrix.suite == 'workshop-ui'
+      - run: node scripts/build-stars-shop-preview.mjs && python scripts/check-stars-shop-browser.py
+        if: matrix.suite == 'workshop-ui'
       - run: node scripts/build-forge-scene-preview.mjs && python scripts/check-forge-scene-browser.py
         if: matrix.suite == 'workshop-ui'
       - run: node scripts/build-journal-preview.mjs && python scripts/check-journal-browser.py
