@@ -120,7 +120,22 @@ with sync_playwright() as p:
             check_first_session(session, journey_url, lang)
             session.close()
             assert not errors, errors
+            # A newcomer is told before the boss, and before a stone is spent, that auto-battle strikes at random.
+            page.goto(journey_url + '?boss-auto')
+            warning = page.get_by_test_id('boss-auto-warning')
+            warning.wait_for()
+            stones = page.evaluate('window.__journeyState().battleStones')
+            assert warning.get_by_role('button').bounding_box()['height'] >= 43.9
+            assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+            if os.environ.get('JOURNEY_SHOTS'):
+                warning.scroll_into_view_if_needed()
+                page.screenshot(path=f"{os.environ['JOURNEY_SHOTS']}/boss-{lang}-{width}.png")
+            warning.get_by_role('button').click()
+            warning.wait_for(state='detached')
+            after = page.evaluate('window.__journeyState()')
+            assert after['settings']['auto'] is False and after['battleStones'] == stones and after['settings']['speed'] == 1
             page.goto(journey_url + '?boss')
+            assert page.get_by_test_id('boss-auto-warning').count() == 0
             assert page.locator('.journey-encounter__eyebrow').inner_text()
             assert page.locator('.journey-encounter').count() == 1
             page.evaluate("localStorage.setItem('territory_adventure_start_v1:fixture','pending')")
