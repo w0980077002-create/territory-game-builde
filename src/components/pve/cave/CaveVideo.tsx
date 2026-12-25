@@ -35,6 +35,21 @@ async function load(zone: string): Promise<Show> {
   return show;
 }
 
+/** Paid videos left today, read from the server while the Cave entrance is open. Zero hides the shortcut. */
+export function useVideosLeft(owner: string | undefined, open: boolean) {
+  const [left, setLeft] = useState(0);
+  useEffect(() => {
+    setLeft(0);
+    if (!owner || !open || import.meta.env.VITE_CAVE_VIDEO !== 'true' || !window.Telegram?.WebApp?.initData) return;
+    let ignore = false;
+    void bounded(caveVideo(owner, 'status'), 12000).then(info => {
+      if (!ignore && info.state === 'ready' && [1,2,3].includes(info.remaining ?? 0)) setLeft(info.remaining!);
+    }).catch(() => {});
+    return () => { ignore = true; };
+  }, [owner, open]);
+  return left;
+}
+
 export function CaveVideo({owner,en,refresh}:{owner:string; en:boolean; refresh:()=>void}) {
   const [mode,setMode] = useState('hidden');
   const [left,setLeft] = useState(0);
