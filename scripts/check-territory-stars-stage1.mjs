@@ -2,13 +2,13 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 const entry = new URL('../supabase/functions/territory-stars/handler.ts', import.meta.url);
-let createStarsHandler;
+let createStarsHandler, purchasesEnabled;
 if (Number(process.versions.node.split('.')[0]) >= 24) {
-  ({ createStarsHandler } = await import(entry.href));
+  ({ createStarsHandler, purchasesEnabled } = await import(entry.href));
 } else {
   const { build } = await import('esbuild');
   const { outputFiles } = await build({ entryPoints: [entry.pathname], write: false, format: 'esm', bundle: true });
-  ({ createStarsHandler } = await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64')));
+  ({ createStarsHandler, purchasesEnabled } = await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64')));
 }
 const id = randomUUID(), operation = randomUUID(), secret = 'synthetic_' + randomUUID().replaceAll('-', '');
 const base = 'https://test.invalid/functions/v1/territory-stars';
@@ -62,6 +62,9 @@ await status('unconfigured secret', payment, {webhook:true,config:{...deps,webho
 await status('incorrect webhook key', payment, {webhook:true,key:'x'.repeat(32)},401,0,0);
 await status('missing user authentication', invoice, {token:'wrong'},401,0,0);
 await status('client cannot fulfill', payment, {},400,0,0);
+for (const flag of [undefined, '', 'true', ' true ']) assert.equal(purchasesEnabled(flag), true);
+for (const flag of ['false', 'FALSE', '0', 'off', 'no', 'True?']) assert.equal(purchasesEnabled(flag), false, 'pause: ' + flag);
+checks++;
 await status('new sales disabled', invoice, {config:{...deps,newPurchasesEnabled:false}},503,0,0);
 await status('wrong SKU', {...invoice,sku:'invalid sku'}, {},400,0,0);
 await status('invalid operation', {...invoice,operationId:'bad'}, {},400,0,0);

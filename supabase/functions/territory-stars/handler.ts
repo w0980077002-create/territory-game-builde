@@ -6,7 +6,7 @@ export interface StarsDependencies {
   webhookUrl: string;
   /** The project's own retired bot handler: the only other host `connect_bot` may take over from. */
   retiredWebhookHost: string;
-  /** Explicit opt-in for issuing invoices; receipt delivery remains available when sales pause. */
+  /** Emergency pause for new invoices; receipt delivery remains available when sales pause. */
   newPurchasesEnabled: boolean;
   authenticate(bearer: string): Promise<boolean>;
   callerRpc(bearer: string, name: string, args: Record<string, unknown>): Promise<unknown>;
@@ -46,6 +46,11 @@ async function boundedBody(request: Request): Promise<string> {
     return text + decoder.decode();
   } finally { reader.releaseLock(); }
 }
+/**
+ * Sales are opened per pack in the server catalog (`active`, false by default): an order and the final Telegram
+ * check both require it. The environment flag is only an emergency pause: anything set other than `true` stops sales.
+ */
+export const purchasesEnabled = (flag: string | undefined) => flag === undefined || flag.trim() === '' || flag.trim() === 'true';
 type BotConnection = { webhook: 'connected' } | { webhook: 'occupied'; host: string };
 /** Only the host is reported: the path of a webhook may hold a secret. */
 const hostOf = (url: string) => { try { return new URL(url).host; } catch { return 'unknown'; } };

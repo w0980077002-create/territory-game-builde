@@ -1,5 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.57.4';
-import { createStarsHandler } from './handler.ts';
+import { createStarsHandler, purchasesEnabled } from './handler.ts';
 const url = Deno.env.get('SUPABASE_URL') ?? '';
 const anon = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
 const service = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
@@ -12,7 +12,7 @@ const handler = createStarsHandler({
   webhookUrl: `${url}/functions/v1/territory-stars/webhook`,
   // Old Cloudflare worker (territory-sdolars-server): answered only /start and /game, took no payments.
   retiredWebhookHost: 'territory-sdolars-server.w0660077702.workers.dev',
-  newPurchasesEnabled: Deno.env.get('TERRITORY_STARS_ENABLED') === 'true',
+  newPurchasesEnabled: purchasesEnabled(Deno.env.get('TERRITORY_STARS_ENABLED')),
   async authenticate(bearer) { const { data, error } = await caller(bearer).auth.getUser(bearer); return !error && !!data.user; },
   async callerRpc(bearer, name, args) { const { data, error } = await caller(bearer).rpc(name, args); if (error) throw error; return data; },
   async serverRpc(name, args) { const { data, error } = await backend().rpc(name, args); if (error) throw error; return data; },
