@@ -5,6 +5,7 @@ import { useStore } from '@/game/store';
 import { useGame } from '@/game/actions';
 import { useLanguage, localizeText } from '@/game/i18n';
 import { captureGameEvent } from '@/game/analytics';
+import { campaignFight } from '@/game/campaignFight';
 import { EQUIPMENT_SLOTS, generateChapter, generateTrial, getComputedStats, PVE_STONE_COST } from '@/game/engine';
 import { spendStones, trialReward, blessedGold } from '@/game/progression';
 import { saveBlocked } from '@/game/cloud';
@@ -139,7 +140,8 @@ export function BattleScreen({ userId, view, onView, autoStart, onAutoStartHandl
     }
     // Haptics and analytics are optional. A trial's wallet is untouched here.
     try { hapticImpact('medium'); } catch { /* Unsupported Telegram haptics. */ }
-    try { captureGameEvent('territory_pve_fight_start', { mode: kind === 'trial' ? 'trial' : 'campaign' }); } catch { /* Optional telemetry. */ }
+    try { captureGameEvent('territory_pve_fight_start', { mode: kind === 'trial' ? 'trial' : 'campaign',
+      ...(kind === 'trial' ? {} : campaignFight(paid, paid.chapterWins >= generateChapter(paid.currentChapter).enemies.length)) }); } catch { /* Optional telemetry. */ }
     setError(null);
     if (kind !== 'trial') useGame.set(paid);
     const ch = generateChapter(paid.currentChapter);
