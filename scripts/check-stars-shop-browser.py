@@ -243,12 +243,12 @@ with sync_playwright() as p:
     start(page, 'window.__hold=true')
     restart(page, '["pending"]')
     run(page, 20)
-    page.evaluate('window.__invoiceFails=true')
+    # Reopened while that invoice is still loading: the earlier order must be followed again after the failure.
+    page.evaluate('window.__invoiceFails=true;window.__invoiceSlow=3000;window.__states=["paid"]')
     pack(page).tap()
-    run(page, 1)
-    page.evaluate('window.__states=["paid"]')
+    page.wait_for_function('window.__calls.includes("invoice")')
     toggle(page)
-    assert PAID['ru'] in settle(page, 2)
+    assert PAID['ru'] in settle(page, 10)
     close(page)
 
     page = shelf(browser)  # the earlier order does not answer for a purchase being opened

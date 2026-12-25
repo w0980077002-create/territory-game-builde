@@ -133,5 +133,6 @@ export async function buyStars(item: StarsItem) {
   } catch {
     if (current?.orderId === orderId) remember(null);
     show('failed');
+    if (current) void track(); // No new order was made, so the earlier one is followed again.
   }
 }
