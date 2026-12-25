@@ -55,6 +55,18 @@ await db.exec(stones.slice(0,stones.indexOf('-- The player')));
 await db.exec(`INSERT INTO territory_private.dark_stones_v1(player_id) SELECT id FROM public.players;`);
 await db.exec(readFileSync('supabase/staged/territory_cave_video_v1.sql','utf8'));
 const sql = 'SELECT public.territory_cave_video_v1($1,$2,$3,$4,$5) result';
+// Create a legacy non-valued receipt using the original deployed function.
+const legacyCall=async(action,attempt=null,event=null)=>(await query(sql,[action,action==='postback'?null:other,'123',attempt,event])).result;
+const legacy=(await legacyCall('start')).attempt;
+assert.equal((await legacyCall('done',legacy)).state,'pending');
+assert.equal((await legacyCall('postback',legacy,'non_valued')).state,'paid');
+const legacyReceipt=await query('SELECT * FROM territory_private.cave_video_v1 WHERE id=$1',[legacy]);
+const legacyBalance=(await query('SELECT balance FROM territory_private.dark_stones_v1 WHERE player_id=$1',[other])).balance;
+await db.exec(readFileSync('supabase/staged/territory_cave_video_valued_v2.sql','utf8'));
+assert.equal((await legacyCall('postback',legacy,'valued')).state,'paid');
+assert.equal((await legacyCall('done',legacy)).state,'paid');
+assert.deepEqual(await query('SELECT * FROM territory_private.cave_video_v1 WHERE id=$1',[legacy]),legacyReceipt);
+assert.equal((await query('SELECT balance FROM territory_private.dark_stones_v1 WHERE player_id=$1',[other])).balance,legacyBalance);
 for (const role of ['anon','authenticated']) {
   await db.exec('SET ROLE '+role);
   await assert.rejects(query(sql,['start',owner,'123',null,null]),/permission denied/);
@@ -103,15 +115,41 @@ const expired=(await act('start')).attempt;
 await db.exec("UPDATE territory_private.cave_video_v1 SET started=started-interval '11 minutes'");
 await callback(expired);
 assert.equal((await act('done',expired)).state,'expired');
-for (const reward of ['non_valued','valued']) {
-  await advance();
-  const ad=(await act('start')).attempt;
-  const before=await balance();
-  assert.equal((await callback(ad,reward)).status,200);
-  assert.equal(await balance(),before);
-  assert.equal((await act('done',ad)).state,'paid');
-  assert.equal(await balance(),before+1);
-}
+// Non-valued is recorded but cannot award or consume one of the three rewards.
+await advance();
+const unpaid=(await act('start')).attempt;
+assert.equal((await callback(unpaid,'non_valued')).status,200);
+assert.equal((await act('done',unpaid)).state,'pending');
+await callback(unpaid,'non_valued');
+assert.equal((await act('check',unpaid)).state,'pending');
+assert.equal(await balance(),6);
+assert.deepEqual(await query('SELECT network,paid_day,closed FROM territory_private.cave_video_v1 WHERE id=$1',[unpaid]),
+  {network:'non_valued',paid_day:null,closed:false});
+await db.query("UPDATE territory_private.cave_video_v1 SET started=started-interval '11 minutes' WHERE id=$1",[unpaid]);
+assert.equal((await act('status')).remaining,2);
+await callback(unpaid,'valued');
+assert.equal(await balance(),6);
+assert.equal((await act('check',unpaid)).state,'expired');
+// Later valued evidence can promote an open non-valued attempt, once.
+await advance();
+const promoted=(await act('start')).attempt;
+assert.equal((await act('done',promoted)).state,'pending');
+await callback(promoted,'non_valued');
+assert.equal((await act('check',promoted)).state,'pending');
+assert.equal(await balance(),6);
+await callback(promoted,'valued');
+assert.equal((await act('check',promoted)).state,'paid');
+await callback(promoted,'non_valued');
+await callback(promoted,'valued');
+assert.equal(await balance(),7);
+// A valued callback arriving before SDK completion cannot be downgraded.
+await advance();
+const valuedFirst=(await act('start')).attempt;
+await callback(valuedFirst,'valued');
+await callback(valuedFirst,'non_valued');
+assert.equal(await balance(),7);
+assert.equal((await act('done',valuedFirst)).state,'paid');
+assert.equal((await query('SELECT network FROM territory_private.cave_video_v1 WHERE id=$1',[valuedFirst])).network,'valued');
 assert.equal(await balance(),8);
 assert.equal((await act('start')).state,'limit');
 await db.exec("UPDATE territory_private.cave_video_v1 SET paid_day=paid_day-1");
@@ -119,4 +157,4 @@ assert.equal((await act('status')).remaining,3);
 await callback(id);
 assert.equal(await balance(),8);
 await db.close();
-console.log('PASS Cave video: both event orders, owner, roles, disabled, wrong zone/key, expiry, cancel, replay, UTC cap');
+console.log('PASS Cave video: valued-only, non-valued expiry, late promotion, no downgrade, legacy receipt, both event orders, owner, roles, disabled, wrong zone/key, cancel, replay, UTC cap');

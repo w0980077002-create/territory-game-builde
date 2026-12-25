@@ -125,19 +125,19 @@ export function CaveVideo({owner,en,refresh}:{owner:string; en:boolean; refresh:
   const messages: Record<string,string> = en ? {
     slow:'Waiting for the video to finish. You can close this panel.',
     loading:'Opening video…', checking:'Checking the view…', limit:'Daily video limit reached. Resets at 00:00 UTC.',
-    pending:'Waiting for confirmation. Reopen Dark Stones later to check your balance.',
+    pending:'Waiting for ad network confirmation. A stone is awarded only for an eligible view. Reopen Dark Stones later.',
     paid:'View confirmed. One Dark Stone awarded.', failed:'Video unavailable. Try again later.',
   } : {
     slow:'Ждём завершения видео. Эту панель можно закрыть.',
     loading:'Открываем видео…', checking:'Проверяем просмотр…', limit:'Лимит просмотров исчерпан до 00:00 UTC.',
-    pending:'Ждём подтверждения. Позже откройте «Тёмные камни» снова, чтобы проверить баланс.',
+    pending:'Ждём подтверждения сети. Камень выдаётся только за подтверждённый оплачиваемый просмотр. Откройте «Тёмные камни» позже.',
     paid:'Просмотр подтверждён. Получен один Тёмный камень.', failed:'Видео недоступно. Попробуйте позже.',
   };
   return mode === 'ready' ? <>
     <button className="cx-primary" type="button" onClick={() => void watch()}>
       {en ? 'Watch video · +1 Dark Stone' : 'Смотреть видео · +1 Тёмный камень'}
     </button>
-    <small>{en ? `Optional Monetag ad. Today: ${left} of 3 left. Reward after confirmation.`
-      : `Реклама Monetag по желанию. Сегодня осталось ${left} из 3. Камень поступит после подтверждения.`}</small>
+    <small>{en ? `Optional Monetag ad. Today: ${left} of 3 left. Reward only for an eligible, confirmed view.`
+      : `Реклама Monetag по желанию. Сегодня осталось ${left} из 3. Камень — только за подтверждённый оплачиваемый просмотр.`}</small>
   </> : <p role="status">{messages[mode]}</p>;
 }

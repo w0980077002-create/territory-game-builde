@@ -25,6 +25,7 @@ if (local) {
   const stones = readFileSync('supabase/staged/territory_dark_stones_20261030.sql', 'utf8');
   await db.exec(stones.slice(0, stones.indexOf('-- The player')));
   await db.exec(readFileSync('supabase/staged/territory_cave_video_v1.sql', 'utf8'));
+  await db.exec(readFileSync('supabase/staged/territory_cave_video_valued_v2.sql', 'utf8'));
   player = randomUUID(); jwt = 'local-test-session'; key = randomUUID() + randomUUID();
   await db.query('INSERT INTO public.players(id,telegram_id) VALUES($1,1)', [player]);
   await db.query('INSERT INTO territory_private.dark_stones_v1(player_id) VALUES($1)', [player]);
@@ -87,6 +88,8 @@ try {
       assert.equal(started.state, 'started');
       assert.equal(started.zone, ZONE);
       assert.equal((await call('done', started.attempt)).state, 'pending', 'SDK alone never pays');
+      assert.equal(await status(postback(valid({ ymid: started.attempt, reward: 'non_valued' }))), 200);
+      assert.equal((await call('check', started.attempt)).state, 'pending', 'non-valued callback never pays');
       assert.equal(await status(postback(valid({ ymid: started.attempt }))), 200);
       assert.equal((await call('check', started.attempt)).state, 'paid');
       assert.equal(await status(postback(valid({ ymid: started.attempt }))), 200, 'replayed postback');
@@ -96,7 +99,7 @@ try {
   }
   console.log(`PASS TERRITORY ads postback smoke (${local ? 'local PGlite' : 'test project'}): zone ${ZONE},`
     + ' wrong key/zone/event/ymid/duplicate refused, unknown attempt no-op, auth required'
-    + (paid ? ', one paid round with replay' : ''));
+    + (paid ? ', non-valued refused for reward, one valued round with replay' : ''));
 } finally {
   await stop();
 }
