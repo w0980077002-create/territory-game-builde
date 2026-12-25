@@ -22,6 +22,8 @@ const orderKey = () => `territory_stars_order_v1:${getTelegramUser()?.id ?? 0}`;
 let checkout: Checkout = { mode: 'idle', gained: 0 };
 let current: Order | null = null;
 let run = 0;
+let purchase = 0;
+let settledOrder = '';
 const panels = new Set<() => void>();
 
 function show(mode: CheckoutMode, gained = 0) {
@@ -62,6 +64,7 @@ async function track() {
     if (state === 'paid' || state === 'refunded') {
       run++;
       if (state === 'paid') captureGameEvent('territory_stars_checkout', { mode: 'stars-pack', outcome: 'success' });
+      settledOrder = order.orderId;
       remember(null);
       return show(state, order.darkStones);
     }
@@ -86,7 +89,8 @@ export function openCheckoutPanel(update: () => void) {
   const order = openOrder();
   if (order) {
     if (!order.quiet && !checkoutBusy(checkout.mode)) show('checking');
-    void track();
+    // An earlier unpaid order must not answer for the purchase that is being opened now.
+    if (!order.quiet || checkout.mode !== 'opening') void track();
   } else if (checkoutBusy(checkout.mode) && (known || checkout.mode !== 'opening')) show('idle'); // The order expired.
   return () => {
     panels.delete(update);
@@ -105,15 +109,19 @@ export async function buyStars(item: StarsItem) {
   const earlier = openOrder();
   if (earlier && !earlier.quiet) { show('checking'); return void track(); }
   run++;
+  const mine = ++purchase;
+  let orderId = '';
   show('opening');
   try {
-    const { orderId, invoiceLink } = await starsInvoice(item.sku, crypto.randomUUID());
+    const invoice = await starsInvoice(item.sku, crypto.randomUUID());
+    orderId = invoice.orderId;
     // Saved before the invoice opens: the game may be closed right after the payment.
     remember({ orderId, darkStones: item.darkStones, confirmed: false, until: Date.now() + 30 * MINUTE });
     // Telegram may never answer, so the server is asked meanwhile.
     void track();
-    const outcome = await new Promise<string>(resolve => app.openInvoice!(invoiceLink, resolve));
-    if (current?.orderId !== orderId || current.confirmed) return; // Already settled by the server.
+    const outcome = await new Promise<string>(resolve => app.openInvoice!(invoice.invoiceLink, resolve));
+    // The server may have answered first. An order that merely expired under a long-open invoice is still ours.
+    if (mine !== purchase || settledOrder === orderId || current?.confirmed) return;
     if (outcome === 'cancelled' || outcome === 'failed') {
       run++;
       remember(null);
@@ -124,7 +132,7 @@ export async function buyStars(item: StarsItem) {
     show('checking');
     void track();
   } catch {
-    remember(null);
+    if (current?.orderId === orderId) remember(null);
     show('failed');
   }
 }

@@ -26,6 +26,8 @@ window.Telegram={WebApp:{initData:'synthetic',initDataUnsafe:{user:{id:1}},openI
 export const supabase={functions:{async invoke(_name,{body}){
   window.__calls.push(body.action);
   if(body.action==='catalog') return {data:{items:window.__paused?[]:[pack('dark_stones_18',150,18),pack('starter_stones',100,10),pack('dark_stones_50',390,50)]}};
+  if(body.action==='invoice'&&window.__invoiceSlow) await new Promise(r=>setTimeout(r,window.__invoiceSlow));
+  if(body.action==='invoice'&&window.__invoiceFails) return {error:new Error('offline')};
   if(body.action==='invoice') return {data:{operationId:body.operationId,orderId:crypto.randomUUID(),invoiceLink:'https://t.me/$TEST'}};
   if(window.__slow) await new Promise(r=>setTimeout(r,window.__slow));
   const state=window.__states.length>1?window.__states.shift():window.__states[0];

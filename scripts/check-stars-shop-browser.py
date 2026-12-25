@@ -226,6 +226,43 @@ with sync_playwright() as p:
     assert opened(page) == 2 and pack(page).is_disabled()
     close(page)
 
+    page = shelf(browser)  # paid in an invoice that stayed open longer than the order was remembered
+    start(page, 'window.__hold=true;window.__states=["pending"]')
+    run(page, 2)
+    page.clock.fast_forward('31:00')
+    run(page, 20)
+    page.evaluate('window.__done("paid")')
+    run(page, 1)
+    assert pack(page).is_disabled() and page.get_by_role('status').count() == 1
+    assert WAIT['ru'] in settle(page)
+    page.evaluate('window.__states=["paid"]')
+    assert PAID['ru'] in settle(page) and opened(page) == 1
+    close(page)
+
+    page = shelf(browser)  # a failed new invoice does not forget the earlier order
+    start(page, 'window.__hold=true')
+    restart(page, '["pending"]')
+    run(page, 20)
+    page.evaluate('window.__invoiceFails=true')
+    pack(page).tap()
+    run(page, 1)
+    page.evaluate('window.__states=["paid"]')
+    toggle(page)
+    assert PAID['ru'] in settle(page, 2)
+    close(page)
+
+    page = shelf(browser)  # the earlier order does not answer for a purchase being opened
+    start(page, 'window.__hold=true')
+    restart(page, '["pending"]')
+    run(page, 20)
+    page.evaluate('window.__invoiceSlow=3000;window.__hold=true;window.__states=["paid"]')
+    pack(page).tap()
+    toggle(page)
+    page.clock.run_for(1000)
+    page.evaluate('0')
+    assert pack(page).is_disabled() and PAID['ru'] not in page.get_by_role('status').inner_text()
+    close(page)
+
     page = shelf(browser, 'ru', 320, '&cave')
     assert PAID['ru'] in buy(page, ['paid']) and page.evaluate('window.__refresh') == 1
     page.evaluate('window.__paused=true;window.__open(false)')
