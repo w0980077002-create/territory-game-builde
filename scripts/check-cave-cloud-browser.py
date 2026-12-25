@@ -74,7 +74,12 @@ with sync_playwright() as pw:
    assert v.evaluate('document.documentElement.scrollWidth<=innerWidth')
    entry=button(v,'В путь →','Set out →',lang); assert entry.bounding_box()['y']>=shortcut.bounding_box()['y']+44
    v.screenshot(path=str(OUT/f'{lang}-{width}-video.png'),animations='disabled')
+   # A late confirmation reaches the open panel without reopening it (11 s rechecks shortened here).
+   v.evaluate("()=>{const t=window.setTimeout;window.setTimeout=(f,ms,...a)=>t(f,ms===11000?250:ms,...a);window.__caveVideoState={state:'pending'}}")
    shortcut.click(); assert v.locator('.cx-panel').is_visible()
+   waiting=v.get_by_text('Ждём подтверждения' if lang=='ru' else 'Waiting for confirmation'); waiting.wait_for()
+   v.wait_for_timeout(700); assert waiting.is_visible()
+   v.evaluate("window.__caveVideoState={state:'ready',remaining:1}")
    button(v,'Смотреть видео · +1 Тёмный камень','Watch video · +1 Dark Stone',lang).wait_for()
    v.evaluate("window.__caveVideoState={state:'limit'}"); button(v,'← В бой','← To battle',lang).click()
    v.wait_for_timeout(150); assert shortcut.count()==0

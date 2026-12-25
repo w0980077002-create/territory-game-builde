@@ -152,6 +152,7 @@ export function BattleScene(props: Props) {
                   alive={alive}
                   won={finished && won && alive}
                   strike={strike}
+                  comic
                   idleSeconds={3.1}
                   className={`absolute bottom-0 h-[98%] w-full object-contain object-right-bottom ${portraitFollower ? '-right-[12%]' : 'right-0'}`}
                 />
@@ -197,6 +198,7 @@ export function BattleScene(props: Props) {
                     won={finished && !won && !draw && enemy.hp > 0}
                     scale={1.02}
                     strike={strike}
+                    comic
                     idleSeconds={2.8}
                     className="absolute left-0 bottom-0 h-[96%] w-full object-contain object-left-bottom"
                   />

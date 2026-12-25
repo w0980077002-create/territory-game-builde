@@ -1,4 +1,4 @@
-"""Campaign comic plates: real PveFight and synthetic figure events, offline."""
+"""Comic hit plates: real PveFight and synthetic figure events, offline."""
 from pathlib import Path
 from urllib.parse import urlparse
 import mimetypes, os, re, shutil
@@ -58,10 +58,18 @@ with sync_playwright() as p:
             page.evaluate('window.__combat.set({strike:null})')
             assert plate.count() == 0 and not errors, errors
             page.close()
-    page, _ = open_page(b, '', 390, 'ru')
-    page.evaluate('s=>window.__combat.set({strike:s})', event(300, 'crit'))
-    assert page.locator(PLATE).count() == 0, 'Arena keeps its current look until its own package'
-    page.close()
+    # Arena shows an already confirmed server strike on both fighters.
+    for width in (320, 430):
+        page, errors = open_page(b, 'scene=arena', width, 'ru')
+        for key, tone, attacker in ((300, 'crit', 'Рагнар'), (301, 'crit', 'Противник'), (302, 'block', 'Противник')):
+            strike = event(key, tone)
+            strike.update(attacker=attacker, target='Противник' if attacker == 'Рагнар' else 'Рагнар')
+            page.evaluate('s=>window.__combat.set({strike:s})', strike)
+            page.wait_for_function(SHOWN, timeout=4000, polling=16)
+            assert page.locator(PLATE).count() == 1
+            page.screenshot(path=str(OUT / f'arena-{width}-{key}.png'))
+        assert page.evaluate('document.documentElement.scrollWidth<=innerWidth') and not errors, errors
+        page.close()
 
     # Real campaign fights. Only Math.random is fixed; playRound decides the crit.
     for width in (320, 390, 430):
@@ -70,18 +78,11 @@ with sync_playwright() as p:
             page.wait_for_selector('img[src*=male_rogue]')
             for label in ('Защита: Голова', 'Защита: Грудь', 'Удар: Живот'):
                 page.get_by_role('button', name=label, exact=True).tap()
-            page.evaluate("""() => { window.__plates=[]; let n=0;
-              Math.random=()=>(n++%2?.001:.9);
-              new MutationObserver(()=>document.querySelectorAll('[data-testid=comic-callout]').forEach(e=>{
-                if(!window.__plates.includes(e.textContent))window.__plates.push(e.textContent)})).observe(document.body,{childList:true,subtree:true}); }""")
+            page.evaluate("""() => { let n=0; Math.random=()=>(n++%2?.001:.9); }""")
             page.get_by_role('button', name=re.compile('^УДАР')).first.tap()
-            if scene == 'pve':
-                page.wait_for_function(SHOWN, timeout=5000, polling=16)
-                page.screenshot(path=str(OUT / f'campaign-{width}.png'))
-            else:
-                page.wait_for_timeout(1900)
-                assert page.evaluate('window.__plates') == [], 'Trials are outside this package'
+            page.wait_for_function(SHOWN, timeout=5000, polling=16)
+            page.screenshot(path=str(OUT / f'{scene}-{width}.png'))
             assert page.evaluate('document.documentElement.scrollWidth<=innerWidth') and not errors, errors
             page.close()
     b.close()
-print('PASS comic plates: crit words and block, 320/360/390/430 RU/EN, reduced motion, number visible, campaign only')
+print('PASS comic plates: crit words and block, 320/360/390/430 RU/EN, reduced motion, number visible, campaign, trials and arena')
