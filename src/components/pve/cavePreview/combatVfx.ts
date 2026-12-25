@@ -44,11 +44,11 @@ export class CaveVisualBudget {
 }
 
 /** Boss answers have their own colour and glyph, so they read apart from the plain heavy blow. */
-export const MOVE_COLORS = { shove: '#ff9a3d', breaker: '#62e3ff' } as const;
+export const MOVE_COLORS = { shove: '#ff9a3d', breaker: '#62e3ff', echo: '#cf96ff', channel: '#ff5fb0' } as const;
 const phaseColors = ['#ffc574', '#cf96ff', '#ff6e81'];
 export function bossTelegraph(c: Ctx, w: World, e: Enemy, x: number, y: number, heroX: number, scale: number, reduced: boolean, quality: VisualQuality) {
   if (e.hp <= 0 || e.species !== 'boss') return;
-  const p = animationState(e, w.time, reduced), color = p.windup && e.move ? MOVE_COLORS[e.move] : phaseColors[w.bossPhase - 1] ?? phaseColors[0], glyph = e.move === 'shove' ? '«!' : e.move === 'breaker' ? '✕!' : e.heavy ? '!!' : '!';
+  const p = animationState(e, w.time, reduced), color = p.windup && e.move ? MOVE_COLORS[e.move] : phaseColors[w.bossPhase - 1] ?? phaseColors[0], glyph = e.move === 'shove' ? '«!' : e.move === 'breaker' ? '✕!' : e.move === 'echo' ? (e.echoed ? 'II!' : 'I!') : e.move === 'channel' ? '◎!' : e.heavy ? '!!' : '!';
   const id = visualId(w, e);
   c.save();
   // Secondary elements are separate from the rigid original portrait.

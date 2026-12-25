@@ -334,6 +334,8 @@
   width:23px;height:23px;border-radius:5px;font-size:11px;
 }
 
+/* On narrow phones the elixir tab reached the centre of Cleave: lift the skill row clear of it. */
+@media(max-width:380px){.cx-actions{bottom:14px}}
 @media(max-width:359px){
   .cx-demo .cx-belt-toggle{left:64px}
   .cx-actions{left:56px;right:56px}
@@ -408,6 +410,8 @@
 /* The floor master's answers (#490): own colour, and the useful skill lights up during the windup. */
 .cx-warning[data-move=shove]{background:#4a2a0ff0;border-color:#ff9a3d}
 .cx-warning[data-move=breaker]{background:#0d3444f0;border-color:#62e3ff;color:#dff8ff}
+.cx-warning[data-move=echo]{background:#321a4cf0;border-color:#cf96ff;color:#f3e6ff}
+.cx-warning[data-move=channel]{background:#4a1238f0;border-color:#ff5fb0;color:#ffe3f1}
 .cx-warning.open{background:#143a20f0;border-color:#7fe39a;color:#dcffe4}
 .cx-demo .cx-actions button.cx-advised:not(:disabled)::before{border-color:#fff2c4;box-shadow:0 0 0 2px #fff2c4,0 0 14px 3px #ffd76a}
 .cx-warning.champion{top:86px;background:#4a2412f0;border-color:#ff8a3d}
