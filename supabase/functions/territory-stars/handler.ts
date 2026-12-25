@@ -4,8 +4,8 @@ export interface StarsDependencies {
   webhookSecret: string;
   /** The only address `connect_bot` may register with Telegram. */
   webhookUrl: string;
-  /** The project's own retired bot handler: the only other address `connect_bot` may take over from. */
-  retiredWebhookUrl: string;
+  /** The project's own retired bot handler: the only other host `connect_bot` may take over from. */
+  retiredWebhookHost: string;
   /** Explicit opt-in for issuing invoices; receipt delivery remains available when sales pause. */
   newPurchasesEnabled: boolean;
   authenticate(bearer: string): Promise<boolean>;
@@ -58,7 +58,8 @@ function createBotConnection(deps: StarsDependencies) {
   const connect = async (): Promise<BotConnection> => {
     const info = object(await deps.telegram('getWebhookInfo', {}));
     if (typeof info?.url !== 'string') throw new Error('webhook_unknown');
-    if (!['', deps.webhookUrl, deps.retiredWebhookUrl].includes(info.url)) return { webhook: 'occupied', host: hostOf(info.url) };
+    const host = hostOf(info.url);
+    if (info.url !== '' && info.url !== deps.webhookUrl && host !== deps.retiredWebhookHost) return { webhook: 'occupied', host };
     if (await deps.telegram('setWebhook', { url: deps.webhookUrl, secret_token: deps.webhookSecret,
       allowed_updates: ['message', 'pre_checkout_query'] }) !== true) throw new Error('webhook_refused');
     const after = object(await deps.telegram('getWebhookInfo', {}));

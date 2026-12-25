@@ -16,7 +16,7 @@ const calls = [], telegram = [];
 let fail = false, badOrder = false, already = new Set();
 const order = { orderId: id, payload: 'territory:' + id, title: 'Test package', description: 'Synthetic fixture', amount: 100, currency: 'XTR' };
 const deps = {
-  webhookSecret: secret, webhookUrl: base + '/webhook', retiredWebhookUrl: 'https://retired.invalid/telegram/webhook', newPurchasesEnabled: true,
+  webhookSecret: secret, webhookUrl: base + '/webhook', retiredWebhookHost: 'retired.invalid', newPurchasesEnabled: true,
   authenticate: async bearer => bearer === 'synthetic-session',
   callerRpc: async (bearer, name, args) => {
     calls.push({ name, args, bearer });
@@ -84,14 +84,14 @@ assert.equal((await created.json()).invoiceLink,'https://t.me/$TEST_01');
       if (name !== 'setWebhook') throw new Error('unexpected method');
       if (accept) current = args.url; return accept; } } }; };
   const call = handler => handler(new Request(base, { method: 'POST', body: JSON.stringify({ action: 'connect_bot', url: 'https://evil.invalid' }) }));
-  for (const before of ['', base + '/webhook', deps.retiredWebhookUrl]) {
+  for (const before of ['', base + '/webhook', 'https://retired.invalid/telegram/webhook']) {
     const free = bot(before), handler = createStarsHandler(free.config), result = await call(handler), text = await result.text();
     assert.equal(result.status, 200); assert.deepEqual(JSON.parse(text), { webhook: 'connected' }); assert.ok(!text.includes(secret));
     assert.deepEqual(free.log.filter(c => c.name === 'setWebhook').map(c => c.args),
       [{ url: base + '/webhook', secret_token: secret, allowed_updates: ['message', 'pre_checkout_query'] }]);
     const sent = free.log.length; await call(handler); assert.equal(free.log.length, sent, 'repeated calls do not reach Telegram');
   }
-  for (const [url, host] of [['https://other.invalid/hook/private-path', 'other.invalid'], [deps.retiredWebhookUrl + '/x', 'retired.invalid']]) {
+  for (const [url, host] of [['https://other.invalid/hook/private-path', 'other.invalid'], ['https://retired.invalid.other.invalid/telegram/webhook', 'retired.invalid.other.invalid']]) {
     const taken = bot(url), kept = await call(createStarsHandler(taken.config));
     assert.deepEqual(await kept.json(), { webhook: 'occupied', host }); assert.ok(taken.log.every(c => c.name !== 'setWebhook'), 'another webhook is never replaced');
   }
