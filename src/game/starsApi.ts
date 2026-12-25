@@ -18,7 +18,7 @@ export function parseStarsCatalog(data: unknown): StarsItem[] {
   return data.items.flatMap(item => record(item) && typeof item.sku === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(item.sku)
     && typeof item.title === 'string' && item.title.length > 0 && item.title.length <= 32
     && typeof item.description === 'string' && item.description.length <= 255
-    && item.currency === 'XTR' && positive(item.amount, 10000) && item.amount >= 100 && positive(item.darkStones, 1000)
+    && item.currency === 'XTR' && positive(item.amount, 10000) && (item.amount >= 100 || (item.sku === 'test_stone' && item.amount === 1)) && positive(item.darkStones, 1000)
     && typeof item.available === 'boolean'
     ? [{ sku: item.sku, title: item.title, description: item.description, amount: item.amount, darkStones: item.darkStones, available: item.available }]
     : []);
