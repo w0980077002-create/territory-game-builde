@@ -3,7 +3,7 @@ import { enPlural, ruPlural } from '@/game/plural';
 import { GOOSE_ID } from '@/game/followers';
 import { newGooseMemory, type GooseAction } from '@/game/goose/brain';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Shield, Sword, Check, Flag, Loader2, Trophy, Hammer, Shirt } from 'lucide-react';
+import { Shield, Sword, Swords, Check, Flag, Loader2, Trophy, Hammer, Shirt } from 'lucide-react';
 import { useStore } from '@/game/store';
 import { getVictoryJourney, type VictoryJourney } from '@/game/victoryJourney';
 import { findHeroGearOpportunity, type HeroGearOpportunity } from '@/game/heroGearOpportunity';
@@ -571,6 +571,24 @@ export function PveFight({ userId, enemy, kind, onExit, onNext, onQuests, onEqui
   // above the outcome pushed the primary button below Android navigation.
   // Hooks and reward settlement above this point remain unchanged.
   if (outcome) {
+    const startNext = onNext ? () => {
+      if (nextRequested.current || (outcome.won && (victorySave !== 'confirmed' || pveVictorySaveBlocked(userId)))) return;
+      nextRequested.current = true;
+      setNextPending(true);
+      setNextError(false);
+      // A late referral result must not launch a fight after Back/Quests.
+      void runDeferredNextBattle(
+        referralFinish.current,
+        () => alive.current && !nextCancelled.current,
+        onNext,
+      ).then(result => {
+        if (result === 'blocked' && alive.current && !nextCancelled.current) {
+          nextRequested.current = false;
+          setNextPending(false);
+          setNextError(true);
+        }
+      });
+    } : undefined;
     return (
       <div data-testid="pve-result-screen" className="mx-auto w-full max-w-xl animate-fade-in pb-[max(1rem,env(safe-area-inset-bottom))]">
         {outcome.won && victorySave === 'failed' && !pendingPveVictoryJournal(userId) && (
@@ -613,23 +631,10 @@ export function PveFight({ userId, enemy, kind, onExit, onNext, onQuests, onEqui
             if (useGame.get() !== snapshot) useGame.set(snapshot);
             confirmVictory(snapshot);
           }}
-          onNext={onNext ? () => {
-            if (nextRequested.current || (outcome.won && (victorySave !== 'confirmed' || pveVictorySaveBlocked(userId)))) return;
-            nextRequested.current = true;
-            setNextPending(true);
-            setNextError(false);
-            // A late referral result must not launch a fight after Back/Quests.
-            void runDeferredNextBattle(
-              referralFinish.current,
-              () => alive.current && !nextCancelled.current,
-              onNext,
-            ).then(result => {
-              if (result === 'blocked' && alive.current && !nextCancelled.current) {
-                nextRequested.current = false;
-                setNextPending(false);
-                setNextError(true);
-              }
-            });
+          onNext={startNext}
+          onFightManually={startNext && !outcome.won && kind === 'stage' && auto ? () => {
+            setSettings({ auto: false });
+            startNext();
           } : undefined} />
       </div>
     );
@@ -985,7 +990,7 @@ export function PveFight({ userId, enemy, kind, onExit, onNext, onQuests, onEqui
   );
 }
 
-function OutcomePanel({ outcome, kind, victoryJourney, gearOpportunity, equippedGear, onExit, onNext, questReady, onQuests, onEquipment, onForge, nextPending, nextError, saveState, saveConflict, onRetrySave }: { outcome: Outcome; kind: FightKind; victoryJourney: VictoryJourney | null; gearOpportunity: HeroGearOpportunity | null; equippedGear?: HeroGearOpportunity['item']['equipment']; onExit: () => void; onNext?: () => void; questReady: boolean; onQuests?: () => void; onEquipment?: () => void; onForge?: () => void; nextPending: boolean; nextError: boolean; saveState: 'idle' | 'pending' | 'confirmed' | 'failed'; saveConflict: boolean; onRetrySave: () => void }) {
+function OutcomePanel({ outcome, kind, victoryJourney, gearOpportunity, equippedGear, onExit, onNext, onFightManually, questReady, onQuests, onEquipment, onForge, nextPending, nextError, saveState, saveConflict, onRetrySave }: { outcome: Outcome; kind: FightKind; victoryJourney: VictoryJourney | null; gearOpportunity: HeroGearOpportunity | null; equippedGear?: HeroGearOpportunity['item']['equipment']; onExit: () => void; onNext?: () => void; onFightManually?: () => void; questReady: boolean; onQuests?: () => void; onEquipment?: () => void; onForge?: () => void; nextPending: boolean; nextError: boolean; saveState: 'idle' | 'pending' | 'confirmed' | 'failed'; saveConflict: boolean; onRetrySave: () => void }) {
   const { language } = useLanguage();
   const gearImprovements = gearOpportunity && gearOpportunity.kind !== 'empty' && equippedGear
     ? (['attack', 'defense', 'hp', 'critChance'] as const)
@@ -1013,6 +1018,8 @@ function OutcomePanel({ outcome, kind, victoryJourney, gearOpportunity, equipped
           <p className="text-xs text-gray-300 mt-1.5">
             {outcome.reason === 'out_of_stones'
               ? (language === 'en' ? 'Battle stones are gone. The floor was lost; return with more stones.' : 'Боевые камни закончились. Этаж проигран — возвращайся с новыми камнями.')
+              : onFightManually
+              ? (language === 'en' ? 'Auto-battle strikes at random. Fighting yourself, you see where the enemy is open and where a boss will hit.' : 'Автобой бьёт наугад. В своём бою видно, где враг открыт и куда ударит босс.')
               : (language === 'en' ? 'Upgrade your gear in the Forge or equip elixirs and try again.' : 'Улучши снаряжение в Кузнице или возьми эликсиры в пояс и попробуй снова.')}
           </p>
         )}
@@ -1067,6 +1074,13 @@ function OutcomePanel({ outcome, kind, victoryJourney, gearOpportunity, equipped
             <p>{language === 'en' ? 'Saving the victory and reward…' : 'Сохраняем победу и награду…'}</p>
           )}
         </div>}
+        {onFightManually && (
+          <button type="button" data-testid="pve-fight-manually" onClick={onFightManually} disabled={nextPending}
+            className="mt-3 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-emerald-200/80 bg-emerald-700 px-3 text-sm font-black text-white active:scale-[0.98] disabled:opacity-60">
+            <Swords size={18} aria-hidden="true" />
+            {language === 'en' ? 'Fight it yourself' : 'Провести бой самому'}
+          </button>
+        )}
         <div className="mt-3 flex gap-2" data-testid="pve-result-actions">
           {onNext && (
             <button type="button" data-testid="pve-result-next" onClick={onNext} disabled={nextPending || (outcome.won && saveState !== 'confirmed')} aria-busy={nextPending || (outcome.won && saveState === 'pending')}
@@ -1075,7 +1089,9 @@ function OutcomePanel({ outcome, kind, victoryJourney, gearOpportunity, equipped
                 ? (language === 'en' ? 'Starting…' : 'Начинаем…')
                 : outcome.won
                   ? (language === 'en' ? 'Next fight' : 'Следующий бой')
-                  : (language === 'en' ? 'Try again' : 'Повторить бой')}
+                  : onFightManually
+                    ? (language === 'en' ? 'Auto again' : 'Снова автобой')
+                    : (language === 'en' ? 'Try again' : 'Повторить бой')}
             </button>
           )}
           <button type="button" data-testid="pve-result-exit" onClick={onExit} disabled={outcome.won && saveState !== 'confirmed'}

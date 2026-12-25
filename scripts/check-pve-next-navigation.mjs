@@ -251,6 +251,12 @@ assert.match(fight, /onEquipment=\{onEquipment \? \(\) => \{[\s\S]*?nextCancelle
   'Equipment navigation must close the fight and cancel pending next-battle work');
 assert.match(battle, /onEquipment=\{onEquipment\}/,
   'Use the existing inventory route rather than a duplicate equipment screen');
+// Auto-battle picks random zones: an ungeared hero loses about 95% of first-boss fights on it, but wins by hand.
+// Only a lost auto Campaign fight offers the manual retry, through the same one-stone start.
+assert.match(fight, /onFightManually=\{startNext && !outcome\.won && kind === 'stage' && auto \? \(\) => \{\s*setSettings\(\{ auto: false \}\);\s*startNext\(\);/,
+  'A lost auto fight must offer a manual retry that reuses the guarded next-fight start');
+assert.match(fight, /onNext=\{startNext\}/, 'Both retry buttons must share one guarded start');
+assert.match(fight, /data-testid="pve-fight-manually"/, 'The manual retry must be visible after defeat');
 // A real material drop must lead to the existing Forge, not a fake inventory reward.
 // The route is available in both classic modes and returning never auto-spends a stone.
 const appForForge = readFileSync('src/App.tsx', 'utf8');
