@@ -18,6 +18,8 @@ const object = (v: unknown): Record<string, unknown> | null => v !== null && typ
 const validInt = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
 const validAmount = (v: unknown) => validInt(v) && Number(v) <= 2_147_483_647;
 const validSecret = (v: string) => /^[A-Za-z0-9_-]{32,256}$/.test(v);
+/** Temporary 1-Star pack for a real payment test. The database checks the exact order price and allows it once per account. */
+const testPack = 'test_stone';
 function equalSecret(a: string, b: string) {
   if (!validSecret(a) || !validSecret(b)) return false;
   let diff = a.length ^ b.length;
@@ -103,7 +105,7 @@ export function createStarsHandler(deps: StarsDependencies) {
           const queryId = typeof query.id === 'string' && query.id.length > 0 && query.id.length <= 256 ? query.id : '';
           if (!queryId) return reply({ error: 'invalid_precheckout' }, 400);
           let accepted = false;
-          if (deps.newPurchasesEnabled && id && validInt(from?.id) && query.currency === 'XTR' && validAmount(query.total_amount) && Number(query.total_amount) >= 100) {
+          if (deps.newPurchasesEnabled && id && validInt(from?.id) && query.currency === 'XTR' && validAmount(query.total_amount) && (Number(query.total_amount) >= 100 || query.total_amount === 1)) {
             try {
               accepted = await deps.serverRpc('territory_stars_precheckout_v1', { p_order: id, p_telegram: from!.id,
                 p_currency: query.currency, p_amount: query.total_amount, p_query: queryId }) === true;
@@ -153,7 +155,7 @@ export function createStarsHandler(deps: StarsDependencies) {
           typeof body.operationId !== 'string' || !uuid.test(body.operationId)) return reply({ error: 'invalid_request' }, 400);
       if (!deps.newPurchasesEnabled) return reply({ error: 'payments_disabled' }, 503);
       const order = object(await deps.callerRpc(bearer, 'territory_stars_order_v1', { p_sku: body.sku, p_operation: body.operationId }));
-      if (!order || order.currency !== 'XTR' || !validAmount(order.amount) || Number(order.amount) < 100 || Number(order.amount) > 10000 ||
+      if (!order || order.currency !== 'XTR' || !validAmount(order.amount) || !(Number(order.amount) >= 100 || (body.sku === testPack && order.amount === 1)) || Number(order.amount) > 10000 ||
           typeof order.orderId !== 'string' || !uuid.test(order.orderId) || orderFromPayload(order.payload) !== order.orderId ||
           typeof order.title !== 'string' || order.title.length < 1 || order.title.length > 32 ||
           typeof order.description !== 'string' || order.description.length < 1 || order.description.length > 255) throw new Error('invalid_order');
