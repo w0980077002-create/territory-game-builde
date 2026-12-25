@@ -41,7 +41,7 @@ with sync_playwright() as p:
                 hearth.wait_for()
                 page.wait_for_timeout(500)
                 assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'), (where, 'overflow')
-                assert hearth.locator('h2').evaluate('e=>e.scrollWidth<=e.clientWidth'), (where, 'title clipped')
+                page.wait_for_function("[...document.querySelectorAll('.forge-hearth img')].every(i=>i.complete&&i.naturalWidth>0)")
                 assert hearth.locator('.forge-hearth__fx').evaluate("e=>getComputedStyle(e).pointerEvents==='none'")
                 assert (page.evaluate(MOVING) == 0) == still, (where, 'reduced motion ignored', page.evaluate(MOVING))
                 if not still:

@@ -1,8 +1,9 @@
 import { useEffect, useRef, type CSSProperties } from 'react';
-import { ArrowRight, Hammer } from 'lucide-react';
+import { ArrowRight } from 'lucide-react';
 import { IosGamePortal } from '../ui/Modal';
 import { ItemArt } from '../ui/ItemArt';
 import { localizeText, useLanguage } from '@/game/i18n';
+import { PROFESSION_ART } from '@/game/art';
 import { rarityColor } from '@/game/ui';
 import type { Equipment, InventoryItem } from '@/game/types';
 import './forgeScene.css';
@@ -10,34 +11,32 @@ import './forgeScene.css';
 /** What the forge has already confirmed. The scene never decides, rolls or predicts anything. */
 export interface ForgeResult { item: InventoryItem; before: Equipment; after: Equipment; upgraded: boolean; cost: { gold: number; materials: number } }
 
+const art = `${import.meta.env.BASE_URL}assets/territory/forge/`;
+const masterPortrait = PROFESSION_ART.smith;
+const picture = (name: string, className: string) => <img className={className} src={`${art}${name}.webp`} alt="" draggable={false} decoding="async" />;
+
 const sparks = (count: number) => Array.from({ length: count }, (_, i) => {
   // Fixed fan of directions: no randomness, so a re-render never makes the sparks jump.
-  const angle = Math.PI * (1.08 + .84 * ((i * 7) % count) / Math.max(1, count - 1)), reach = 38 + (i * 23) % 46;
-  return <i key={i} style={{ '--dx': `${Math.round(Math.cos(angle) * reach)}px`, '--dy': `${Math.round(Math.sin(angle) * reach)}px`, '--delay': `${(i % 4) * .02}s` } as CSSProperties} />;
+  const angle = 190 + 160 * ((i * 7) % count) / Math.max(1, count - 1);
+  return <i key={i} style={{ '--angle': `${angle}deg`, '--reach': `${44 + (i * 23) % 62}px`, '--delay': `${(i % 4) * .02}s` } as CSSProperties} />;
 });
 
-function Anvil() {
-  return <svg className="forge-anvil" viewBox="0 0 140 56" aria-hidden="true">
-    <defs><linearGradient id="forge-steel" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#c9c3b8" /><stop offset=".14" stopColor="#6f6b67" /><stop offset="1" stopColor="#262325" /></linearGradient></defs>
-    <path d="M4 8h22l6-4h92l12 4v9c-18 1-30 6-36 15l10 10 8 2v10H28V44l8-2 10-10C40 22 24 18 4 14z" fill="url(#forge-steel)" stroke="#120d0b" strokeWidth="2" strokeLinejoin="round" />
-    <path d="M32 5.5h91" stroke="#fff0d0" strokeOpacity=".55" strokeWidth="1.6" />
-  </svg>;
-}
-
-/** Layered hearth: masonry, coals, flame tongues, embers and smoke, all inside its own frame. */
+/** Rendered smithy, its firelight, the simulated fire and the master smith, all inside one frame. */
 export function ForgeHearth({ title }: { title: string }) {
+  // The first strike must not wait for its anvil and hammer.
+  useEffect(() => { for (const name of ['anvil', 'hammer']) new Image().src = `${art}${name}.webp`; }, []);
   return <div className="forge-hearth" data-testid="forge-hearth">
     <div className="forge-hearth__fx" aria-hidden="true">
-      <span className="forge-hearth__glow" />
-      <span className="forge-hearth__smoke" /><span className="forge-hearth__smoke" />
-      <span className="forge-hearth__mouth">
-        <span className="forge-hearth__flame" /><span className="forge-hearth__flame" /><span className="forge-hearth__flame" />
-        <span className="forge-hearth__coals" />
+      {picture('smithy-dim', 'forge-hearth__room')}
+      {picture('smithy-lit', 'forge-hearth__room forge-hearth__light')}
+      <span className="forge-hearth__fire"><span>{picture('fire', '')}</span></span>
+      {Array.from({ length: 12 }, (_, i) => <b key={i} className="forge-hearth__ember" style={{ '--x': `${31 + (i * 17) % 19}%`, '--drift': `${((i * 13) % 46) - 16}px`, '--delay': `${-(i * .61)}s`, '--life': `${2.6 + (i % 4) * .7}s` } as CSSProperties} />)}
+      <span className="forge-hearth__smith">
+        <img src={masterPortrait} alt="" draggable={false} decoding="async" />
+        <img className="forge-hearth__light" src={masterPortrait} alt="" draggable={false} decoding="async" />
       </span>
-      {Array.from({ length: 9 }, (_, i) => <b key={i} className="forge-hearth__ember" style={{ '--x': `${31 + (i * 17) % 40}%`, '--drift': `${((i * 13) % 34) - 17}px`, '--delay': `${-(i * .61)}s`, '--life': `${2.9 + (i % 3) * .8}s` } as CSSProperties} />)}
-      <Anvil />
     </div>
-    <h2><Hammer aria-hidden="true" />{title}</h2>
+    <h2 className="sr-only">{title}</h2>
   </div>;
 }
 
@@ -45,10 +44,11 @@ export function ForgeHearth({ title }: { title: string }) {
 export function ForgeStrike({ item, label }: { item: InventoryItem; label: string }) {
   return <div className="forge-strike" data-testid="forge-strike" role="status">
     <div className="forge-strike__stage" aria-hidden="true">
-      <span className="forge-strike__heat" />
+      {picture('smithy-lit', 'forge-stage__room')}
       <div className="forge-strike__item"><ItemArt item={item} size={84} /></div>
-      <Anvil />
-      <svg className="forge-strike__hammer" viewBox="0 0 90 60"><path d="M34 26 86 20v8L35 36z" fill="#8a5528" stroke="#24130a" strokeWidth="2" /><path d="M8 12h28l4 5v26l-4 5H8l-4-5V17z" fill="#77716c" stroke="#171311" strokeWidth="2.4" /><path d="M9 15h26" stroke="#e9dfcd" strokeWidth="2.4" /></svg>
+      {picture('anvil', 'forge-anvil')}
+      {picture('hammer', 'forge-strike__hammer')}
+      <span className="forge-strike__flash" />
       <span className="forge-strike__sparks">{sparks(10)}</span>
     </div>
     <p>{label}</p>
@@ -76,9 +76,10 @@ export function ForgeResultDialog({ result, onAgain, onClose }: { result: ForgeR
           else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
         }}>
         <div className="forge-result__stage" aria-hidden="true">
+          {picture(upgraded ? 'smithy-lit' : 'smithy-dim', 'forge-stage__room')}
           <span className="forge-result__rays" />
           <div className="forge-result__item"><ItemArt item={{ ...item, equipment: after }} size={104} /></div>
-          {upgraded ? <span className="forge-strike__sparks">{sparks(16)}</span> : <><span className="forge-hearth__smoke" /><span className="forge-hearth__smoke" /></>}
+          {upgraded ? <span className="forge-strike__sparks">{sparks(16)}</span> : <><span className="forge-smoke" /><span className="forge-smoke" /></>}
         </div>
         <h2 id="forge-result-title">{upgraded ? (en ? 'Forged!' : 'Улучшено!') : (en ? 'The metal did not yield' : 'Металл не поддался')}</h2>
         <p className="forge-result__name" style={{ color: rarityColor(item.rarity) }}>{localizeText(item.name, language)}</p>
