@@ -72,6 +72,12 @@ jobs:
         if: matrix.suite == 'gameplay-ui'
       - run: npm run test:combat:poses
         if: matrix.suite == 'gameplay-ui'
+      - run: python scripts/check-comic-callout-browser.py
+        if: matrix.suite == 'gameplay-ui'
+      - run: python scripts/check-skeletal-browser.py
+        if: matrix.suite == 'gameplay-ui'
+      - run: node scripts/build-mortarion-strike-preview.mjs && python scripts/check-mortarion-strike-browser.py
+        if: matrix.suite == 'gameplay-ui'
       - run: node scripts/build-arena-result-preview.mjs && python scripts/check-arena-result-browser.py
         if: matrix.suite == 'gameplay-ui'
       - run: node scripts/build-social-quests-preview.mjs && python scripts/check-social-quests-browser.py
@@ -118,4 +124,6 @@ jobs:
             /tmp/territory-city-live-*.png
             /tmp/social-quests-screenshots
             /tmp/comfort-screenshots
+            /tmp/territory-comic
+            /tmp/territory-mortarion-strike
             /tmp/territory-rune-screenshots

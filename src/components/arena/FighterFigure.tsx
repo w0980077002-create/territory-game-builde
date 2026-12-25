@@ -6,6 +6,7 @@ import { getFighterRig, rigAsset } from '@/components/combat2d/fighterRigs';
 import { ACTION_MS, CONTACT_MS, RECOVERY_MS, WINDUP_MS } from '@/components/combat2d/fighterAnimations';
 import type { StrikeEvent } from '@/game/useStrikeQueue';
 import { useLanguage } from '@/game/i18n';
+import { ComicCallout } from './ComicCallout';
 import './fighterEffects.css';
 
 type PosePhase = 'windup' | 'action' | 'contact' | 'recovery' | 'finished';
@@ -38,13 +39,16 @@ interface Props {
   combatSpeed?: number;
   /** Enlarge the EXISTING artwork without introducing replacement characters. */
   scale?: number;
+  /** Comic plate on a confirmed crit or block. */
+  comic?: boolean;
   className: string;
 }
 
 export function FighterFigure({
   src, combatFrames, name, dir, mirror = false, alive, won = false, strike,
-  idleSeconds, combatSpeed = 1, scale = 1, className,
+  idleSeconds, combatSpeed = 1, scale = 1, comic = false, className,
 }: Props) {
+  const { language } = useLanguage();
   const rig = getFighterRig(combatFrames?.idle ?? src);
   const [assets, setAssets] = useState<{ id: string; ready: boolean } | null>(null);
   const [enabledRig, setEnabledRig] = useState<string | null>(null);
@@ -116,8 +120,11 @@ export function FighterFigure({
     '--fighter-idle-duration': `${idleSeconds}s`,
   } as CSSProperties;
 
+  const callout = comic && role === 'target' && strike
+    ? <ComicCallout key={`comic-${visualId(strike)}`} strike={strike} language={language} /> : null;
+
   if (rig && skeletalReady) return (
-    <div className="fighter-figure absolute inset-0 pointer-events-none" style={style} data-quality={lowQuality ? 'low' : 'full'}>
+    <div className={`fighter-figure ${comic ? 'fighter-figure--comic' : ''} absolute inset-0 pointer-events-none`} style={style} data-quality={lowQuality ? 'low' : 'full'}>
       <div className="fighter-figure__size absolute inset-0">
         <div className={className}>
           <SkeletalFighter rig={rig} name={name} dir={dir} alive={alive} won={won} strike={strike} speed={speed} className="absolute inset-0 w-full h-full"
@@ -125,6 +132,7 @@ export function FighterFigure({
           <CombatEffects strike={strike} role={role} won={won} />
         </div>
       </div>
+      {callout}
     </div>
   );
 
@@ -144,7 +152,7 @@ export function FighterFigure({
     : tone === 'block' ? 'block' : tone === 'dodge' ? 'dodge' : 'hit';
 
   return (
-    <div className="fighter-figure absolute inset-0 pointer-events-none" style={style} data-quality={lowQuality ? 'low' : 'full'}>
+    <div className={`fighter-figure ${comic ? 'fighter-figure--comic' : ''} absolute inset-0 pointer-events-none`} style={style} data-quality={lowQuality ? 'low' : 'full'}>
       <div key={event ? `${visualId(event)}-${role}` : 'still'} data-pose={poseKind} data-phase={event ? phase : 'idle'} className={`fighter-figure__motion absolute inset-0 ${motion}`}>
         <div className="fighter-figure__size absolute inset-0">
           <div className={`fighter-figure__breath absolute inset-0 ${!performing && alive && !won ? 'fighter-figure__breath--idle' : ''}`}>
@@ -175,6 +183,7 @@ export function FighterFigure({
         </>}
       </div>
       {role === 'target' && strike && <Impact key={visualId(strike)} strike={strike} />}
+      {callout}
     </div>
   );
 }

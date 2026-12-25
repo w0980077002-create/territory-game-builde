@@ -2,9 +2,9 @@ import { BIOMES, CREATURES, PORTALS, type Biome, type Species } from './catalog'
 export type Phase = 'LOBBY' | 'ENTER' | 'RUN_RIGHT' | 'WAVE_SPAWN' | 'APPROACH' | 'FIGHT' | 'CLEAR' | 'PORTAL_CHOICE' | 'PORTAL_ENTER' | 'NEXT_ROOM' | 'BOSS' | 'VICTORY' | 'DEFEAT';
 export type Pose = 'idle' | 'run' | 'attack' | 'hit' | 'block' | 'dodge' | 'death';
 export type Skill = 'cleave' | 'ward' | 'heal' | 'dodge';
-/** How the floor master answers the player's habits; every other heavy blow keeps the plain pattern. */
-export type BossMove = 'shove' | 'breaker';
-export interface Enemy { /** Hall champion (#490): own pattern, same total wave health. */ elite?: boolean; openUntil?: number; braceUntil?: number; braceReady?: number; struck?: number; /** Common foes (#490): one reaction per life. */ reacted?: boolean; hopUntil?: number; feint?: boolean; move?: BossMove; id: number; species: Species; worldX: number; hp: number; maxHp: number; pose: Pose; poseUntil: number; ready: number; impact: number; deathAt: number; lane: number; attacks: number; heavy: boolean }
+/** 'shove' and 'breaker' answer the player's habits; 'echo' and 'channel' are the own moves of phases 2 and 3. */
+export type BossMove = 'shove' | 'breaker' | 'echo' | 'channel';
+export interface Enemy { /** Hall champion (#490): own pattern, same total wave health. */ elite?: boolean; openUntil?: number; braceUntil?: number; braceReady?: number; struck?: number; /** Common foes (#490): one reaction per life. */ reacted?: boolean; hopUntil?: number; feint?: boolean; move?: BossMove; /** The first half of an 'echo' has landed. */ echoed?: boolean; id: number; species: Species; worldX: number; hp: number; maxHp: number; pose: Pose; poseUntil: number; ready: number; impact: number; deathAt: number; lane: number; attacks: number; heavy: boolean }
 export interface Effect { x: number; lane: number; text: string; kind: 'hit' | 'block' | 'heal' | 'slash' | 'shock' | 'energy' | 'dodge' | 'impact'; born: number }
 export interface World {
   rules: 1 | 2; floor: number; unlockedFloor: number; stars: number[];
@@ -42,6 +42,12 @@ export function createWorld(): World {
  * a breaker halves Ward's protection and leaves the boss open when evaded.
  * One heavy cycle holds about nine strikes, so 12 means the previous heavy blow was not answered at all. */
 export const BOSS_ANSWER = { firstAttack: 6, blocks: 2, strikes: 12, shovePower: .7, stagger: 1.2, breakerWard: .5, openSeconds: 2, openDamage: 1.25 };
+/** Phase moves share the plain heavy blow's power: an echo lands as two halves (Ward outlasts both, one evade does not),
+ * a channel winds up longer and Cleave breaks it. Neither adds damage, and the rest after the blow stays the same. */
+export const BOSS_PHASE = { echoGap: .8, channelWindup: 2.2, brokenSeconds: 1.2 };
+const phaseMove = (w: World): BossMove | undefined => w.rules !== 2 ? undefined : w.bossPhase === 3 ? 'channel' : w.bossPhase === 2 ? 'echo' : undefined;
+/** Full length of the boss windup now on screen; shared by the engine and every telegraph. */
+export const bossWindup = (e: Enemy) => !e.heavy ? .95 : e.echoed ? BOSS_PHASE.echoGap : e.move === 'channel' ? BOSS_PHASE.channelWindup : 1.45;
 /** Champions close every hall. Each third blow is telegraphed, twice as hard and followed by a matching rest.
  * Casters brace after a flurry of basic strikes: Cleave breaks the guard. The others are left open by a timed evade. */
 export const ELITE = { hp: 1.8, windup: 1, power: 2, rest: 2.4, open: 1.5, flurry: 3, brace: 1.8, braceCooldown: 6, braceResist: .5 };
@@ -216,7 +222,7 @@ export function update(w: World, delta: number) {
   }
   if (w.cleaveImpact && w.time >= w.cleaveImpact) {
     w.cleaveImpact = 0;
-    w.enemies.filter(e => w.cleaveTargets.includes(e.id) && e.worldX - w.heroX < 260).forEach(e => { if (e.species === 'boss') w.bossStrikes++; if (e.elite) { e.braceUntil = 0; e.struck = 0; } hurt(w, e, Math.round(BALANCE.cleaveDamage * might(w))); if (e.species === 'eel' && canReact(w, e)) { e.reacted = true; e.braceUntil = w.time + REACTION.dig; } });
+    w.enemies.filter(e => w.cleaveTargets.includes(e.id) && e.worldX - w.heroX < 260).forEach(e => { if (e.species === 'boss') w.bossStrikes++; const broken = e.hp > 0 && e.move === 'channel' && e.impact > w.time; if (broken) e.impact = 0; if (e.elite) { e.braceUntil = 0; e.struck = 0; } hurt(w, e, Math.round(BALANCE.cleaveDamage * might(w))); if (broken && e.hp > 0) w.bossOpenUntil = w.time + BOSS_PHASE.brokenSeconds; if (e.species === 'eel' && canReact(w, e)) { e.reacted = true; e.braceUntil = w.time + REACTION.dig; } });
     fx(w, w.heroX + 70, '', 'slash'); w.cleaveTargets = [];
   }
   const age = w.time - w.phaseAt;
@@ -259,18 +265,21 @@ export function update(w: World, delta: number) {
       else if (w.time > e.poseUntil) e.pose = 'idle';
       if (gap <= spec.range + 16 && w.time >= e.ready && e.pose !== 'hit' && !e.impact) {
         e.attacks++; e.heavy = (e.species === 'boss' || !!e.elite) && e.attacks % 3 === 0;
-        e.move = e.heavy ? bossAnswer(w, e) : undefined;
-        const windup = e.species === 'boss' ? (e.heavy ? 1.45 : .95) : e.heavy ? ELITE.windup : e.feint ? REACTION.feint : .5;
-        e.pose = 'attack'; e.poseUntil = w.time + windup + .3; e.impact = w.time + windup; e.ready = w.time + (e.species === 'boss' ? 3.6 - w.bossPhase * .15 : e.heavy ? 2.4 + ELITE.rest : 2.4);
+        e.echoed = undefined;
+        e.move = e.heavy && e.species === 'boss' ? bossAnswer(w, e) ?? phaseMove(w) : undefined;
+        const windup = e.species === 'boss' ? bossWindup(e) : e.heavy ? ELITE.windup : e.feint ? REACTION.feint : .5;
+        e.pose = 'attack'; e.poseUntil = w.time + windup + .3; e.impact = w.time + windup; e.ready = w.time + (e.species === 'boss' ? 3.6 - w.bossPhase * .15 + (e.move === 'channel' ? windup - 1.45 : e.move === 'echo' ? BOSS_PHASE.echoGap : 0) : e.heavy ? 2.4 + ELITE.rest : 2.4);
       }
       if (e.impact && w.time >= e.impact) {
-        e.impact = 0;
+        const second = !!e.echoed, half = e.move === 'echo';
+        e.impact = 0; e.echoed = undefined;
+        if (half && !second) { e.echoed = true; e.impact = w.time + BOSS_PHASE.echoGap; e.pose = 'attack'; e.poseUntil = e.impact + .3; }
         if (Math.abs(e.worldX - w.heroX) <= spec.range + 35) {
           const dodged = w.time < w.dodgeUntil;
           const blocked = !dodged && w.time < w.shieldUntil; const rawPower = Math.round((e.species === 'boss' ? (e.heavy ? 125 + w.bossPhase * 30 : 45 + w.bossPhase * 12) : spec.damage * (e.heavy ? ELITE.power : 1)) * depth(vigor(w)) * (w.rules === 2 && e.species !== 'boss' ? difficulty(w).damage : 1));
-          const power = Math.max(1, (rawPower - Math.floor(w.defenseBonus / 15)) / (1 + w.honorBonus)); const force = e.move === 'shove' ? power * BOSS_ANSWER.shovePower : power;
-          const damage = dodged ? 0 : blocked ? Math.ceil(force * (e.move === 'breaker' ? BOSS_ANSWER.breakerWard : .15)) : e.move === 'shove' ? Math.max(1, Math.round(force)) : power;
-          if (e.species === 'boss' && (blocked || dodged)) { w.bossStrikes = 0; if (blocked) w.bossBlocks++; }
+          const power = Math.max(1, (rawPower - Math.floor(w.defenseBonus / 15)) / (1 + w.honorBonus)); const force = e.move === 'shove' ? power * BOSS_ANSWER.shovePower : half ? power / 2 : power;
+          const damage = dodged ? 0 : blocked ? Math.ceil(force * (e.move === 'breaker' ? BOSS_ANSWER.breakerWard : .15)) : e.move === 'shove' || half ? Math.max(1, Math.round(force)) : power;
+          if (e.species === 'boss' && (blocked || dodged)) { w.bossStrikes = 0; if (blocked && !second) w.bossBlocks++; }
           if (blocked) w.blocks++;
           if (dodged) w.dodges++;
           w.hp = Math.max(0, w.hp - damage); w.pose = dodged ? 'dodge' : blocked ? 'block' : 'hit'; w.poseUntil = Math.max(w.poseUntil, w.time + .28); w.heroActionAt = w.time;
@@ -280,7 +289,7 @@ export function update(w: World, delta: number) {
           if (e.move === 'shove' && !dodged && !blocked) { w.heroImpact = 0; w.heroReady = Math.max(w.heroReady, w.time + BOSS_ANSWER.stagger); }
           if (e.move === 'breaker' && dodged) { w.bossOpenUntil = w.time + BOSS_ANSWER.openSeconds; e.ready += 1; }
           fx(w, w.heroX, dodged ? 'dodge' : blocked ? 'block' : `−${damage}`, dodged ? 'dodge' : blocked ? 'block' : 'hit');
-          if (e.species === 'boss' || e.species === 'moth') {
+          if ((e.species === 'boss' && !second) || e.species === 'moth') {
             w.followerHp.forEach((hp, i) => {
               if (hp <= 0) return;
               if (!e.heavy && (e.attacks + i) % 3 === 0) { w.followerPose[i] = 'dodge'; w.followerUntil[i] = w.time + .45; fx(w, w.followerX[i], 'dodge', 'dodge', -i - 1); return; }
@@ -327,7 +336,9 @@ export function update(w: World, delta: number) {
     }
     if (w.auto) {
       // Reserve energy for readable boss counterplay; basic attacks remain automatic.
-      if (alive.some(e => (e.species === 'boss' || e.elite) && e.heavy && e.impact > w.time && e.impact - w.time < .6) && w.shieldUntil <= w.time && w.dodgeUntil <= w.time) {
+      const channel = alive.find(e => e.move === 'channel' && e.impact > w.time);
+      if (channel && !w.cleaveImpact && channel.impact - w.time > .35) skill(w, 'cleave');
+      if (alive.some(e => (e.species === 'boss' || e.elite) && e.heavy && !(e.move === 'channel' && w.cleaveImpact) && e.impact > w.time && e.impact - w.time < .6) && w.shieldUntil <= w.time && w.dodgeUntil <= w.time) {
         const [first, second]: Skill[] = alive.some(e => e.move === 'breaker' && e.impact > w.time) ? ['dodge', 'ward'] : ['ward', 'dodge'];
         if (!skill(w, first)) skill(w, second);
       }

@@ -104,6 +104,31 @@ assert.ok(skill(exact, 'ward')); assert.equal(exact.energy, 0);
  saved.enemies[0].move='nuke';assert.equal(decodeCheckpoint(pack(saved)),null);
  console.log(`✓ boss answers the player's style: guard → ${heavies(guard).join('/')}, attack → ${heavies(attack).join('/')}; counters, opening, old saves`);
 }
+// #490: phases 2 and 3 change the move, not the power.
+{
+ const arena=(phase,extra={})=>{const w=newWorld();newStart(w);Object.assign(w,{phase:'BOSS',time:10,phaseAt:10,portalX:0,stars:[1,1,1,1],bossSpawned:true,hp:MAX_HP,energy:100,followerHp:[0,0],critChance:0,heroReady:100});
+  const max=90000,hp=max*{1:.9,2:.5,3:.2}[phase];w.enemies=[{id:1,species:'boss',worldX:w.heroX+170,hp,maxHp:max,pose:'idle',poseUntil:0,ready:0,impact:0,deathAt:0,lane:0,attacks:2,heavy:false}];return Object.assign(w,extra);};
+ const run=(phase,act=()=>{},extra)=>{const w=arena(phase,extra);update(w,.025);const b=w.enemies[0],from=w.time,ready=b.ready;let hits=0,last=w.hp,end=0,min=MAX_HP;while(w.time<from+3.3){act(w,b);update(w,.025);if(w.hp!==last){hits++;last=w.hp;end=w.time-from;}min=Math.min(min,w.hp);}return {w,b,hits,end,rest:ready-from,lost:MAX_HP-min,move:b.move};};
+ const before=(w,b,s)=>b.impact>w.time&&b.impact-w.time<s;
+ const plain=run(1),echo=run(2),channel=run(3);
+ assert.deepEqual([plain.move,echo.move,channel.move],[undefined,'echo','channel']);assert.deepEqual([plain.hits,echo.hits,channel.hits],[1,2,1]);
+ const flat=phase=>run(phase,()=>{},{rules:1}).lost;
+ assert.ok(Math.abs(echo.lost-flat(2))<=2,`Two halves cost one blow: ${echo.lost} vs ${flat(2)}`);assert.ok(Math.abs(channel.lost-flat(3))<=1,`Same power: ${channel.lost} vs ${flat(3)}`);
+ assert.ok(echo.end-1.45>.7&&channel.end>2.1,'The second half and the channel are seen in advance');
+ assert.ok(echo.rest-echo.end>=plain.rest-plain.end-.35&&channel.rest-channel.end>=plain.rest-plain.end-.35,'The rest after a blow is kept');
+ const ward=run(2,(w,b)=>{if(b.move==='echo'&&!b.echoed&&before(w,b,.5))skill(w,'ward');});assert.ok(ward.lost<echo.lost*.2,'One Ward outlasts both halves');assert.equal(ward.w.bossBlocks,1,'A double blow is one habit');
+ const evade=run(2,(w,b)=>{if(b.move==='echo'&&!b.echoed&&before(w,b,.3))skill(w,'dodge');});assert.equal(evade.hits,1);assert.ok(evade.lost>echo.lost*.4&&evade.lost<echo.lost*.6,'One evade beats one half');
+ const cleave=run(3,(w,b)=>{if(before(w,b,1.4))skill(w,'cleave');});assert.equal(cleave.lost,0,'Cleave breaks the channel');assert.ok(cleave.w.bossOpenUntil>10);assert.equal(cleave.b.attacks,3,'A broken channel brings no earlier blow');
+ const slow=run(3,(w,b)=>{if(before(w,b,.2))skill(w,'cleave');});assert.equal(slow.lost,channel.lost,'A late Cleave is too late');assert.equal(slow.w.bossOpenUntil,0);
+ for(const s of ['ward','dodge'])assert.ok(run(3,(w,b)=>{if(before(w,b,.4))skill(w,s);}).lost<channel.lost*.2,'Defence still works');
+ for(const p of [2,3])assert.equal(run(p,()=>{},{rules:1}).move,undefined,'Old attempts keep their rules');
+ const auto=run(3,()=>{},{auto:true});assert.equal(auto.lost,0,'Auto breaks the channel too');
+ const cp=await build({entryPoints:['src/game/cavePreviewWorld/checkpoint.ts'],bundle:true,write:false,format:'esm',platform:'node'});
+ const {decodeCheckpoint}=await import('data:text/javascript;base64,'+Buffer.from(cp.outputFiles[0].text).toString('base64'));
+ const mid=arena(2);while(!mid.enemies[0].echoed)update(mid,.025);const back=newWorld();newStart(back);back.enemies=mid.enemies;
+ const saved=decodeCheckpoint(JSON.stringify({version:1,runId:'r1',world:back}));assert.equal(saved.world.enemies[0].echoed,true);assert.equal(saved.world.enemies[0].move,'echo');
+ console.log(`✓ boss phases: collapse ${plain.lost}, echo ${echo.lost} in two halves, channel ${channel.lost} broken by Cleave`);
+}
 // #490: a champion closes every hall without changing the wave's count or total health.
 {
  const w=newWorld();newStart(w);w.auto=true;w.autoPotions=true;const halls=new Set(),seen=new Set();let bosses=0;

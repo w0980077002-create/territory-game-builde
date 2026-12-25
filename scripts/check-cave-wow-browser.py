@@ -96,7 +96,7 @@ with sync_playwright() as p:
         # A long hit-stop holds the simulation clock, so a slow machine still sees the windup.
         if page.evaluate(STATE)['phase'] == 'BOSS':
             page.evaluate('window.__resume=structuredClone(__caveDemo.world)')
-            for move, words, advised in [('shove', ('Толчок', 'Shove'), 'ward'), ('breaker', ('Уклон', 'Evade'), 'dodge')]:
+            for move, words, advised in [('shove', ('Толчок', 'Shove'), 'ward'), ('breaker', ('Уклон', 'Evade'), 'dodge'), ('echo', ('Двойной', 'Double'), 'ward'), ('channel', ('Расколом', 'Cleave'), 'cleave')]:
                 page.evaluate("""m=>{const w=__caveDemo.world,b=w.enemies.find(e=>e.species==='boss');w.auto=false;w.energy=100;w.shieldUntil=0;w.dodgeUntil=0;for(const k in w.cooldown)w.cooldown[k]=0;
                   Object.assign(b,{pose:'attack',heavy:true,move:m,impact:w.time+1.2,poseUntil:w.time+1.5,ready:w.time+4});w.hitStop=0;__caveDemo.step(.3);w.hitStop=99}""", move)
                 warning = page.locator(f'.cx-warning[data-move={move}]'); warning.wait_for(state='visible', timeout=2000)

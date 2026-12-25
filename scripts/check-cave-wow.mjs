@@ -21,7 +21,7 @@ for (const file of readdirSync(dir).filter(f => f.endsWith('.ts'))) {
   // Only read-only lookups and types may be imported from the engine.
   for (const [, names] of source.matchAll(/import (?!type)\{([^}]+)\} from '[^']*cavePreviewWorld\/engine'/g))
     for (const name of names.split(',').map(n => n.trim()).filter(n => n && !n.startsWith('type ')))
-      assert.ok(['portalsFor', 'portalOffset', 'DIFFICULTY'].includes(name), `${file}: presentation must not drive the engine (${name})`);
+      assert.ok(['portalsFor', 'portalOffset', 'DIFFICULTY', 'bossWindup'].includes(name), `${file}: presentation must not drive the engine (${name})`);
 }
 
 // 2. Same seed, full floor, with and without the stage direction observing every tick.

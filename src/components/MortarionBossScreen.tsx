@@ -5,6 +5,7 @@ import { useStore } from '@/game/store';
 import { useGame } from '@/game/actions';
 import { getCombatAppearance } from '@/game/appearance';
 import { FighterFigure } from '@/components/arena/FighterFigure';
+import { ComicCallout } from '@/components/arena/ComicCallout';
 import type { StrikeEvent } from '@/game/useStrikeQueue';
 import { getMortarionBossState, hitMortarionBoss, type MortarionState } from '@/game/mortarionBoss';
 import { claimMortarionReward, getMortarionRewardStatus, type MortarionRewardStatus } from '@/game/mortarionRewards';
@@ -229,6 +230,7 @@ export function MortarionBossScreen({ playerId }: { playerId: string }) {
         {impact && <span key={`ring-${strikeId}`} className="mortarion-raid__hit-ring" data-testid="mortarion-confirmed-hit-contact" aria-hidden="true"/>}
         {impact && <span key={strikeId} className="mortarion-raid__impact" aria-hidden="true">✦</span>}
         {impact && <span key={`damage-${strikeId}`} className="mortarion-raid__damage">−{format(lastDamage)}</span>}
+        {impact && strike && <span key={`word-${strikeId}`} className="mortarion-raid__comic"><ComicCallout strike={{ ...strike, tone: 'crit' }} language={language} /></span>}
         {defeated && <div className="mortarion-raid__defeated" role="status">{en ? 'MORTARION DEFEATED!' : 'МОРТАРИОН ПОВЕРЖЕН!'}</div>}
       </div>
 

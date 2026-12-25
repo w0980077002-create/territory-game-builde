@@ -1,0 +1,49 @@
+/* Comic plate of a confirmed crit or block. Starts at blade contact, together
+   with the damage number, and ends inside the same strike window. */
+.comic-callout {
+  position: absolute;
+  z-index: 46;
+  top: 1%;
+  left: 50%;
+  width: min(116px, 118%);
+  opacity: 0;
+  pointer-events: none;
+  animation: comic-pop var(--fighter-impact-duration) ease-out var(--fighter-hit-delay) both;
+}
+.comic-callout--block { width: min(88px, 92%); top: 8%; }
+.comic-callout svg { display: block; width: 100%; overflow: visible; }
+.comic-callout__edge { fill: #15203a; stroke: #15203a; stroke-width: 7; stroke-linejoin: round; }
+.comic-callout__fill { fill: #ffca48; stroke: #fff5bd; stroke-width: 1.6; stroke-linejoin: round; }
+.comic-callout--1 .comic-callout__fill { fill: #ff9557; }
+.comic-callout--2 .comic-callout__fill { fill: #ffb03a; }
+.comic-callout--block .comic-callout__fill { fill: #7fd4f5; stroke: #e6faff; }
+.comic-callout__rays line { stroke: #fff2b8; stroke-width: 3.5; stroke-linecap: round; }
+.comic-callout--block .comic-callout__rays line { stroke: #d5f5ff; }
+.comic-callout text {
+  font: italic 900 23px 'Arial Black', 'Roboto Condensed', system-ui, sans-serif;
+  text-anchor: middle;
+  dominant-baseline: central;
+  fill: #fffbed;
+  stroke: #15203a;
+  stroke-width: 5.5;
+  stroke-linejoin: round;
+  paint-order: stroke;
+}
+/* The number steps under the plate; a block is already named on the plate. */
+.fighter-figure--comic .fighter-impact--crit .fighter-impact__label { top: 38%; }
+.fighter-figure--comic .fighter-impact--block .fighter-impact__label,
+.fighter-figure--comic .combat2d-effects--block .combat2d-label { display: none; }
+.fighter-figure[data-quality=low] .comic-callout__rays { display: none; }
+@keyframes comic-pop {
+  0% { opacity: 0; transform: translateX(-50%) rotate(-9deg) scale(.55); }
+  16% { opacity: 1; transform: translateX(-50%) rotate(-5deg) scale(1.1); }
+  30%, 80% { opacity: 1; transform: translateX(-50%) rotate(-5deg) scale(1); }
+  100% { opacity: 0; transform: translateX(-50%) rotate(-4deg) scale(1.03); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .comic-callout { animation-name: comic-still; animation-timing-function: steps(1, end); animation-fill-mode: forwards; }
+}
+@keyframes comic-still {
+  0%, 90% { opacity: 1; transform: translateX(-50%); }
+  100% { opacity: 0; transform: translateX(-50%); }
+}

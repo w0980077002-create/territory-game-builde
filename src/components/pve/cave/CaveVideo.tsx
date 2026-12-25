@@ -53,6 +53,8 @@ export function useVideosLeft(owner: string | undefined, open: boolean) {
 export function CaveVideo({owner,en,refresh}:{owner:string; en:boolean; refresh:()=>void}) {
   const [mode,setMode] = useState('hidden');
   const [left,setLeft] = useState(0);
+  // Late confirmations: keep asking for about two minutes while the panel is open.
+  const [recheck,setRecheck] = useState(0);
   const live = useRef(false);
   const request = (action: Parameters<typeof caveVideo>[1], id?:string) =>
     bounded(caveVideo(owner,action,id),12000);
@@ -77,6 +79,7 @@ export function CaveVideo({owner,en,refresh}:{owner:string; en:boolean; refresh:
   async function watch() {
     if (showing || mode !== 'ready') return;
     showing = true;
+    setRecheck(0);
     setMode('loading');
     let id: string | undefined;
     let completed = false;
@@ -122,7 +125,7 @@ export function CaveVideo({owner,en,refresh}:{owner:string; en:boolean; refresh:
   }
 
   useEffect(() => {
-    if (mode !== 'paid' && mode !== 'failed' && mode !== 'pending') return;
+    if ((mode !== 'paid' && mode !== 'failed' && mode !== 'pending') || recheck > 10) return;
     const timer = window.setTimeout(() => {
       void request('status').then(info => {
         if (!live.current) return;
@@ -131,10 +134,11 @@ export function CaveVideo({owner,en,refresh}:{owner:string; en:boolean; refresh:
           setMode('ready');
           refresh();
         } else if (info.state === 'limit') { setMode('limit'); refresh(); }
-      }).catch(() => {});
+        else if (info.state === 'pending') { setMode('pending'); setRecheck(n => n + 1); }
+      }).catch(() => { if (live.current) setRecheck(n => n + 1); });
     }, 11000);
     return () => clearTimeout(timer);
-  }, [mode,owner]);
+  }, [mode,owner,recheck]);
 
   if (mode === 'hidden') return null;
   const messages: Record<string,string> = en ? {
