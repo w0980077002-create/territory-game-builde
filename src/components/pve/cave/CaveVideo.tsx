@@ -53,9 +53,67 @@ export function useVideosLeft(owner: string | undefined, open: boolean) {
 export function CaveVideo({owner,en,refresh}:{owner:string; en:boolean; refresh:()=>void}) {
   const [mode,setMode] = useState('hidden');
   const [left,setLeft] = useState(0);
+  const [notice,setNotice] = useState<'paid'|'unpaid'|null>(null);
+  const [verifying,setVerifying] = useState(false);
   const live = useRef(false);
+  const checking = useRef(false);
+  // IDs come only from the server. Keep unresolved receipts in memory while
+  // this panel is open; a late confirmation of an older view must still count.
+  const outstanding = useRef(new Map<string,number>());
   const request = (action: Parameters<typeof caveVideo>[1], id?:string) =>
     bounded(caveVideo(owner,action,id),12000);
+
+  function applyStatus(info: Awaited<ReturnType<typeof caveVideo>>) {
+    if (info.state === 'ready' && [1,2,3].includes(info.remaining ?? 0)) {
+      setLeft(info.remaining!);
+      setMode('ready');
+    } else if (info.state === 'pending' || info.state === 'limit' || info.state === 'cooldown') {
+      setMode(info.state);
+    }
+  }
+
+  function observe(results: {id:string;state:string}[]) {
+    let paid = false, unpaid = false;
+    for (const {id,state} of results) {
+      if (state === 'paid' && outstanding.current.delete(id)) {
+        paid = true;
+        captureGameEvent('territory_ad_video', { mode: 'dark-stone-video', outcome: 'success' });
+      } else if (state === 'unpaid' && outstanding.current.has(id)) unpaid = true;
+      else if (['expired','cancelled','unavailable'].includes(state)) outstanding.current.delete(id);
+    }
+    if (paid) { setNotice('paid'); refresh(); }
+    else if (unpaid) setNotice('unpaid');
+    return paid;
+  }
+
+  async function verify() {
+    if (checking.current || showing || !live.current) return;
+    checking.current = true;
+    setVerifying(true);
+    try {
+      // Only check the existing IDs. No new start, SDK call or client credit.
+      const ids = [...outstanding.current.keys()];
+      const results = await Promise.all(ids.map(async id => {
+        try { return {id,state:(await request('check',id)).state}; }
+        catch { return {id,state:'unknown'}; }
+      }));
+      if (!live.current) return;
+      const paid = observe(results);
+      for (const [id,ack] of outstanding.current) {
+        if (performance.now()-ack >= 600000) outstanding.current.delete(id);
+      }
+      const info = await request('status');
+      if (!live.current) return;
+      applyStatus(info);
+      // Always refresh the authoritative balance, including when an older
+      // attempt was paid while another one remained pending on this device.
+      if (!paid && ['ready','limit','pending','cooldown'].includes(info.state)) refresh();
+    } catch { /* An explicit status retry remains available while the panel is open. */ }
+    finally {
+      checking.current = false;
+      if (live.current) setVerifying(false);
+    }
+  }
 
   useEffect(() => {
     live.current = true;
@@ -64,25 +122,23 @@ export function CaveVideo({owner,en,refresh}:{owner:string; en:boolean; refresh:
       void request('status').then(info => {
         if (ignore) return;
         // A postback may have arrived after the previous panel closed.
-        if (info.state === 'ready' || info.state === 'limit') refresh();
-        if (info.state === 'ready' && [1,2,3].includes(info.remaining ?? 0)) {
-          setLeft(info.remaining!);
-          setMode('ready');
-        } else if (info.state === 'pending' || info.state === 'limit') setMode(info.state);
+        if (['ready','limit','pending','cooldown'].includes(info.state)) refresh();
+        applyStatus(info);
       }).catch(() => {});
     }
     return () => { ignore = true; live.current = false; };
   }, [owner]);
 
   async function watch() {
-    if (showing || mode !== 'ready') return;
+    if (showing || checking.current || mode !== 'ready') return;
     showing = true;
+    setNotice(null);
     setMode('loading');
     let id: string | undefined;
     let completed = false;
     try {
       const info = await request('start');
-      if (info.state === 'limit' || info.state === 'pending') return setMode(info.state);
+      if (info.state === 'limit' || info.state === 'pending' || info.state === 'cooldown') return setMode(info.state);
       if (info.state !== 'started' || !info.attempt || !info.zone || !/^[1-9]\d{0,14}$/.test(info.zone))
         throw Error('unavailable');
       const acknowledgedAt = performance.now();
@@ -99,7 +155,8 @@ export function CaveVideo({owner,en,refresh}:{owner:string; en:boolean; refresh:
         return;
       }
       completed = true;
-      setMode('checking');
+      outstanding.current.set(id,acknowledgedAt);
+      if (live.current) setMode('checking');
       // A lost response can safely retry the same completion. Never replay the ad.
       let receipt = await request('done',id).catch(() => request('done',id));
       for (const delay of [1000,2000,4000]) {
@@ -108,11 +165,8 @@ export function CaveVideo({owner,en,refresh}:{owner:string; en:boolean; refresh:
         receipt = await request('check',id);
       }
       if (!live.current) return;
-      if (receipt.state === 'paid') {
-        captureGameEvent('territory_ad_video', { mode: 'dark-stone-video', outcome: 'success' });
-        refresh();
-        setMode('paid');
-      } else setMode(receipt.state === 'pending' ? 'pending' : 'failed');
+      observe([{id,state:receipt.state}]);
+      setMode(['paid','unpaid','pending','limit'].includes(receipt.state) ? receipt.state : 'failed');
     } catch {
       if (id && !completed) void request('cancel',id).catch(() => {});
       if (live.current) setMode(completed ? 'pending' : 'failed');
@@ -122,37 +176,40 @@ export function CaveVideo({owner,en,refresh}:{owner:string; en:boolean; refresh:
   }
 
   useEffect(() => {
-    if (mode !== 'paid' && mode !== 'failed' && mode !== 'pending') return;
-    const timer = window.setTimeout(() => {
-      void request('status').then(info => {
-        if (!live.current) return;
-        if (info.state === 'ready' && [1,2,3].includes(info.remaining ?? 0)) {
-          setLeft(info.remaining!);
-          setMode('ready');
-          refresh();
-        } else if (info.state === 'limit') { setMode('limit'); refresh(); }
-      }).catch(() => {});
-    }, 11000);
+    if (!['paid','failed','pending','unpaid','cooldown'].includes(mode)) return;
+    const timer = window.setTimeout(() => void verify(), 11000);
     return () => clearTimeout(timer);
   }, [mode,owner]);
 
   if (mode === 'hidden') return null;
   const messages: Record<string,string> = en ? {
     slow:'Waiting for the video to finish. You can close this panel.',
-    loading:'Opening video…', checking:'Checking the view…', limit:'Daily video limit reached. Resets at 00:00 UTC.',
-    pending:'Waiting for confirmation. Reopen Dark Stones later to check your balance.',
-    paid:'View confirmed. One Dark Stone awarded.', failed:'Video unavailable. Try again later.',
+    loading:'Opening video…', checking:'Checking the view…', limit:'Daily video reward limit reached. Resets at 00:00 UTC.',
+    cooldown:'Please wait a few seconds before starting another video.',
+    pending:'Waiting for ad network confirmation. A stone is awarded only for an eligible view.',
+    unpaid:'The ad network did not validate this view. No Dark Stone was awarded.',
+    paid:'View confirmed. Dark Stone reward credited.', failed:'Video unavailable. Try again later.',
   } : {
     slow:'Ждём завершения видео. Эту панель можно закрыть.',
-    loading:'Открываем видео…', checking:'Проверяем просмотр…', limit:'Лимит просмотров исчерпан до 00:00 UTC.',
-    pending:'Ждём подтверждения. Позже откройте «Тёмные камни» снова, чтобы проверить баланс.',
-    paid:'Просмотр подтверждён. Получен один Тёмный камень.', failed:'Видео недоступно. Попробуйте позже.',
+    loading:'Открываем видео…', checking:'Проверяем просмотр…', limit:'Лимит наград за видео исчерпан до 00:00 UTC.',
+    cooldown:'Подождите несколько секунд перед следующим видео.',
+    pending:'Ждём подтверждения сети. Камень выдаётся только за подтверждённый оплачиваемый просмотр.',
+    unpaid:'Сеть не засчитала просмотр, камень не начислен.',
+    paid:'Просмотр подтверждён. Награда начислена.', failed:'Видео недоступно. Попробуйте позже.',
   };
-  return mode === 'ready' ? <>
-    <button className="cx-primary" type="button" onClick={() => void watch()}>
-      {en ? 'Watch video · +1 Dark Stone' : 'Смотреть видео · +1 Тёмный камень'}
-    </button>
-    <small>{en ? `Optional Monetag ad. Today: ${left} of 3 left. Reward after confirmation.`
-      : `Реклама Monetag по желанию. Сегодня осталось ${left} из 3. Камень поступит после подтверждения.`}</small>
-  </> : <p role="status">{messages[mode]}</p>;
+  const canVerify = ['ready','paid','unpaid','pending','failed','limit','cooldown'].includes(mode);
+  return <>
+    {notice && notice !== mode && canVerify && <p role="status">{messages[notice]}</p>}
+    {mode === 'ready' ? <>
+      <button className="cx-primary" type="button" disabled={verifying} onClick={() => void watch()}>
+        {en ? 'Watch video · reward if confirmed' : 'Смотреть видео · награда при подтверждении'}
+      </button>
+      <small>{en ? `Optional Monetag ad. Today: ${left} of 3 rewards left. +1 Dark Stone only for an eligible, confirmed view.`
+        : `Реклама Monetag по желанию. Сегодня осталось ${left} из 3 наград. +1 Тёмный камень только за подтверждённый оплачиваемый просмотр.`}</small>
+    </> : <p role="status">{messages[mode]}</p>}
+    {canVerify && (outstanding.current.size > 0 || ['pending','unpaid','cooldown','failed'].includes(mode)) &&
+      <button type="button" disabled={verifying} onClick={() => void verify()}>
+        {en ? 'Check reward status' : 'Проверить статус награды'}
+      </button>}
+  </>;
 }

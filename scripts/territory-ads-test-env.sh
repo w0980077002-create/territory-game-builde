@@ -28,6 +28,7 @@ psql "$TEST_DB_URL" -v ON_ERROR_STOP=1 -q -c "$(sed '/^-- The player/,$d' "$STON
 if [[ "$(psql "$TEST_DB_URL" -tA -c "SELECT to_regclass('territory_private.cave_video_v1') IS NOT NULL")" != t ]]; then
   psql "$TEST_DB_URL" -v ON_ERROR_STOP=1 -q -f supabase/staged/territory_cave_video_v1.sql
 fi
+psql "$TEST_DB_URL" -v ON_ERROR_STOP=1 -q -f supabase/staged/territory_cave_video_valued_v2.sql
 
 echo "2/4 Edge secrets (values hidden)"
 npx --yes supabase secrets set --project-ref "$REF" \

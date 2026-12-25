@@ -55,6 +55,18 @@ await db.exec(stones.slice(0,stones.indexOf('-- The player')));
 await db.exec(`INSERT INTO territory_private.dark_stones_v1(player_id) SELECT id FROM public.players;`);
 await db.exec(readFileSync('supabase/staged/territory_cave_video_v1.sql','utf8'));
 const sql = 'SELECT public.territory_cave_video_v1($1,$2,$3,$4,$5) result';
+// Create a legacy non-valued receipt using the original deployed function.
+const legacyCall=async(action,attempt=null,event=null)=>(await query(sql,[action,action==='postback'?null:other,'123',attempt,event])).result;
+const legacy=(await legacyCall('start')).attempt;
+assert.equal((await legacyCall('done',legacy)).state,'pending');
+assert.equal((await legacyCall('postback',legacy,'non_valued')).state,'paid');
+const legacyReceipt=await query('SELECT * FROM territory_private.cave_video_v1 WHERE id=$1',[legacy]);
+const legacyBalance=(await query('SELECT balance FROM territory_private.dark_stones_v1 WHERE player_id=$1',[other])).balance;
+await db.exec(readFileSync('supabase/staged/territory_cave_video_valued_v2.sql','utf8'));
+assert.equal((await legacyCall('postback',legacy,'valued')).state,'paid');
+assert.equal((await legacyCall('done',legacy)).state,'paid');
+assert.deepEqual(await query('SELECT * FROM territory_private.cave_video_v1 WHERE id=$1',[legacy]),legacyReceipt);
+assert.equal((await query('SELECT balance FROM territory_private.dark_stones_v1 WHERE player_id=$1',[other])).balance,legacyBalance);
 for (const role of ['anon','authenticated']) {
   await db.exec('SET ROLE '+role);
   await assert.rejects(query(sql,['start',owner,'123',null,null]),/permission denied/);
@@ -103,20 +115,68 @@ const expired=(await act('start')).attempt;
 await db.exec("UPDATE territory_private.cave_video_v1 SET started=started-interval '11 minutes'");
 await callback(expired);
 assert.equal((await act('done',expired)).state,'expired');
-for (const reward of ['non_valued','valued']) {
-  await advance();
-  const ad=(await act('start')).attempt;
-  const before=await balance();
-  assert.equal((await callback(ad,reward)).status,200);
-  assert.equal(await balance(),before);
-  assert.equal((await act('done',ad)).state,'paid');
-  assert.equal(await balance(),before+1);
-}
+// Non-valued is recorded but cannot award or consume one of the three rewards.
+await advance();
+const unpaid=(await act('start')).attempt;
+assert.equal((await callback(unpaid,'non_valued')).status,200);
+assert.equal((await act('done',unpaid)).state,'unpaid');
+await callback(unpaid,'non_valued');
+assert.equal((await act('check',unpaid)).state,'unpaid');
+assert.deepEqual(await act('status'),{state:'ready',remaining:2});
+assert.equal((await act('start')).state,'cooldown');
+assert.equal(await balance(),6);
+assert.deepEqual(await query('SELECT network,paid_day,closed FROM territory_private.cave_video_v1 WHERE id=$1',[unpaid]),
+  {network:'non_valued',paid_day:null,closed:false});
+// After the existing 10-second start cooldown, a fresh attempt can start
+// while the old one remains open for a possible late valued callback.
+await advance();
+const promoted=(await act('start')).attempt;
+assert.ok(promoted && promoted!==unpaid);
+assert.equal((await act('start')).state,'pending');
+assert.equal((await act('done',promoted)).state,'pending');
+await callback(promoted,'non_valued');
+assert.equal((await act('check',promoted)).state,'unpaid');
+assert.equal(await balance(),6);
+// Prepare a third unpaid receipt for the expired-window regression.
+await advance();
+const lateExpired=(await act('start')).attempt;
+await callback(lateExpired,'non_valued');
+assert.equal((await act('done',lateExpired)).state,'unpaid');
+await db.query("UPDATE territory_private.cave_video_v1 SET started=started-interval '11 minutes' WHERE id=$1",[lateExpired]);
+await callback(lateExpired,'valued');
+assert.equal((await act('check',lateExpired)).state,'expired');
+assert.equal(await balance(),6);
+// A correctly valued callback on an old attempt may arrive during a new ad,
+// but the wallet lock still owns the daily quota across all attempts.
+await advance();
+const valuedFirst=(await act('start')).attempt;
+assert.equal((await act('status')).state,'pending');
+await callback(unpaid,'valued');
+assert.equal((await act('check',unpaid)).state,'paid');
+await callback(unpaid,'non_valued');
+await callback(unpaid,'valued');
+assert.equal(await balance(),7);
+assert.equal((await act('status')).state,'pending');
+await callback(valuedFirst,'valued');
+await callback(valuedFirst,'non_valued');
+assert.equal(await balance(),7);
+assert.equal((await act('done',valuedFirst)).state,'paid');
+assert.equal((await query('SELECT network FROM territory_private.cave_video_v1 WHERE id=$1',[valuedFirst])).network,'valued');
 assert.equal(await balance(),8);
+// A different old unpaid attempt can receive valued but must not create
+// a fourth reward, even when the provider or client repeats the callback.
+await callback(promoted,'valued');
+assert.equal((await act('check',promoted)).state,'limit');
+assert.equal((await act('done',promoted)).state,'limit');
+await callback(promoted,'valued');
+assert.equal(await balance(),8);
+assert.deepEqual(await query('SELECT network,paid_day FROM territory_private.cave_video_v1 WHERE id=$1',[promoted]),{network:'valued',paid_day:null});
 assert.equal((await act('start')).state,'limit');
+// Move beyond the grace window before simulating the next UTC day.
+await db.query("UPDATE territory_private.cave_video_v1 SET started=started-interval '11 minutes' WHERE id=$1",[promoted]);
 await db.exec("UPDATE territory_private.cave_video_v1 SET paid_day=paid_day-1");
 assert.equal((await act('status')).remaining,3);
 await callback(id);
 assert.equal(await balance(),8);
 await db.close();
-console.log('PASS Cave video: both event orders, owner, roles, disabled, wrong zone/key, expiry, cancel, replay, UTC cap');
+console.log('PASS Cave video: valued-only, unpaid/cooldown/retry, non-valued expiry, late promotion during another attempt, late valued at quota, no downgrade, legacy receipt, both event orders, owner, roles, disabled, wrong zone/key, cancel, replay, UTC cap');

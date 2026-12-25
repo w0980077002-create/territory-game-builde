@@ -48,12 +48,66 @@ def run_floor(p,lang,reloads=False):
  assert world(p)['phase']=='VICTORY', world(p)['phase']
  assert phases=={1,2,3},phases
  assert world(p)['kills']==sum(9+i%3 for i in range(4))+1
+# Exercise the real CaveVideo component and authoritative fixture balance,
+# never the provider SDK, a real postback, production or external services.
+def late_video(browser,lang,width,initial='unpaid'):
+ ctx=browser.new_context(viewport={'width':width,'height':740},is_mobile=True,has_touch=True)
+ try:
+  v=ctx.new_page(); errors=[];external=[]
+  v.on('pageerror',lambda e:errors.append(str(e)))
+  v.on('request',lambda r:external.append(r.url) if r.url.startswith(('https://','http://')) and not r.url.startswith(URL.rsplit('/',1)[0]+'/') else None)
+  v.add_init_script("""{
+    const t={calls:[],shows:0,paid:false,started:false,initial:INITIAL_STATE,id:'00000000-0000-4000-8000-000000000011'};
+    window.__videoFixture=t;
+    window.Telegram={WebApp:{initData:'fixture'}};
+    window.show_123=async ({ymid})=>{if(ymid!==t.id)throw Error('attempt mismatch');t.shows++};
+    window.__caveVideoMock=async(owner,action,id)=>{
+      if(owner!=='fixture-account')throw Error('owner mismatch');
+      t.calls.push(action);
+      if(action==='status')return t.started&&!t.paid&&t.initial==='pending'?{state:'pending'}:{state:'ready',remaining:t.paid?2:3};
+      if(action==='start'){if(t.started)throw Error('new ad forbidden in this test');t.started=true;return {state:'started',attempt:t.id,zone:'123'}}
+      if(id!==t.id)throw Error('receipt mismatch');
+      if(action==='done'||action==='check')return {state:t.paid?'paid':t.initial};
+      throw Error('unexpected action '+action);
+    };
+  }""".replace('INITIAL_STATE',json.dumps(initial)))
+  v.goto(URL+'?lang='+lang);ready(v)
+  v.locator('.cx-cloud-progress button').first.click()
+  watch=button(v,'Смотреть видео · награда при подтверждении','Watch video · reward if confirmed',lang)
+  watch.wait_for();watch.click()
+  unpaid='Сеть не засчитала просмотр, камень не начислен.' if lang=='ru' else 'The ad network did not validate this view. No Dark Stone was awarded.'
+  paid='Просмотр подтверждён. Награда начислена.' if lang=='ru' else 'View confirmed. Dark Stone reward credited.'
+  pending='Ждём подтверждения сети. Камень выдаётся только за подтверждённый оплачиваемый просмотр.' if lang=='ru' else 'Waiting for ad network confirmation. A stone is awarded only for an eligible view.'
+  v.get_by_text(unpaid if initial=='unpaid' else pending,exact=True).wait_for()
+  if initial=='unpaid':
+   button(v,'Проверить статус награды','Check reward status',lang).click()
+   watch.wait_for()
+   assert v.get_by_text(unpaid,exact=True).is_visible(), 'unpaid remains explicit when new start is available'
+  assert v.locator('.cx-camp').get_by_text('◆ 50',exact=True).is_visible()
+  assert v.evaluate('__videoFixture.shows===1')
+  # Simulate the trusted store settling that same receipt later. Still on the
+  # same open panel; the UI must read the receipt and balance, not replay SDK.
+  v.evaluate("""()=>{const t=__videoFixture;t.paid=true;
+    const s=JSON.parse(localStorage.getItem('cave-fixture-server')||'{"completed_stage":0,"unlocked_stage":1,"dark_stones":50,"runs":{}}');
+    s.dark_stones++;localStorage.setItem('cave-fixture-server',JSON.stringify(s));}""")
+  button(v,'Проверить статус награды','Check reward status',lang).click()
+  v.get_by_text(paid,exact=True).wait_for()
+  v.locator('.cx-camp').get_by_text('◆ 51',exact=True).wait_for()
+  watch.wait_for()
+  assert v.evaluate('__videoFixture.shows===1 && __videoFixture.calls.filter(x=>x==="start").length===1 && __videoFixture.calls.includes("check")')
+  assert v.evaluate('document.documentElement.scrollWidth<=innerWidth')
+  assert not errors,errors
+  assert not external,external
+ finally:
+  ctx.close()
 reports=[]
 with sync_playwright() as pw:
  browser=pw.chromium.launch(headless=True,executable_path=os.getenv('CAVE_BROWSER') or shutil.which('chromium') or shutil.which('chromium-browser'),args=['--no-sandbox'])
  for lang in ['ru','en']:
   for width in [320,360,390,430]:
    if os.getenv('CAVE_CASE') and os.getenv('CAVE_CASE')!=f'{lang}-{width}': continue
+   late_video(browser,lang,width)
+   if lang=='ru' and width==320: late_video(browser,lang,width,'pending')
    ctx=browser.new_context(viewport={'width':width,'height':740},is_mobile=True,has_touch=True)
    p=ctx.new_page(); errors=[];p.on('pageerror',lambda e:errors.append(str(e)))
    p.goto(URL+'?lang='+lang);ready(p)
@@ -75,7 +129,7 @@ with sync_playwright() as pw:
    entry=button(v,'В путь →','Set out →',lang); assert entry.bounding_box()['y']>=shortcut.bounding_box()['y']+44
    v.screenshot(path=str(OUT/f'{lang}-{width}-video.png'),animations='disabled')
    shortcut.click(); assert v.locator('.cx-panel').is_visible()
-   button(v,'Смотреть видео · +1 Тёмный камень','Watch video · +1 Dark Stone',lang).wait_for()
+   button(v,'Смотреть видео · награда при подтверждении','Watch video · reward if confirmed',lang).wait_for()
    v.evaluate("window.__caveVideoState={state:'limit'}"); button(v,'← В бой','← To battle',lang).click()
    v.wait_for_timeout(150); assert shortcut.count()==0
    # Without a stone the refusal leads to the place that explains how to get one.
@@ -168,7 +222,7 @@ with sync_playwright() as pw:
     p.wait_for_timeout(950)
     assert p.evaluate('(key)=>localStorage.getItem(key)',KEY)=='newer-checkpoint-sentinel'
    assert not errors,errors
-   reports.append({'language':lang,'width':width,'full_floor':True,'boss_phases':[1,2,3],'lost_start_response':True,'lost_finish_response':True,'repeat_farm':True,'offline_exit':True,'double_tap':True,'second_device':True,'no_page_errors':True})
+   reports.append({'language':lang,'width':width,'full_floor':True,'boss_phases':[1,2,3],'lost_start_response':True,'lost_finish_response':True,'repeat_farm':True,'offline_exit':True,'double_tap':True,'second_device':True,'no_page_errors':True,'late_video_receipt_without_replay':True})
    print('PASS',lang,width,'real full floor, replay, lost start/finish response, reload, floor farm, windows, hero stats',flush=True)
    ctx.close()
  browser.close()
