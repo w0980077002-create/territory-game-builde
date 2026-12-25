@@ -30,8 +30,7 @@
   paint-order: stroke;
 }
 /* The number steps under the plate; a block is already named on the plate. */
-.fighter-figure--comic .fighter-impact--crit .fighter-impact__label,
-.fighter-figure--comic .combat2d-effects--crit .combat2d-label { top: 38%; }
+.fighter-figure--comic .fighter-impact--crit .fighter-impact__label { top: 38%; }
 .fighter-figure--comic .fighter-impact--block .fighter-impact__label,
 .fighter-figure--comic .combat2d-effects--block .combat2d-label { display: none; }
 .fighter-figure[data-quality=low] .comic-callout__rays { display: none; }
