@@ -1,6 +1,5 @@
-import { captureGameEvent } from './analytics';
-import { starsInvoice, starsStatus, type StarsItem } from './starsApi';
-import { getTelegramUser } from './telegram';
+import { captureGameEvent } from '@/game/analytics';
+import { starsInvoice, starsStatus, type StarsItem } from '@/game/starsApi';
 
 /**
  * One Stars purchase at a time for the whole app. The state lives here, not in a shop panel, so closing
@@ -17,7 +16,7 @@ type Order = { orderId: string; darkStones: number; confirmed: boolean; quiet?: 
 const MINUTE = 60_000;
 const FIRST_CHECKS = [0, 1000, 2000, 4000, 8000];
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-const orderKey = () => `territory_stars_order_v1:${getTelegramUser()?.id ?? 0}`;
+const orderKey = () => `territory_stars_order_v1:${window.Telegram?.WebApp?.initDataUnsafe?.user?.id ?? 0}`;
 
 let checkout: Checkout = { mode: 'idle', gained: 0 };
 let current: Order | null = null;
