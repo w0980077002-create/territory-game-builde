@@ -114,6 +114,9 @@ type GameEventProps = {
   mode?: string;
   outcome?: 'won' | 'lost' | 'error' | 'success';
   duration?: 'under_10s' | '10_60s' | 'over_60s';
+  foe?: 'boss' | 'normal';
+  control?: 'auto' | 'manual';
+  chapter?: '1' | '2' | '3+';
 };
 
 // Only allow enumerated event names and enumerated public properties.
@@ -131,6 +134,9 @@ export function captureGameEvent(name: GameEvent, details: GameEventProps = {}):
   if (details.duration && ['under_10s', '10_60s', 'over_60s'].includes(details.duration)) {
     properties.duration = details.duration;
   }
+  if (details.foe && ['boss', 'normal'].includes(details.foe)) properties.foe = details.foe;
+  if (details.control && ['auto', 'manual'].includes(details.control)) properties.control = details.control;
+  if (details.chapter && ['1', '2', '3+'].includes(details.chapter)) properties.chapter = details.chapter;
   sendEvent(name, properties);
 }
 

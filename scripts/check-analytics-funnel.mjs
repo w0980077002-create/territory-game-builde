@@ -6,7 +6,7 @@ import {build} from 'esbuild';
 
 const bundle = await build({
   stdin: {
-    contents: `export * from './src/game/analytics'; export * from './src/game/starterJourney'; export * from './src/game/plural';`,
+    contents: `export * from './src/game/analytics'; export * from './src/game/starterJourney'; export * from './src/game/plural'; export * from './src/game/campaignFight';`,
     resolveDir: process.cwd(),
   },
   bundle: true, platform: 'node', format: 'cjs', write: false,
@@ -86,6 +86,21 @@ fromDevice.captureGameEvent('territory_battle_open', {
   playerId: 'synthetic-player-17', telegramId: 'synthetic-telegram-17',
 });
 fromDevice.captureGameEvent('unregistered_event');
+{
+  // #136 boss funnel: which boss, and on auto or by hand. Anything not enumerated is dropped.
+  const label = (currentChapter, auto, boss) => a.campaignFight({currentChapter, settings: {auto}}, boss);
+  assert.deepEqual(label(1, true, true), {foe: 'boss', control: 'auto', chapter: '1'});
+  assert.deepEqual(label(2, false, undefined), {foe: 'normal', control: 'manual', chapter: '2'});
+  assert.equal(label(40, false, true).chapter, '3+');
+  const mark = requests.length;
+  fromDevice.captureGameEvent('territory_pve_fight_end', {mode: 'campaign', outcome: 'lost', ...label(1, true, true)});
+  fromDevice.captureGameEvent('territory_pve_fight_end', {foe: 'Мортарион', control: 'x', chapter: '17'});
+  assert.deepEqual(requests.splice(mark).map(r => r.body.properties), [
+    {$process_person_profile: false, source: 'territory_web_client', install_day: 0, mode: 'campaign', outcome: 'lost',
+      foe: 'boss', control: 'auto', chapter: '1'},
+    {$process_person_profile: false, source: 'territory_web_client', install_day: 0},
+  ]);
+}
 fromDevice.noteStarterProgress([]);
 fromDevice.noteStarterProgress(['first-fight', 'private/synthetic-user-17']);
 fromDevice.noteStarterProgress(['first-fight']);

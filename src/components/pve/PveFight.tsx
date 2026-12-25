@@ -39,6 +39,7 @@ import { Currency } from '@/components/ui/Currency';
 import { useLanguage, localizeText } from '@/game/i18n';
 import { beginReferralFight, finishReferralFight, type ReferralRound } from '@/game/referrals';
 import { captureGameEvent } from '@/game/analytics';
+import { campaignFight } from '@/game/campaignFight';
 import { runDeferredNextBattle } from '@/game/pveNextAction';
 import { saveBlocked } from '@/game/cloud';
 import { confirmPveVictorySave, pveVictorySaveBlocked } from '@/game/pveVictorySaveFence';
@@ -299,7 +300,8 @@ export function PveFight({ userId, enemy, kind, onExit, onNext, onQuests, onEqui
     done.current = true;
     // Telemetry is optional: an unavailable browser API must not abort the
     // authoritative local result/save path after the final blow.
-    try { captureGameEvent('territory_pve_fight_end', { mode: kind === 'trial' ? 'trial' : 'campaign', outcome: won ? 'won' : 'lost' }); }
+    try { captureGameEvent('territory_pve_fight_end', { mode: kind === 'trial' ? 'trial' : 'campaign', outcome: won ? 'won' : 'lost',
+      ...(kind === 'trial' ? {} : campaignFight(useGame.get(), enemy.isBoss)) }); }
     catch { /* Never withhold victory or a saved reward because of analytics. */ }
     referralFinish.current = (referralStart.current ?? Promise.resolve(null))
       .then(ticket => ticket
