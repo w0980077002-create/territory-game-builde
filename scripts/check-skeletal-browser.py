@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 import json
 import mimetypes
+import re
 import shutil
 from playwright.sync_api import sync_playwright
 
@@ -14,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = Path('/tmp/territory-combat-verification')
 OUT.mkdir(exist_ok=True)
 ORIGIN = 'http://127.0.0.1:4173'
+STRIKE = re.compile('^УДАР')  # The button also names the stone cost.
 report = {'environment': 'Chromium headless, actual production React components and CSS; offline in-memory game state',
           'limitations': ['No Telegram authorization', 'No real network PvP', 'No physical Android/iPhone FPS claim'],
           'viewports': [], 'attacks': {}, 'errors': [], 'missing_assets': []}
@@ -205,16 +207,15 @@ with sync_playwright() as playwright:
         for mode in ['pve', 'trial']:
             page = load(browser, width, mode)
             assert page.locator('svg[data-rig="male_viking"]').count() == 1
-            if mode == 'pve':
-                assert page.locator('svg[data-rig="goblin"]').count() == 1
-            else:
-                assert page.locator('img[src*="bosses/barrow_guardian"]').count() == 1, 'Actual trial boss must safely keep its approved unrigged artwork'
-            assert page.get_by_role('button', name='УДАР', exact=True).is_disabled()
+            # Trials open with the ordinary first wave; the guardian only closes the floor.
+            assert page.locator('svg[data-rig="goblin"]').count() == 1
+            assert page.locator('img[src*="bosses/barrow_guardian"]').count() == 0
+            assert page.get_by_role('button', name=STRIKE).is_disabled()
             page.get_by_role('button', name='Защита: Голова', exact=True).click()
             page.get_by_role('button', name='Защита: Грудь', exact=True).click()
             page.get_by_role('button', name='Удар: Живот', exact=True).click()
-            assert page.get_by_role('button', name='УДАР', exact=True).is_enabled()
-            page.get_by_role('button', name='УДАР', exact=True).click()
+            assert page.get_by_role('button', name=STRIKE).is_enabled()
+            page.get_by_role('button', name=STRIKE).click()
             page.wait_for_timeout(120)
             assert page.locator('svg[data-motion="slash"],svg[data-motion="thrust"],svg[data-motion="overhead"]').count() >= 1, 'Actual playRound event must animate rig'
             page.screenshot(path=str(OUT / f'{mode}-manual-{width}.png'))
@@ -223,13 +224,19 @@ with sync_playwright() as playwright:
             page.wait_for_timeout(1670)
             assert page.get_by_text('Пояс с эликсирами', exact=True).is_visible()
             assert page.get_by_text('Снаряжение', exact=False).count() >= 1
-            page.get_by_role('button', name='Скорость боя', exact=True).click()
-            assert page.evaluate('window.__combat.game().settings.speed') == 2
-            page.get_by_role('button', name='Авто бой', exact=False).click()
-            page.wait_for_timeout(550)
-            assert page.evaluate('window.__combat.game().settings.auto') is True
+            # Trials are paid per strike: always x1 and manual, without these two buttons.
+            speed = page.get_by_role('button', name='Скорость боя', exact=True)
+            auto = page.get_by_role('button', name='Авто бой', exact=False)
+            if mode == 'pve':
+                speed.click()
+                assert page.evaluate('window.__combat.game().settings.speed') == 2
+                auto.click()
+                page.wait_for_timeout(550)
+                assert page.evaluate('window.__combat.game().settings.auto') is True
+            else:
+                assert speed.count() == 0 and auto.count() == 0
             assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
-            page.screenshot(path=str(OUT / f'{mode}-auto-x2-{width}.png'))
+            page.screenshot(path=str(OUT / f'{mode}-auto-{width}.png'))
             page.close()
     page = load(browser, low_quality=True)
     set_visual(page, {'strike': strike(13, 'block')})
