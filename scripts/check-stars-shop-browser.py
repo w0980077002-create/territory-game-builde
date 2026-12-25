@@ -263,6 +263,13 @@ with sync_playwright() as p:
     assert pack(page).is_disabled() and PAID['ru'] not in page.get_by_role('status').inner_text()
     close(page)
 
+    page = shelf(browser, 'ru', 320, '&test')  # only the test pack may cost one Star
+    assert page.get_by_role('button').count() == 4
+    assert page.get_by_role('button').filter(has_text='1 Тёмный камень').count() == 1
+    if SHOTS:
+        page.screenshot(path=f'{SHOTS}/stars_test.png')
+    close(page)
+
     page = shelf(browser, 'ru', 320, '&cave')
     assert PAID['ru'] in buy(page, ['paid']) and page.evaluate('window.__refresh') == 1
     page.evaluate('window.__paused=true;window.__open(false)')

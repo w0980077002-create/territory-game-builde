@@ -23,6 +23,8 @@ const stones = readFileSync('supabase/staged/territory_dark_stones_20261030.sql'
 await db.exec(stones.slice(0, stones.indexOf('-- The player')));
 await db.exec(readFileSync('supabase/staged/territory_stars_v1.sql', 'utf8'));
 await db.exec(readFileSync('supabase/staged/territory_stars_admin_v1.sql', 'utf8'));
+// Applied first, so every check below also proves that ordinary packs still behave the same.
+await db.exec(readFileSync('supabase/staged/territory_stars_test_pack_v1.sql', 'utf8'));
 
 let checks = 0;
 const ok = (...a) => { assert.ok(...a); checks++; };
@@ -58,7 +60,7 @@ await rejects(server('SELECT * FROM territory_private.stars_catalog_v1'), /permi
 // Closed by default: nothing listed, nothing orderable.
 eq((await player(owner, 'SELECT public.territory_stars_catalog_v1() r')).r, { items: [] });
 await rejects(order(owner, 'stones_10'), /unknown_item/, 'inactive pack');
-await db.exec(`UPDATE territory_private.stars_catalog_v1 SET active = true`);
+await db.exec(`UPDATE territory_private.stars_catalog_v1 SET active = true WHERE sku <> 'test_stone'`);
 const catalog = (await player(owner, 'SELECT public.territory_stars_catalog_v1() r')).r.items;
 eq(catalog.map(x => x.sku), ['starter_stones', 'stones_10', 'stones_30']);
 ok(catalog.every(x => x.currency === 'XTR' && x.available === true));
@@ -116,7 +118,7 @@ eq(await precheck(d.orderId, 111, 390), false);
 await rejects(order(owner, 'stones_30'), /unknown_item/, 'closed sales');
 eq(await fulfill(d.orderId, 111, 390, 'charge-d'), { state: 'paid' });
 eq(await balance(owner), 45);
-await db.exec(`UPDATE territory_private.stars_catalog_v1 SET active = true`);
+await db.exec(`UPDATE territory_private.stars_catalog_v1 SET active = true WHERE sku <> 'test_stone'`);
 
 // Starter pack: once per account, also not via a parallel open order.
 const s1 = await order(owner, 'starter_stones'), s2 = await order(owner, 'starter_stones');
@@ -191,4 +193,28 @@ await db.exec(`UPDATE territory_private.stars_orders_v1 SET paid_at = paid_at - 
 const old = (await server('SELECT public.territory_admin_stars_summary_v1(30) r')).r;
 eq([old.purchases, old.refunds, old.ordersCreated, old.byDay], [0, 0, 0, []], 'window excludes older sales');
 eq((await server('SELECT public.territory_admin_stars_summary_v1(9999) r')).r.days, 365);
+
+// Temporary 1-Star pack: one stone, once per account. No other pack can go below 100 Stars.
+for (const [label, change] of [['ordinary price floor', `amount = 1 WHERE sku = 'stones_10'`], ['two Stars', `amount = 2 WHERE sku = 'test_stone'`],
+  ['more stones', `dark_stones = 10 WHERE sku = 'test_stone'`], ['no limit', `per_player_limit = NULL WHERE sku = 'test_stone'`]])
+  await rejects(db.query(`UPDATE territory_private.stars_catalog_v1 SET ${change}`), /violates check/, label);
+const listed = async uid => (await player(uid, 'SELECT public.territory_stars_catalog_v1() r')).r.items.filter(i => i.sku === 'test_stone');
+eq(await listed(owner), [], 'closed until opened by hand');
+await rejects(order(owner, 'test_stone'), /unknown_item/, 'closed pack');
+await db.query(`UPDATE territory_private.stars_catalog_v1 SET active = true WHERE sku = 'test_stone'`);
+eq((await listed(owner)).map(i => [i.amount, i.darkStones, i.available]), [[1, 1, true]]);
+const test = await order(owner, 'test_stone'), spare = await order(owner, 'test_stone');
+eq(test.amount, 1);
+eq(await precheck(test.orderId, 222, 1), false, 'another payer');
+eq(await precheck(test.orderId, 111, 100), false, 'another price');
+eq(await precheck((await order(owner, 'stones_30')).orderId, 111, 1), false, 'an ordinary pack cannot be paid with one Star');
+eq(await precheck(test.orderId, 111, 1), true);
+const had = await balance(owner);
+eq(await fulfill(test.orderId, 111, 1, 'test-stone'), { state: 'paid' });
+eq(await fulfill(test.orderId, 111, 1, 'test-stone'), { state: 'paid' });
+eq(await balance(owner), had + 1, 'one stone, once');
+eq(await precheck(spare.orderId, 111, 1), false, 'only one per account');
+eq((await listed(owner)).map(i => i.available), [false]);
+await db.query(`UPDATE territory_private.stars_catalog_v1 SET active = false WHERE sku = 'test_stone'`);
+eq(await listed(other), []);
 console.log(`PASS ${checks} TERRITORY Stars ledger checks (disposable PGlite; no Supabase, Telegram or player data).`);
