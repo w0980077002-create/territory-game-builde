@@ -1,16 +1,17 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import '@/components/shopStars.css';
 import { enPlural, ruPlural } from '@/game/plural';
-import { captureGameEvent } from '@/game/analytics';
-import { starsCatalog, starsInvoice, starsStatus, type StarsItem } from '@/game/starsApi';
+import { starsCatalog, type StarsItem } from '@/game/starsApi';
+import { askForTerms, buyStars, checkoutBusy, checkoutState, openCheckoutPanel, type CheckoutMode } from '@/game/starsCheckout';
 
-let buying = false;
-const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+const termsKey = 'territory_stars_terms_v1';
+function termsAccepted() { try { return localStorage.getItem(termsKey) === '1'; } catch { return false; } }
 
 /** Purchase flow shared by the Cave and the shop. The server alone lists packs and credits stones. */
 export function useStarsPacks(en: boolean, refresh: () => void) {
   const [items, setItems] = useState<StarsItem[]>([]);
-  const [mode, setMode] = useState<'idle' | 'opening' | 'checking' | 'paid' | 'pending' | 'failed'>('idle');
-  const [gained, setGained] = useState(0);
+  const { mode, gained } = useSyncExternalStore(openCheckoutPanel, checkoutState);
+  const [agreed, setAgreed] = useState(termsAccepted);
   const live = useRef(false);
   const t = (ru: string, english: string) => en ? english : ru;
   const stones = (n: number) => en ? `${n} Dark ${enPlural(n, 'Stone', 'Stones')}` : `${n} ${ruPlural(n, 'Тёмный камень', 'Тёмных камня', 'Тёмных камней')}`;
@@ -21,59 +22,50 @@ export function useStarsPacks(en: boolean, refresh: () => void) {
     if (window.Telegram?.WebApp?.initData && window.Telegram.WebApp.openInvoice) void load();
     return () => { live.current = false; };
   }, []);
+  useEffect(() => {
+    if (mode !== 'paid') return;
+    refresh();
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per settled purchase
+  }, [mode]);
 
-  async function buy(item: StarsItem) {
-    const open = window.Telegram?.WebApp?.openInvoice;
-    if (buying || !open) return;
-    buying = true;
-    setMode('opening');
-    try {
-      const { orderId, invoiceLink } = await starsInvoice(item.sku, crypto.randomUUID());
-      const outcome = await new Promise<string>(resolve => open(invoiceLink, resolve));
-      if (!live.current) return;
-      if (outcome === 'cancelled') return setMode('idle');
-      if (outcome === 'failed') {
-        captureGameEvent('territory_stars_checkout', { mode: 'stars-pack', outcome: 'error' });
-        return setMode('failed');
-      }
-      setMode('checking');
-      // Telegram confirms payment before the bot receives it; the server alone credits.
-      for (const delay of [0, 1000, 2000, 4000, 8000]) {
-        await wait(delay);
-        if (!live.current) return;
-        const state = await starsStatus(orderId).catch(() => 'pending');
-        if (state === 'paid') {
-          captureGameEvent('territory_stars_checkout', { mode: 'stars-pack', outcome: 'success' });
-          setGained(item.darkStones);
-          setMode('paid');
-          refresh();
-          void load();
-          return;
-        }
-        if (state !== 'pending') break;
-      }
-      setMode('pending');
-    } catch {
-      if (live.current) setMode('failed');
-    } finally {
-      buying = false;
-    }
+  function agree(value: boolean) {
+    setAgreed(value);
+    try { if (value) localStorage.setItem(termsKey, '1'); else localStorage.removeItem(termsKey); } catch { /* Asked again next time. */ }
+    if (value) askForTerms(false);
   }
+  const buy = (item: StarsItem) => agreed ? void buyStars(item) : askForTerms(true);
 
-  const messages: Record<Exclude<typeof mode, 'idle'>, string> = {
+  const messages: Record<Exclude<CheckoutMode, 'idle'>, string> = {
     opening: t('Открываем оплату…', 'Opening payment…'),
     checking: t('Проверяем оплату…', 'Checking payment…'),
     paid: t(`Оплата прошла: +${stones(gained)}.`, `Payment complete: +${stones(gained)}.`),
-    pending: t('Оплата получена. Камни поступят в течение минуты — откройте раздел снова.', 'Payment received. Stones arrive within a minute — reopen this panel.'),
+    terms: t('Сначала отметь, что согласен с условиями покупки.', 'First confirm that you agree to the purchase terms.'),
+    pending: t('Платёж обрабатывается. Камни придут после подтверждения, раздел можно закрыть. Не плати второй раз. Если камней долго нет — команда /paysupport в боте.', 'Your payment is being processed. Stones arrive once it is confirmed; you can close this panel. Do not pay again. If they do not arrive, send /paysupport to the bot.'),
+    review: t('Платёж на проверке. Не плати второй раз: отправь боту команду /paysupport.', 'Your payment is under review. Do not pay again: send /paysupport to the bot.'),
+    refunded: t('Эта покупка отменена, звёзды возвращены.', 'This purchase was cancelled and the Stars were refunded.'),
     failed: t('Оплата не прошла. Звёзды не списаны.', 'Payment failed. No Stars were charged.'),
   };
   return {
-    items, buy, stones, t,
-    busy: mode === 'opening' || mode === 'checking',
+    items, buy, stones, t, agreed, agree,
+    busy: checkoutBusy(mode),
     hidden: !items.length && mode === 'idle',
     message: mode === 'idle' ? null : messages[mode],
     starter: (item: StarsItem) => item.sku === 'starter_stones',
   };
+}
+
+/** Explicit consent before the first purchase. Same wording as the bot's /terms. */
+function StarsTerms({ packs }: { packs: ReturnType<typeof useStarsPacks> }) {
+  const { t } = packs;
+  if (!packs.items.length) return null;
+  return <div className="stars-terms">
+    <label><input type="checkbox" checked={packs.agreed} onChange={event => packs.agree(event.target.checked)} />
+      <span>{t('Согласен с условиями покупки', 'I agree to the purchase terms')}</span></label>
+    <details><summary>{t('Условия', 'Terms')}</summary>
+      <p>{t('Покупки за Telegram Stars дают только внутриигровые предметы. Купленное нельзя обменять на деньги. Если товар не был выдан, Stars возвращаются через поддержку: команда /paysupport в боте.',
+        'Telegram Stars purchases give in-game items only and cannot be exchanged for money. If an item was not delivered, Stars are refunded through support: send /paysupport to the bot.')}</p></details>
+  </div>;
 }
 
 /** Dark Stones for Telegram Stars. Hidden unless the server lists an active pack. */
@@ -83,9 +75,10 @@ export function CaveStars({ en, refresh }: { en: boolean; refresh: () => void })
   if (packs.hidden) return null;
   return <div className="cx-stars">
     <h2>{t('Купить за Telegram Stars', 'Buy with Telegram Stars')}</h2>
-    {packs.items.map(item => <button key={item.sku} className="cx-primary" type="button" disabled={packs.busy} onClick={() => void packs.buy(item)}>
+    {packs.items.map(item => <button key={item.sku} className="cx-primary" type="button" disabled={packs.busy} onClick={() => packs.buy(item)}>
       {packs.starter(item) ? t('Стартовый набор', 'Starter pack') + ' · ' : ''}{packs.stones(item.darkStones)} · {item.amount} ⭐
     </button>)}
+    <StarsTerms packs={packs} />
     {packs.message && <p role="status">{packs.message}</p>}
   </div>;
 }
@@ -103,10 +96,11 @@ export function ShopStarsShelf({ en }: { en: boolean }) {
     <p>{t('Камни нужны для походов в Тёмную пещеру.', 'Stones are spent on Dark Cave runs.')}</p>
     {ordered.map(item => <button key={item.sku} type="button" disabled={packs.busy}
       className={'territory-shop-stars__pack' + (packs.starter(item) ? ' territory-shop-stars__pack--starter' : '')}
-      onClick={() => void packs.buy(item)}>
+      onClick={() => packs.buy(item)}>
       <span>{packs.starter(item) && <em>{t('Стартовый · один раз', 'Starter · once')}</em>}{packs.stones(item.darkStones)}</span>
       <b>{item.amount} ⭐</b>
     </button>)}
+    <StarsTerms packs={packs} />
     {packs.message && <p role="status">{packs.message}</p>}
   </section>;
 }
