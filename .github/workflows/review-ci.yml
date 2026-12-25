@@ -24,6 +24,7 @@ jobs:
           node-version: '20'
           cache: npm
       - run: npm ci --ignore-scripts
+      - run: node .claude/hooks/guard.test.mjs
       - run: node scripts/auth-mock-tests.cjs
       - run: node scripts/edge-initdata-tests.cjs
       - run: node scripts/edge-identity-tests.cjs
