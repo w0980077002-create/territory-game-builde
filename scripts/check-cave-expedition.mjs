@@ -129,6 +129,23 @@ assert.ok(skill(exact, 'ward')); assert.equal(exact.energy, 0);
  const saved=decodeCheckpoint(JSON.stringify({version:1,runId:'r1',world:back}));assert.equal(saved.world.enemies[0].echoed,true);assert.equal(saved.world.enemies[0].move,'echo');
  console.log(`✓ boss phases: collapse ${plain.lost}, echo ${echo.lost} in two halves, channel ${channel.lost} broken by Cleave`);
 }
+// Companions (#490 §3): the whole party stays in the picture and reads the heavy blow like the player does.
+{
+ const arena=(extra={})=>{const w=newWorld();newStart(w);Object.assign(w,{phase:'BOSS',time:10,phaseAt:10,portalX:0,stars:[1,1,1,1],bossSpawned:true,hp:MAX_HP,energy:100,critChance:0,heroReady:100,followerReady:[100,100]});
+  w.enemies=[{id:1,species:'boss',worldX:w.heroX+170,hp:1e6,maxHp:1e6,pose:'idle',poseUntil:0,ready:10,impact:0,deathAt:0,lane:0,attacks:2,heavy:false,...extra}];return w;};
+ const w=arena();while(!w.enemies[0].impact)update(w,.025);while(w.enemies[0].impact-w.time>.3)update(w,.025);
+ assert.deepEqual(w.followerPose,['block','block'],'Both cover while the heavy blow is coming');
+ assert.ok(w.followerX.every(x=>x-w.cameraX>=25),`Both stand inside the picture: ${w.followerX.map(x=>Math.round(x-w.cameraX))}`);
+ assert.ok(w.heroX-w.followerX[0]>70&&w.followerX[0]-w.followerX[1]>30,'Nobody stands inside another');
+ const hp=[...w.followerHp];while(w.enemies[0].impact)update(w,.025);const covered=hp.map((h,i)=>h-w.followerHp[i]);
+ const caught=arena();while(!caught.enemies[0].impact)update(caught,.025);while(caught.enemies[0].impact-caught.time>.03)update(caught,.025);caught.followerPose=['attack','attack'];caught.followerUntil=[caught.time+.5,caught.time+.5];
+ const was=[...caught.followerHp];while(caught.enemies[0].impact)update(caught,.025);const open=was.map((h,i)=>h-caught.followerHp[i]);
+ assert.ok(covered.every((n,i)=>n>0&&n<open[i]),`Cover softens the blow, never cancels it: ${covered} vs ${open}`);
+ const busy=arena({ready:10.2});busy.followerReady=[0,0];update(busy,.025);const at=busy.followerImpact[0];assert.ok(at>busy.time);while(busy.time<at+.05)update(busy,.025);assert.equal(busy.enemies[0].maxHp-busy.enemies[0].hp,15,'A blow already started is finished');
+ const calm=arena({attacks:0});while(!calm.enemies[0].impact)update(calm,.025);step(calm,.2);assert.ok(!calm.followerPose.includes('block'),'Ordinary blows are not covered from');
+ const after=arena();step(after,1);after.enemies[0].hp=0;const x=[...after.followerX];step(after,1);assert.equal(after.phase,'CLEAR');assert.ok(after.followerX.every((n,i)=>n>=x[i]),'Nobody backs away after the fight');
+ console.log(`✓ companions: in the picture at ${w.followerX.map(n=>Math.round(n-w.cameraX))}, cover ${covered} vs ${open}`);
+}
 // #490: a champion closes every hall without changing the wave's count or total health.
 {
  const w=newWorld();newStart(w);w.auto=true;w.autoPotions=true;const halls=new Set(),seen=new Set();let bosses=0;

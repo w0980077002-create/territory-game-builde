@@ -89,8 +89,8 @@ function bar(c: Ctx, x: number, y: number, width: number, value: number, color: 
   c.fillStyle = color; c.fillRect(x - width / 2, y, width * clamp01(value), 4);
   c.fillStyle = '#ffffff66'; c.fillRect(x - width / 2, y, width * clamp01(value), 1.2);
 }
-function party(c: Ctx, images: Images, index: number, pose: Pose, x: number, y: number, size: number, time: number, fade = 1, actionAge = 0) {
-  shadow(c, x, y, size); c.save(); c.globalAlpha = fade;
+function party(c: Ctx, images: Images, index: number, pose: Pose, x: number, y: number, size: number, time: number, fade = 1, actionAge = 0, lift = 0) {
+  shadow(c, x, y, size); c.save(); c.globalAlpha = fade; c.translate(0, -lift);
   // Actual pose sequence, with a planted return after contact. Damage uses the same clock.
   if (pose === 'hit') { c.translate(-9 * Math.max(0, 1 - actionAge / .4), 0); }
   if (pose === 'dodge') { c.translate(-24 * Math.sin(Math.min(1, actionAge / .45) * Math.PI), 0); }
@@ -164,14 +164,24 @@ export function render(c: CanvasRenderingContext2D, w: World, images: Images, he
   }
   const fading = w.phase === 'NEXT_ROOM' ? Math.max(0, 1 - age * 2) : 1;
   const followerY = [floor - 15 * actorScale, floor - 31 * actorScale];
+  // Drawn after the hero: his wings must not hide how the companions are doing.
+  const partyBars: (() => void)[] = [];
   for (const i of [1, 0]) {
     const pose = w.followerHp[i] <= 0 ? 'death' : w.followerPose[i];
     const acted = Math.max(0, w.time - (w.followerUntil[i] - (pose === 'attack' ? .75 : pose === 'dodge' ? .45 : .4)));
     const target = w.enemies.find(e => e.id === w.followerTarget[i]);
     const travel = !i && pose === 'attack' && target ? Math.max(0, target.worldX - w.followerX[i] - 80) * Math.sin(Math.min(1, acted / .75) * Math.PI) : 0;
     const x = w.followerX[i] - w.cameraX + travel;
-    party(c, images, i + 1, pose, x, followerY[i], (i ? 100 : 110) * actorScale, w.followerStride[i] / 15.5, fading, acted);
-    if (w.followerHp[i] > 0) bar(c, x, followerY[i] - (i ? 92 : 98) * actorScale, 36, w.followerHp[i] / (i ? 220 : 260), i ? '#a0ef7c' : '#6accff');
+    // Whole hops of joy once a champion or the boss is down, after the last blow is finished; ordinary packs are just work.
+    const joyFrom = Math.max(w.phaseAt, w.followerUntil[i]) + i * .06, hops = Math.floor((w.phaseAt + 1.1 - joyFrom) / .34);
+    const joy = !reduced && w.rules === 2 && w.phase === 'CLEAR' && pose === 'idle' && (w.wave === 2 || w.bossSpawned) && w.time > joyFrom && w.time < joyFrom + hops * .34
+      ? Math.abs(Math.sin((w.time - joyFrom) / .34 * Math.PI)) * 13 * actorScale : 0;
+    party(c, images, i + 1, pose, x, followerY[i], (i ? 100 : 110) * actorScale, w.followerStride[i] / 15.5, fading, acted, joy);
+    if (w.followerHp[i] > 0) {
+      const health = () => bar(c, x, followerY[i] - (i ? 92 : 98) * actorScale, 36, w.followerHp[i] / (i ? 220 : 260), i ? '#a0ef7c' : '#6accff');
+      // A lunge passes behind the hero, so its bar must not cross his face.
+      if (x < heroX - 48 * actorScale) partyBars.push(health); else health();
+    }
     // The healer's projectile lands exactly when the scheduled damage is applied.
     if (i && target && w.followerImpact[i] > w.time) {
       const progress = Math.max(0, 1 - (w.followerImpact[i] - w.time) / .42);
@@ -199,6 +209,7 @@ export function render(c: CanvasRenderingContext2D, w: World, images: Images, he
   if (wound && !calm) flashDraw(c, heroX - 112 * actorScale, floor - 205 * actorScale, 236 * actorScale, 222 * actorScale, '#ff4a3d', (1 - (w.time - wound.born) / .14) * .62, hero); else hero(c);
   if (w.rules === 2) bladeTrail(c, w, blade, reduced, quality);
   c.restore();
+  partyBars.forEach(draw => draw());
   if (blade && !calm && w.pose === 'attack' && (w.heroImpact > w.time || w.cleaveImpact > w.time)) {
     // Anticipation: the edge gathers light until the exact frame of contact.
     const charge = clamp01(1 - ((w.cleaveImpact > w.time ? w.cleaveImpact : w.heroImpact) - w.time) / .3);
