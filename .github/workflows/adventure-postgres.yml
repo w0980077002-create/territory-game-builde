@@ -28,6 +28,9 @@ on:
       - 'supabase/migrations/**'
       - 'supabase/staged/**'
       - 'scripts/*adventure*'
+      - 'scripts/check-stage8-preservation-v3.mjs'
+      - 'scripts/sql/stage8*'
+      - 'src/game/combatV1/**'
       - 'scripts/check-winter-marathon.mjs'
       - 'scripts/*cave-client-pve*'
       - 'scripts/*rune*'
@@ -94,6 +97,22 @@ jobs:
         run: |
           node scripts/check-cave-client-pve-sql.mjs
           CAVE_TEST_STONE_CONTRACT=live node scripts/check-cave-client-pve-sql.mjs
+      # C1 adds a player trigger. Give it a separate clone so the stock
+      # suite in stage8-preservation still starts with exactly eleven.
+      # The clone creates cluster roles, so run before the empty C1 test.
+      - name: Check classic consumables on a dedicated eleven-trigger clone
+        run: |
+          PGPASSWORD=postgres createdb -h 127.0.0.1 -U postgres territory_stage8_ci
+          node scripts/check-stage8-preservation-v3.mjs --pg17 --live-triggers
+          node scripts/check-adventure-classic-consumables.mjs --live-triggers
+        env:
+          STAGE8_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/territory_stage8_ci
+      - name: Classic PvE consumables on an empty PG17 database
+        run: |
+          PGPASSWORD=postgres createdb -h 127.0.0.1 -U postgres territory_classic_ci
+          node scripts/check-adventure-classic-consumables.mjs
+        env:
+          CLASSIC_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/territory_classic_ci
       - name: Test PostgreSQL transactions with independent connections
         run: node scripts/check-adventure-postgres.mjs
         env:
