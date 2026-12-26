@@ -100,7 +100,9 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - name: Run all eleven live player triggers on disposable PostgreSQL 17
-        run: node scripts/check-stage8-preservation-v3.mjs --pg17 --live-triggers
+        run: |
+          node scripts/check-stage8-preservation-v3.mjs --pg17 --live-triggers
+          node scripts/check-stage8-consumable-registry.mjs
         env:
           STAGE8_TEST_DATABASE_URL: postgresql://postgres:isolated-only@127.0.0.1:5432/territory_stage8_ci
       - name: Exercise synthetic daily receipts and read-only stock reconciliation on PG17
