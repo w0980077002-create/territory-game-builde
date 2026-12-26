@@ -25,6 +25,11 @@ export interface World {
 }
 /** World-space travel. One unit is one canvas pixel of the 430-wide stage. */
 export const TRAVEL = { run: 138, accel: 300, brake: 260, firstLeg: 520, leg: 640, bossLeg: 700, portalLeg: 560, aggro: 250, bossAggro: 300, follow: 190, portalScreenX: 262, followerGap: [118, 184] };
+/** Companions (#490 §3). In a fight they close up, because the camera leaves only about 150 units behind the hero.
+ * Whoever is not in the middle of a blow covers from a heavy one that reaches the whole party: slightly less splash, no attack meanwhile.
+ * A stronger cover (.8 and below) made the hardest route winnable without touching a single skill. */
+export const SQUAD = { fightGap: [80, 122], coverSplash: .9 };
+const FIGHTING: Phase[] = ['WAVE_SPAWN', 'APPROACH', 'FIGHT', 'BOSS'];
 /** Local demo tuning only. No relationship to live combat or the economy. */
 export const BALANCE = { maxHp: 900, regen: 1.8, killEnergy: 3, openingRun: 2.4, betweenWaves: 1.2, basicDamage: 30, cleaveDamage: 105, healing: 280, wardSeconds: 2.1, bossHp: 1500 };
 export const MAX_HP = BALANCE.maxHp;
@@ -293,11 +298,12 @@ export function update(w: World, delta: number) {
             w.followerHp.forEach((hp, i) => {
               if (hp <= 0) return;
               if (!e.heavy && (e.attacks + i) % 3 === 0) { w.followerPose[i] = 'dodge'; w.followerUntil[i] = w.time + .45; fx(w, w.followerX[i], 'dodge', 'dodge', -i - 1); return; }
-              const splash = blocked ? 2 : e.species === 'boss' ? 12 + w.bossPhase * 6 : 8;
+              const covered = !blocked && w.rules === 2 && e.heavy && w.followerPose[i] === 'block';
+              const splash = blocked ? 2 : Math.round((e.species === 'boss' ? 12 + w.bossPhase * 6 : 8) * (covered ? SQUAD.coverSplash : 1));
               w.followerHp[i] = Math.max(0, hp - splash);
-              w.followerPose[i] = w.followerHp[i] <= 0 ? 'death' : blocked ? 'block' : 'hit';
+              w.followerPose[i] = w.followerHp[i] <= 0 ? 'death' : blocked || covered ? 'block' : 'hit';
               w.followerUntil[i] = w.time + .4;
-              fx(w, w.followerX[i], `−${splash}`, blocked ? 'block' : 'hit', -i - 1);
+              fx(w, w.followerX[i], `−${splash}`, blocked || covered ? 'block' : 'hit', -i - 1);
             });
           }
           if (e.species === 'boss') { fx(w, w.heroX + 45, '', 'shock', w.bossPhase); w.shake = Math.max(w.shake, e.heavy ? 1 : .55); }
@@ -321,6 +327,7 @@ export function update(w: World, delta: number) {
         }
         fx(w, e.worldX - 25, '', 'slash', e.lane); }
     }
+    const danger = w.rules === 2 && alive.some(e => e.hp > 0 && e.heavy && !e.echoed && e.impact > w.time && (e.species === 'boss' || e.species === 'moth'));
     for (let i = 0; i < 2; i++) {
       if (w.followerHp[i] <= 0) { w.followerPose[i] = 'death'; continue; }
       if (w.followerImpact[i] && w.time >= w.followerImpact[i]) {
@@ -329,6 +336,7 @@ export function update(w: World, delta: number) {
         if (target && target.hp > 0) { hurt(w, target, Math.round((i ? 12 : 15) * might(w))); if (!i) fx(w, target.worldX - 25, '', 'slash', target.lane); }
       }
       if (['hit', 'dodge', 'block'].includes(w.followerPose[i]) && w.followerUntil[i] > w.time) continue;
+      if (danger && !w.followerImpact[i] && w.time >= w.followerUntil[i]) { w.followerPose[i] = 'block'; w.followerUntil[i] = w.time + .1; continue; }
       if (nearest && nearest.worldX - w.heroX < 210 && w.time >= w.followerReady[i]) {
         w.followerPose[i] = 'attack'; w.followerUntil[i] = w.time + .75; w.followerReady[i] = w.time + 1.6 + i * .2;
         w.followerTarget[i] = nearest.id; w.followerImpact[i] = w.time + (i ? .52 : .34);
@@ -380,8 +388,9 @@ export function update(w: World, delta: number) {
   // Companions keep their own pace a few steps behind and never stand inside the hero.
   for (let i = 0; i < 2; i++) {
     if (w.followerHp[i] <= 0) { w.followerV[i] = 0; continue; }
-    const goal = w.heroX - TRAVEL.followerGap[i], gap = goal - w.followerX[i];
-    const move = Math.max(-(w.heroV + 70) * dt, Math.min((w.heroV + 70) * dt, gap * (1 - Math.exp(-6 * dt))));
+    const goal = w.heroX - (FIGHTING.includes(w.phase) ? SQUAD.fightGap : TRAVEL.followerGap)[i], gap = goal - w.followerX[i];
+    // After a fight they wait for the hero to walk on instead of backing away.
+    const move = Math.max(0, Math.min((w.heroV + 70) * dt, gap * (1 - Math.exp(-6 * dt))));
     w.followerX[i] += move; w.followerV[i] = Math.abs(move) / Math.max(dt, 1e-6); w.followerStride[i] += Math.abs(move);
     if (!['APPROACH', 'FIGHT', 'BOSS'].includes(w.phase) && w.time >= w.followerUntil[i]) w.followerPose[i] = w.followerV[i] > 9 ? 'run' : 'idle';
   }
