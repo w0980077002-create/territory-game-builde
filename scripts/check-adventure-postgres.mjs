@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { build } from 'esbuild';
+import { adventureEdge } from './fixtures/adventure-edge.mjs';
 
 const connection = process.env.ADVENTURE_TEST_DATABASE_URL;
 const target = connection ? new URL(connection) : null;
@@ -189,17 +190,57 @@ assert.equal(row.gold,65); assert.equal(row.xp,10); assert.equal(row.level,2);
 assert.deepEqual(row.game_state.inventory,save.inventory); assert.deepEqual(row.game_state.player.equipped,save.player.equipped);
 assert.equal(row.game_state.vip,7); assert.equal(row.game_state.redGems,45); assert.deepEqual(row.game_state.achievements,save.achievements);
 assert.equal(await sql(`SELECT count(*) FROM territory_private.adventure_settlements_v1 WHERE session_id=${quote(start.session_id)}`),'1');
-const progress=await scalar(`SET ROLE authenticated; SELECT set_config('request.test_uid',${quote(player)},false); SELECT public.territory_adventure_progress_v1()` .replace(`SELECT set_config('request.test_uid',${quote(player)},false);`, `SET request.test_uid=${quote(player)};`));
+const progressAs = id => scalar(`SET ROLE authenticated; SET request.test_uid=${quote(id)}; SELECT public.territory_adventure_progress_v1()`);
+const progress=await progressAs(player);
 assert.deepEqual(progress,{completed_stage:1,unlocked_stage:2,dark_stones:4,active_session_id:null});
 const next=await execute(player,{action:'start',operationId:op(7),encounterId:'s2',control:'auto'});
 assert.equal(next.state.input.stage,2,'next stage starts immediately after level-up');
 const profile=await scalar(`SELECT fighter FROM territory_private.combat_profiles_v1 WHERE player_id=${quote(player)}`);
 assert.equal(profile.ownership.heroLevel,2); assert.equal(profile.stats.attack,105); assert.equal(profile.stats.maxHp,1020);
-const noLevelStart=await execute(noLevel,{action:'start',operationId:op(8),encounterId:'s1',control:'auto'});
+// Same operation UUIDs across two accounts. A second token for A models a
+// reconnect. No identity from the command body may reach either service RPC.
+const beforeEdge = await scalar(`SELECT row_to_json(p) FROM public.players p WHERE id=${quote(player)}`);
+const edge = await adventureEdge(repo, new Map([
+  ['a', {id:player}], ['a2', {id:player}], ['b', {id:noLevel}],
+  ['rejected', {id:player, error:new Error('synthetic Auth failure')}],
+]));
+// Auth errors must win even if getUser also returns the real fixture owner.
+// Cover both the separate prepare branch and replay of a committed receipt.
+for (const command of [{action:'prepare'}, cmd]) {
+  assert.deepEqual(await edge('rejected', command, 401), {error:'combat_auth_required'});
+}
+console.log('PASS #125 Auth error with non-null user denies prepare and replay before any RPC');
+for (const token of [null, 'unknown']) {
+  assert.deepEqual(await edge(token, cmd, 401), {error:'combat_auth_required'});
+}
+assert.deepEqual(await edge('b', {...cmd, playerId:player}, 409), {error:'combat_invalid_command'});
+assert.deepEqual(await edge('a2', cmd), won);
+assert.deepEqual(await edge('b', cmd, 409), {error:'combat_session_not_found'});
+assert.deepEqual(await edge('b', {action:'resume',sessionId:start.session_id}, 409), {error:'combat_session_not_found'});
+assert.deepEqual(await edge('a', startCommand), start);
+const noLevelStart=await edge('b', startCommand);
+assert.notEqual(noLevelStart.session_id, start.session_id);
+assert.equal((await progressAs(player)).active_session_id, next.session_id);
+assert.equal((await progressAs(noLevel)).active_session_id, noLevelStart.session_id);
+await assert.rejects(sql(`SET ROLE authenticated; SET request.test_uid=${quote(noLevel)};
+ SELECT public.territory_combat_context_v1(${quote(player)},${json(cmd)})`), /permission denied/);
+await assert.rejects(sql(`SET ROLE authenticated; SET request.test_uid=${quote(noLevel)};
+ SELECT receipt FROM territory_private.combat_operations_v1`), /permission denied/);
+assert.deepEqual(await edge('b', startCommand), noLevelStart);
+assert.deepEqual(await edge('a', {action:'resume',sessionId:noLevelStart.session_id}, 409), {error:'combat_session_not_found'});
+assert.equal((await edge('b', {action:'resume',sessionId:noLevelStart.session_id})).session_id,noLevelStart.session_id);
 assert.equal(noLevelStart.start_save.battle_stones,0,'Cave does not require ordinary stones');
 assert.equal(await sql(`SELECT balance FROM territory_private.dark_stones_v1 WHERE player_id=${quote(noLevel)}`),'4');
 await sql(`UPDATE territory_private.combat_sessions_v1 SET cursor_ms=cursor_ms-1000 WHERE session_id=${quote(noLevelStart.session_id)}`);
-const noLevelWin=await execute(noLevel,{action:'advance',operationId:op(9),sessionId:noLevelStart.session_id,revision:0});
+const otherCommand={...cmd,sessionId:noLevelStart.session_id};
+const noLevelWin=await edge('b',otherCommand);
+assert.deepEqual(await edge('b',otherCommand),noLevelWin);
+assert.deepEqual(await edge('b',cmd,409),{error:'combat_operation_reused'});
+assert.deepEqual(await edge('a2',cmd),won);
+assert.deepEqual(await scalar(`SELECT row_to_json(p) FROM public.players p WHERE id=${quote(player)}`),beforeEdge);
+assert.equal(await sql(`SELECT count(*) FROM territory_private.adventure_settlements_v1
+  WHERE session_id IN (${quote(start.session_id)},${quote(noLevelStart.session_id)})`),'2');
+console.log('PASS #125 C1 Edge + PG17: synthetic Auth, two subjects, shared operation IDs, reconnect, isolated receipts');
 assert.equal(noLevelWin.settlement.game_state.player.level,1);
 const noLevelNext=await execute(noLevel,{action:'start',operationId:op(10),encounterId:'s2',control:'auto'});
 assert.equal(noLevelNext.state.input.stage,2,'next stage starts immediately without level-up');
@@ -241,7 +282,6 @@ await sql(`UPDATE territory_private.dark_stones_v1 SET balance=4 WHERE player_id
 // Install the staged cave wallet/RPC against this disposable PG17 database.
 // The unique partial index is the invariant that lets the RPC return one ID.
 // Dark Stone RPC was installed before starting any fixture fights.
-const progressAs = id => scalar(`SET ROLE authenticated; SET request.test_uid=${quote(id)}; SELECT public.territory_adventure_progress_v1()`);
 assert.equal((await progressAs(player)).active_session_id,next.session_id, 'owner can recover active session after device loss');
 assert.equal((await progressAs(noLevel)).active_session_id,null, 'finished session is not active');
 assert.equal((await progressAs(loser)).active_session_id,null, 'another player cannot see the active ID');
