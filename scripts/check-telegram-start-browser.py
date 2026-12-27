@@ -69,14 +69,14 @@ def run(browser, mode, width, lang, launched=True):
         held[0].fulfill(body=SDK, content_type='text/javascript')
         page.wait_for_function('__calls.includes("ready")', timeout=3000)
         assert sent == [SIGNED], f'{name}: a late SDK must not sign in again'
+    if mode == 'hangs':
+        for r in held: r.abort()  # A screenshot waits for the page load, which the held SDK blocks.
     page.screenshot(path=str(OUT / (name.replace(' ', '-') + '.png')))
     if launched and mode == 'refused':
         retry.click()
         page.wait_for_function("performance.getEntriesByType('navigation')[0].type==='reload'", timeout=5000)
         retry.wait_for(timeout=7000)
         assert sent == [SIGNED, SIGNED], f'{name}: retry must sign in with the same launch data'
-    if mode == 'hangs':
-        for r in held: r.abort()
     assert not errors, errors
     page.context.close()
     print(f'PASS {name}: {waited:.1f} s')
