@@ -18,7 +18,7 @@ const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
 const TELEGRAM_LOGIN_ERROR =
-  'Не удалось проверить Telegram. Закрой игру и открой снова через бота. Прогресс сохранён.';
+  'Не удалось проверить Telegram. Нажми «Повторить» или открой игру заново через бота. Прогресс сохранён.';
 
 async function profileFor(userId: string, fallbackName: string): Promise<AuthUser> {
   const { data, error } = await supabase

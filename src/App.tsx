@@ -46,6 +46,7 @@ import { useStore } from '@/game/store';
 import { isVerifiedAdmin } from '@/admin/api';
 import { ChevronLeft, Send, Wrench, Smartphone, BellRing, Lock } from 'lucide-react';
 import { useLanguage } from '@/game/i18n';
+import { getTelegramInitData } from '@/game/telegram';
 import { WoodenPlaque } from '@/components/ui/WoodenPlaque';
 import { useGatherReady } from '@/game/gatherNotice';
 import { forgeCost } from '@/game/forge';
@@ -169,6 +170,10 @@ function Splash({ text, onRetry, retryLabel, onContinue, continueLabel, onContin
 }
 
 function TelegramPrompt({ error }: { error?: string }) {
+  const { language } = useLanguage();
+  const en = language === 'en';
+  // Already launched from Telegram: "open it in Telegram" would be a dead end.
+  const launched = !!getTelegramInitData();
   return (
     <div className="min-h-screen flex items-center justify-center px-6 relative overflow-hidden" style={{ background: 'var(--color-bg)' }}>
       <div className="absolute inset-0 bg-gradient-to-b from-teal-900/20 via-transparent to-amber-900/10 pointer-events-none" />
@@ -177,8 +182,9 @@ function TelegramPrompt({ error }: { error?: string }) {
           <Send className="w-8 h-8 text-white" />
         </div>
         <h1 className="text-3xl font-bold text-white mb-2">Territory</h1>
-        <p className="text-sm text-gray-400 mb-6">Откройте игру через Telegram, чтобы войти в существующего героя или создать нового.</p>
-        {error && <p className="text-sm text-red-400 mb-3">{error}</p>}
+        {!launched && <p className="text-sm text-gray-400 mb-6">{en ? 'Open the game in Telegram to continue with your hero or create a new one.' : 'Откройте игру через Telegram, чтобы войти в существующего героя или создать нового.'}</p>}
+        {error && <p role="alert" className="text-sm text-red-400 mb-3">{en ? 'Could not verify Telegram. Try again, or close the game and reopen it from the bot. Your progress is saved.' : error}</p>}
+        {(launched || error) && <button type="button" onClick={() => window.location.reload()} className="mt-3 min-h-11 px-6 py-3 rounded-lg border border-amber-600 bg-amber-900/40 text-amber-100 font-semibold">{en ? 'Try again' : 'Повторить'}</button>}
       </div>
     </div>
   );
