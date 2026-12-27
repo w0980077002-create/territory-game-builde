@@ -47,5 +47,5 @@ function start() {
   );
 }
 
-// The admin page keeps its own scrollable layout and never asks for fullscreen.
-void telegramSdkSettled(isAdminRoute ? undefined : initTelegramWebApp).then(start);
+// The admin page never asks for fullscreen; it only re-measures the Telegram header on resize.
+void telegramSdkSettled(isAdminRoute ? () => window.dispatchEvent(new Event('resize')) : initTelegramWebApp).then(start);
