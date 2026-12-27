@@ -52,7 +52,9 @@ Deno.serve(async (request: Request) => {
         return data as CombatContext;
       },
       async commit(player, command, context, result) {
-        const { data, error } = await db.rpc('territory_combat_commit_v1', {
+        const rpc = command.action === 'advance' && command.consumable
+          ? 'territory_classic_consume_v1' : 'territory_combat_commit_v1';
+        const { data, error } = await db.rpc(rpc, {
           p_player: player, p_request: command, p_context: context, p_result: result,
         });
         if (error || !data) throw new Error(error?.message || 'combat_commit_unavailable');

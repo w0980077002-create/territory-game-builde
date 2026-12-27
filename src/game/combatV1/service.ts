@@ -5,7 +5,7 @@ import type { IdleCatalog, IdleCombatInput, IdleCombatState, IdleFighterInput, I
 export type CombatCommand =
   | { action: 'loadout'; operationId: string; revision: number; loadout: IdleLoadout }
   | { action: 'start'; operationId: string; encounterId: string; control: 'auto' | 'manual' }
-  | { action: 'advance'; operationId: string; sessionId: string; revision: number; skillId?: string }
+  | { action: 'advance'; operationId: string; sessionId: string; revision: number; skillId?: string; consumable?: {slot: number; item: string} }
   | { action: 'resume'; sessionId: string };
 
 export interface CombatContext {
@@ -37,7 +37,7 @@ export function parseCombatCommand(value: unknown): CombatCommand {
   const keys: Record<string, string[]> = {
     loadout: ['action', 'operationId', 'revision', 'loadout'],
     start: ['action', 'operationId', 'encounterId', 'control'],
-    advance: ['action', 'operationId', 'sessionId', 'revision', 'skillId'],
+    advance: ['action', 'operationId', 'sessionId', 'revision', 'skillId', 'consumable'],
     resume: ['action', 'sessionId'],
   };
   const action = value.action;
@@ -48,6 +48,12 @@ export function parseCombatCommand(value: unknown): CombatCommand {
     if (typeof value.encounterId !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(value.encounterId)
       || !['auto', 'manual'].includes(String(value.control))) throw new Error('combat_invalid_encounter');
   } else if (value.action === 'advance' || value.action === 'resume') {
+    if (value.action === 'advance' && value.consumable !== undefined) {
+      const dose = value.consumable;
+      if (value.skillId !== undefined || !record(dose) || Object.keys(dose).length !== 2
+        || !revision(dose.slot) || dose.slot >= 7 || typeof dose.item !== 'string'
+        || !dose.item || dose.item.length > 200) throw new Error('combat_invalid_command');
+    }
     if (!uuid(value.sessionId)) throw new Error('combat_invalid_session');
     if (value.action === 'advance' && (!revision(value.revision)
       || (value.skillId !== undefined && (typeof value.skillId !== 'string' || value.skillId.length > 100 || !value.skillId)))) throw new Error('combat_invalid_revision');
@@ -102,8 +108,8 @@ export async function executeCombatCommand(repository: CombatRepository, player:
   // Time comes exclusively from the database. A suspended app catches up in
   // bounded chunks without dropping the rest of its server-authorized time.
   const elapsed = Math.min(30_000, Math.max(0, context.serverMs - session.cursorMs));
-  if (command.skillId && context.serverMs - session.cursorMs > 30_000) throw new Error('combat_catchup_required');
-  if (elapsed === 0 && !command.skillId) throw new Error('combat_no_elapsed_time');
+  if ((command.skillId || command.consumable) && context.serverMs - session.cursorMs > 30_000) throw new Error('combat_catchup_required');
+  if (elapsed === 0 && !command.skillId && !command.consumable) throw new Error('combat_no_elapsed_time');
   const advanced = engine(() => advanceIdleCombat(session.state, elapsed), 'combat_invalid_session_state');
   // A newly received manual input cannot rewrite the unattended past.
   const state = command.skillId && advanced.state.status === 'fighting'
