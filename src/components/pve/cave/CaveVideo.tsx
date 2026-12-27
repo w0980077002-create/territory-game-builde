@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { waitForVideo } from '@/game/caveVideoWait';
 import { caveVideo } from '@/game/caveCloudPve';
 import { captureGameEvent } from '@/game/analytics';
+import { useTelegramReady } from '@/game/telegramReady';
 
 type Show = (options: {ymid:string}) => Promise<unknown>;
 let showing = false;
@@ -38,15 +39,16 @@ async function load(zone: string): Promise<Show> {
 /** Paid videos left today, read from the server while the Cave entrance is open. Zero hides the shortcut. */
 export function useVideosLeft(owner: string | undefined, open: boolean) {
   const [left, setLeft] = useState(0);
+  const telegram = useTelegramReady();
   useEffect(() => {
     setLeft(0);
-    if (!owner || !open || import.meta.env.VITE_CAVE_VIDEO !== 'true' || !window.Telegram?.WebApp?.initData) return;
+    if (!owner || !open || import.meta.env.VITE_CAVE_VIDEO !== 'true' || !telegram) return;
     let ignore = false;
     void bounded(caveVideo(owner, 'status'), 12000).then(info => {
       if (!ignore && info.state === 'ready' && [1,2,3].includes(info.remaining ?? 0)) setLeft(info.remaining!);
     }).catch(() => {});
     return () => { ignore = true; };
-  }, [owner, open]);
+  }, [owner, open, telegram]);
   return left;
 }
 
@@ -56,13 +58,14 @@ export function CaveVideo({owner,en,refresh}:{owner:string; en:boolean; refresh:
   // Late confirmations: keep asking for about two minutes while the panel is open.
   const [recheck,setRecheck] = useState(0);
   const live = useRef(false);
+  const telegram = useTelegramReady();
   const request = (action: Parameters<typeof caveVideo>[1], id?:string) =>
     bounded(caveVideo(owner,action,id),12000);
 
   useEffect(() => {
     live.current = true;
     let ignore = false;
-    if (window.Telegram?.WebApp?.initData) {
+    if (telegram) {
       void request('status').then(info => {
         if (ignore) return;
         // A postback may have arrived after the previous panel closed.
@@ -74,7 +77,7 @@ export function CaveVideo({owner,en,refresh}:{owner:string; en:boolean; refresh:
       }).catch(() => {});
     }
     return () => { ignore = true; live.current = false; };
-  }, [owner]);
+  }, [owner, telegram]);
 
   async function watch() {
     if (showing || mode !== 'ready') return;

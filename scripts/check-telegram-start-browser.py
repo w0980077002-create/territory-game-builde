@@ -20,7 +20,8 @@ ready:say('ready'),expand:say('expand'),setHeaderColor(){},setBackgroundColor(){
 
 def run(browser, mode, width, lang, launched=True):
     page = browser.new_context(viewport={'width': width, 'height': 700}, is_mobile=True, has_touch=True).new_page()
-    page.add_init_script(f"localStorage.setItem('territory-language','{lang}');window.__calls=[];window.__native=[];"
+    page.add_init_script(f"localStorage.setItem('territory-language','{lang}');window.__calls=[];window.__native=[];window.__ready=0;"
+                         "addEventListener('territory-telegram-ready',()=>window.__ready++);"
                          "window.TelegramWebviewProxy={postEvent:n=>window.__native.push(n)}")
     sent, held, errors = [], [], []
     page.on('pageerror', lambda e: errors.append(str(e)))
@@ -69,6 +70,7 @@ def run(browser, mode, width, lang, launched=True):
         held[0].fulfill(body=SDK, content_type='text/javascript')
         page.wait_for_function('__calls.includes("ready")', timeout=3000)
         assert sent == [SIGNED], f'{name}: a late SDK must not sign in again'
+        assert page.evaluate('__ready') == 1, f'{name}: purchases and videos must learn that Telegram has arrived'
     if mode == 'hangs':
         for r in held: r.abort()  # A screenshot waits for the page load, which the held SDK blocks.
     page.screenshot(path=str(OUT / (name.replace(' ', '-') + '.png')))

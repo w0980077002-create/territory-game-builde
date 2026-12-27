@@ -270,6 +270,21 @@ with sync_playwright() as p:
         page.screenshot(path=f'{SHOTS}/stars_test.png')
     close(page)
 
+    for paid in (True, False):  # Telegram's script arrives after the shelf has been opened
+        page = shelf(browser)
+        if paid: start(page, 'window.__hold=true')
+        # The stand sets Telegram before the shelf is drawn: keep it aside from the very first line.
+        page.add_init_script('Object.defineProperty(window,"Telegram",{configurable:true,get(){},set(sdk){window.__late=sdk}})')
+        page.reload()
+        run(page, 3)
+        assert page.get_by_role('button').count() == 0 and page.evaluate('window.__calls.length') == 0, 'nothing to sell without Telegram'
+        page.evaluate('window.__states=["paid"];delete window.Telegram;window.Telegram=window.__late;dispatchEvent(new Event("territory-telegram-ready"))')
+        page.locator('.stars-terms').wait_for()
+        run(page, 1)
+        assert pack(page).is_enabled() and page.evaluate('window.__calls.filter(c=>c==="catalog").length') == (2 if paid else 1)
+        assert (PAID['ru'] in page.get_by_role('status').inner_text()) if paid else page.get_by_role('status').count() == 0, 'the saved payment is found'
+        close(page)
+
     page = shelf(browser, 'ru', 320, '&cave')
     assert PAID['ru'] in buy(page, ['paid']) and page.evaluate('window.__refresh') == 1
     page.evaluate('window.__paused=true;window.__open(false)')

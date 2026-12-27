@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ReminderState } from '@/game/botReminders';
 import { useLanguage } from '@/game/i18n';
+import { useTelegramReady } from '@/game/telegramReady';
 
 // The server client loads only inside Telegram, where the switch can appear.
 const client = () => import('@/game/botReminders');
@@ -9,16 +10,17 @@ const client = () => import('@/game/botReminders');
 export function BotRemindersToggle() {
   const { language } = useLanguage();
   const en = language === 'en';
+  const telegram = useTelegramReady();
   const [state, setState] = useState<ReminderState>('unavailable');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<'denied' | 'failed' | null>(null);
 
   useEffect(() => {
-    if (!window.Telegram?.WebApp?.initData) return;
+    if (!telegram) return;
     let live = true;
     void client().then(api => api.botReminders('status', 'ru')).then(next => { if (live) setState(next); }).catch(() => {});
     return () => { live = false; };
-  }, []);
+  }, [telegram]);
 
   const toggle = async () => {
     if (busy) return;
