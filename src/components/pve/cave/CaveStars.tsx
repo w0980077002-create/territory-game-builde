@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import '@/components/shopStars.css';
 import { enPlural, ruPlural } from '@/game/plural';
 import { starsCatalog, type StarsItem } from '@/game/starsApi';
 import { askForTerms, buyStars, checkoutBusy, checkoutState, openCheckoutPanel, type CheckoutMode } from '@/game/starsCheckout';
+import { useTelegramReady } from '@/game/telegramReady';
 
 const termsKey = 'territory_stars_terms_v1';
 function termsAccepted() { try { return localStorage.getItem(termsKey) === '1'; } catch { return false; } }
@@ -10,7 +11,11 @@ function termsAccepted() { try { return localStorage.getItem(termsKey) === '1'; 
 /** Purchase flow shared by the Cave and the shop. The server alone lists packs and credits stones. */
 export function useStarsPacks(en: boolean, refresh: () => void) {
   const [items, setItems] = useState<StarsItem[]>([]);
-  const { mode, gained } = useSyncExternalStore(openCheckoutPanel, checkoutState);
+  const telegram = useTelegramReady();
+  // A saved order belongs to a Telegram account, so it is looked for again once the account is known.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- a new subscription is the point
+  const openPanel = useCallback((update: () => void) => openCheckoutPanel(update), [telegram]);
+  const { mode, gained } = useSyncExternalStore(openPanel, checkoutState);
   const [agreed, setAgreed] = useState(termsAccepted);
   const live = useRef(false);
   const t = (ru: string, english: string) => en ? english : ru;
@@ -19,9 +24,9 @@ export function useStarsPacks(en: boolean, refresh: () => void) {
   const load = () => starsCatalog().then(list => { if (live.current) setItems(list.filter(item => item.available)); }).catch(() => {});
   useEffect(() => {
     live.current = true;
-    if (window.Telegram?.WebApp?.initData && window.Telegram.WebApp.openInvoice) void load();
+    if (telegram && window.Telegram?.WebApp?.openInvoice) void load();
     return () => { live.current = false; };
-  }, []);
+  }, [telegram]);
   useEffect(() => {
     if (mode !== 'paid') return;
     refresh();

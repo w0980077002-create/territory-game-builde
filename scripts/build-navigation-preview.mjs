@@ -27,7 +27,7 @@ createRoot(document.getElementById('root')).render(<LanguageProvider><App/></Lan
 const mock = {
   '@/game/auth': `export function useAuth(){return {authState:{status:'authenticated',user:{id:'offline-navigation',displayName:'Offline',telegramId:null,photoUrl:null}}}}`,
   '@/game/cloud': `import {createInitialGame} from '${src}/game/engine';
-    export async function loadCloudSave(){return {state:createInitialGame(),arenaRating:0,arenaWins:0,arenaLosses:0,vip:0}}
+    export async function loadCloudSave(){return {state:{...createInitialGame(),totalBattlesWon:Number(localStorage.getItem('navigation-wins')||0)},arenaRating:0,arenaWins:0,arenaLosses:0,vip:0}}
     export async function saveCloudSave(){return true}`,
   '@/game/pveVictoryRecovery': `export function pendingPveVictoryJournal(){return null}
     export async function recoverPveVictoryOnBoot(id,p){return {state:p.state}}

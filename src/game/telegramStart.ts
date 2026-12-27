@@ -1,4 +1,5 @@
 import { getTelegramWebApp } from './telegram';
+import { announceTelegramReady } from './telegramReady';
 
 /** Longer than a normal load of the SDK, shorter than a player's patience. */
 const SDK_WAIT_MS = 4000;
@@ -33,8 +34,9 @@ export function telegramSdkSettled(onLate?: () => void): Promise<void> {
     const timer = window.setTimeout(start, SDK_WAIT_MS);
     script.addEventListener('error', start);
     script.addEventListener('load', () => {
-      if (started) onLate?.();
-      else start();
+      if (!started) return start();
+      onLate?.();
+      announceTelegramReady();
     });
     if (script.dataset.failed) start();
   });

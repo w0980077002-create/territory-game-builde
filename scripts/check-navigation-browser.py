@@ -46,6 +46,16 @@ async def main():
             await page.locator('.territory-nav').wait_for(timeout=20000)
             assert await page.evaluate('innerWidth') == width, 'Use the real mobile CSS viewport'
             assert await page.evaluate('document.documentElement.lang') == lang
+            for index in (4, 5, 6):  # Map, games and clan open after the first victories.
+                section = page.locator('.territory-nav button').nth(index)
+                assert await section.get_attribute('data-locked') == 'true'
+                await section.click()
+                assert await page.locator('.territory-nav button').nth(0).get_attribute('aria-current') == 'page', 'A closed section keeps the player where they are'
+                await page.get_by_text(await section.get_attribute('aria-label'), exact=True).first.wait_for()
+            await page.evaluate("localStorage.setItem('navigation-wins', '5')")
+            await page.reload(wait_until='domcontentloaded')
+            await page.locator('.territory-nav').wait_for(timeout=20000)
+            assert not await page.locator('.territory-nav [data-locked]').count()
             for index in (5, 1, 2, 6):
                 await page.evaluate('window.__navMeasurement=true;window.__fallbackShown=false')
                 requests.clear(); started = time.perf_counter()
