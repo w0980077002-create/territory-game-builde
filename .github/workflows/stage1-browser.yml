@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'src/**'
+      - 'index.html'
       - 'scripts/stage1/**'
       - 'scripts/*slots*'
       - 'scripts/*-browser.py'
@@ -76,6 +77,11 @@ jobs:
         if: matrix.suite == 'gameplay-ui'
       - run: python scripts/check-skeletal-browser.py
         if: matrix.suite == 'gameplay-ui'
+      - run: npx vite build --outDir /tmp/territory-start-build && python scripts/check-telegram-start-browser.py /tmp/territory-start-build
+        if: matrix.suite == 'gameplay-ui'
+        env:
+          VITE_SUPABASE_URL: https://example.supabase.co
+          VITE_SUPABASE_ANON_KEY: offline-check
       - run: node scripts/build-mortarion-strike-preview.mjs && python scripts/check-mortarion-strike-browser.py
         if: matrix.suite == 'gameplay-ui'
       - run: node scripts/build-arena-result-preview.mjs && python scripts/check-arena-result-browser.py

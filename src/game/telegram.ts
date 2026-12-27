@@ -74,9 +74,19 @@ export function getTelegramWebApp(): TelegramWebApp | null {
   return window.Telegram?.WebApp || null;
 }
 
+/**
+ * The same signed string the SDK reads: Telegram passes it in the launch URL.
+ * Lets a player sign in when telegram.org is unreachable. It proves nothing by
+ * itself: the Edge Function verifies the signature exactly as before.
+ */
+function launchInitData(): string {
+  try { return new URLSearchParams(window.location.hash.slice(1)).get('tgWebAppData') || ''; }
+  catch { return ''; }
+}
+
 export function getTelegramInitData(): string {
   const tg = getTelegramWebApp();
-  return tg?.initData || '';
+  return tg ? tg.initData || '' : launchInitData();
 }
 
 export function getTelegramUser(): TelegramWebAppUser | null {
