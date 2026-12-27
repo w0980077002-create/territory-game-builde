@@ -273,11 +273,12 @@ with sync_playwright() as p:
     for paid in (True, False):  # Telegram's script arrives after the shelf has been opened
         page = shelf(browser)
         if paid: start(page, 'window.__hold=true')
-        page.add_init_script('addEventListener("DOMContentLoaded",()=>{window.__states=["paid"];window.__late=window.Telegram;delete window.Telegram})')
+        # The stand sets Telegram before the shelf is drawn: keep it aside from the very first line.
+        page.add_init_script('Object.defineProperty(window,"Telegram",{configurable:true,get(){},set(sdk){window.__late=sdk}})')
         page.reload()
         run(page, 3)
         assert page.get_by_role('button').count() == 0 and page.evaluate('window.__calls.length') == 0, 'nothing to sell without Telegram'
-        page.evaluate('window.Telegram=window.__late;dispatchEvent(new Event("territory-telegram-ready"))')
+        page.evaluate('window.__states=["paid"];delete window.Telegram;window.Telegram=window.__late;dispatchEvent(new Event("territory-telegram-ready"))')
         page.locator('.stars-terms').wait_for()
         run(page, 1)
         assert pack(page).is_enabled() and page.evaluate('window.__calls.filter(c=>c==="catalog").length') == (2 if paid else 1)
