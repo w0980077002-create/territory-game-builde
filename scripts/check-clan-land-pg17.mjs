@@ -1028,7 +1028,34 @@ try {
   await rejectDue(id(529),'land_stale_revision',()=>q(admin,"UPDATE territory_clan_land_lab.regions SET revision=2 WHERE region_id='lab_auto_a'"),()=>q(admin,"UPDATE territory_clan_land_lab.regions SET revision=1 WHERE region_id='lab_auto_a'"));
   await rejectDue(id(530),'land_protected',()=>q(admin,"UPDATE territory_clan_land_lab.regions SET protected_until=clock_timestamp()+interval '1 hour' WHERE region_id='lab_auto_a'"),()=>q(admin,"UPDATE territory_clan_land_lab.regions SET protected_until=clock_timestamp()-interval '1 hour' WHERE region_id='lab_auto_a'"));
   await rejectDue(id(531),'land_stale_revision',()=>q(admin,"UPDATE territory_clan_land_lab.regions SET owner_clan_id=$1 WHERE region_id='lab_auto_a'",[TCD]),()=>q(admin,"UPDATE territory_clan_land_lab.regions SET owner_clan_id=$1 WHERE region_id='lab_auto_a'",[TCB]));
-  // A captain who deliberately loses role cannot repeatedly reserve the pair.
+  // The clan owns a due challenge even when its opening deputy loses authority.
+  const deputy=id(506);
+  await q(admin,'INSERT INTO public.players(id) VALUES($1)',[deputy]);
+  for (const [n,change] of [
+    [551,"UPDATE public.clan_members SET role='member' WHERE player_id=$1"],
+    [552,'DELETE FROM public.clan_members WHERE player_id=$1'],
+    [553,'UPDATE public.players SET banned=true WHERE id=$1'],
+  ]) {
+    const op=id(n);
+    await q(admin,"INSERT INTO public.clan_members(clan_id,player_id,role) VALUES($1,$2,'deputy')",[TCA,deputy]);
+    await openNew(op,deputy);
+    err(await reserve(second,TC,id(n+10),'lab_auto_a'),'land_contest_busy');
+    await q(admin,change,[deputy]);
+    await due(op);
+    const count=await warCount();
+    const result=await process(op);
+    assert.equal(result.state,'bound');
+    assert.equal((await opRow(op)).actor_id,deputy);
+    assert.equal((await process(op)).war_id,result.war_id);
+    assert.equal(await warCount(),count+1);
+    await release(op);
+    await q(admin,'DELETE FROM public.clan_members WHERE player_id=$1',[deputy]);
+  }
+  // A banned deputy cannot substitute for a demoted leader.
+  await q(admin,"INSERT INTO public.clan_members(clan_id,player_id,role) VALUES($1,$2,'deputy')",[TCA,deputy]);
+  await rejectDue(id(554),'land_permission',()=>q(admin,"UPDATE public.clan_members SET role='member' WHERE player_id=$1",[TA]),()=>q(admin,"UPDATE public.clan_members SET role='leader' WHERE player_id=$1",[TA]));
+  await q(admin,'DELETE FROM public.clan_members WHERE player_id=$1',[deputy]);
+  // No captains remain.
   await rejectDue(id(541),'land_permission',()=>q(admin,"UPDATE public.clan_members SET role='member' WHERE player_id=$1",[TA]),()=>q(admin,"UPDATE public.clan_members SET role='leader' WHERE player_id=$1",[TA]));
   // R6 exploit 3: expired-by-clock pending remains an active reservation for
   // fortification and alliance. A valid war eventually starts without shield.

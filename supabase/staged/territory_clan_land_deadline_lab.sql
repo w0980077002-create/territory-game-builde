@@ -128,14 +128,17 @@ BEGIN
      v_region.owner_clan_id IS DISTINCT FROM v_contest.defender_clan_id THEN
     RAISE EXCEPTION 'land_stale_revision';
   END IF;
-  PERFORM 1 FROM public.clan_members WHERE player_id=v_contest.actor_id
-    AND clan_id=v_contest.attacker_clan_id AND role IN ('leader','deputy') FOR UPDATE NOWAIT;
-  IF NOT FOUND THEN RAISE EXCEPTION 'land_permission'; END IF;
-  PERFORM 1 FROM public.players WHERE id=v_contest.actor_id AND NOT banned FOR UPDATE NOWAIT;
-  IF NOT FOUND THEN RAISE EXCEPTION 'land_permission'; END IF;
   v_now := clock_timestamp();
   IF v_region.protected_until > v_now THEN RAISE EXCEPTION 'land_protected'; END IF;
   v_auto := v_now >= v_contest.expires_at;
+  -- At deadline the clan owns the challenge. Early consent still requires
+  -- the original captain. Never mistake lock contention for a missing captain.
+  PERFORM 1 FROM public.clan_members m
+    JOIN public.players p ON p.id=m.player_id AND NOT p.banned
+    WHERE m.clan_id=v_a.id AND m.role IN ('leader','deputy')
+      AND (v_auto OR m.player_id=v_contest.actor_id)
+    ORDER BY m.player_id LIMIT 1 FOR UPDATE OF m,p NOWAIT;
+  IF NOT FOUND THEN RAISE EXCEPTION 'land_permission'; END IF;
   -- A valid due land war waits for the actual active war, not for an
   -- ordinary signup or a time window. Oldest due challenge wins shared slots.
   IF EXISTS (SELECT 1 FROM public.clan_wars WHERE status='active'
