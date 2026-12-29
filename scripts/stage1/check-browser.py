@@ -41,6 +41,47 @@ def shot(page,name):
     report['screenshots'].append(name+'.jpg')
 with sync_playwright() as p:
     browser=p.chromium.launch(executable_path=shutil.which('chromium') or shutil.which('google-chrome'),headless=True,args=['--no-sandbox'])
+    # Isolated land UI: actual component and CSS, no live RPC or controls.
+    for width,height in [(320,640),(360,740),(390,844),(430,740)]:
+        for english in (False,True):
+            page=load(browser,width,height,'clan-land',english=english,mobile=True)
+            expect(page.get_by_role('heading',name='Clan lands' if english else 'Клановые владения')).to_be_visible()
+            expect(page.get_by_role('heading',name='Land contest history' if english else 'История борьбы за земли')).to_be_visible()
+            expect(page.get_by_text('Land captured by challenger' if english else 'Земля перешла претенденту',exact=True)).to_be_visible()
+            expect(page.get_by_text('Both sides accepted' if english else 'Обе стороны подтвердили',exact=False)).to_be_visible()
+            assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'),f'clan-land horizontal overflow {width}'
+            assert page.locator('main button,main a,main form').count()==0
+            assert page.evaluate('window.__uiCalls.length===0')
+            shot(page,f'clan-land-{width}-'+('en' if english else 'ru'))
+            page.close()
+            invalid=load(browser,width,height,'clan-land-invalid',english=english,mobile=True)
+            expect(invalid.get_by_text('Ownership data unavailable' if english else 'Данные владений недоступны',exact=True)).to_be_visible()
+            expect(invalid.get_by_text('History unavailable' if english else 'История недоступна',exact=True)).to_be_visible()
+            assert invalid.evaluate('document.documentElement.scrollWidth<=innerWidth')
+            assert invalid.locator('main button,main a,main form').count()==0
+            invalid.close()
+    # Expansion preview: no interactive controls/API; actual RU/EN responsive component.
+    for width,height in [(320,640),(360,740),(390,844),(430,740)]:
+        for english in (False,True):
+            page=load(browser,width,height,'clan-expansion',english=english,mobile=True)
+            expect(page.get_by_role('heading',name='Strategic map' if english else 'Стратегическая карта')).to_be_visible()
+            expect(page.get_by_role('heading',name='Territorial hall of fame' if english else 'Зал славы территорий')).to_be_visible()
+            expect(page.get_by_role('heading',name='Clan diplomacy' if english else 'Клановая дипломатия')).to_be_visible()
+            expect(page.get_by_role('heading',name='Land fortifications' if english else 'Укрепления земель')).to_be_visible()
+            expect(page.get_by_role('heading',name='Territorial season' if english else 'Территориальный сезон')).to_be_visible()
+            expect(page.get_by_text('Points: 6' if english else 'Очки: 6',exact=True)).to_be_visible()
+            expect(page.get_by_role('heading',name='Season clan objectives' if english else 'Цели клана на сезон')).to_be_visible()
+            expect(page.get_by_role('progressbar',name='Distinct rivals' if english else 'Разные соперники')).to_have_attribute('aria-valuenow','2')
+            expect(page.get_by_role('heading',name='Clan achievements' if english else 'Клановые достижения')).to_be_visible()
+            expect(page.get_by_text('Fortress master' if english else 'Мастер крепостей',exact=True)).to_be_visible()
+            assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+            assert page.locator('main button,main a,main form').count()==0
+            assert page.evaluate('window.__uiCalls.length===0')
+            shot(page,f'clan-expansion-{width}-'+('en' if english else 'ru'))
+            page.close()
+            invalid=load(browser,width,height,'clan-expansion-invalid',english=english,mobile=True)
+            expect(invalid.get_by_text('Data unavailable' if english else 'Данные недоступны',exact=True)).to_be_visible()
+            invalid.close()
     # HQ acceptance: the real component reads fixture RPC data; navigation must never mutate it.
     scenarios = [
         ('war', 'Go to war', 'К войне', 'clan-war', '3/5'),
