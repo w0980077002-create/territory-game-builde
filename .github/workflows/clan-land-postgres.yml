@@ -1,0 +1,41 @@
+name: Clan land PostgreSQL 17 race lab
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'supabase/staged/territory_clan_land_lab.sql'
+      - 'supabase/migrations/20261017_clans_schema_v1.sql'
+      - 'scripts/check-clan-land-pg17.mjs'
+      - '.github/workflows/clan-land-postgres.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  clan-land-race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: territory_clan_land_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d territory_clan_land_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Verify roles, receipts and exact concurrent claims on disposable PG17
+        run: node scripts/check-clan-land-pg17.mjs
+        env:
+          CLAN_LAND_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/territory_clan_land_ci
