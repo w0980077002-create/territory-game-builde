@@ -1,6 +1,6 @@
 import './home/cityCharacterMotion.css';
 import './home/cityVisualClarity.css';
-import { useState, type ReactNode } from 'react';
+import { lazy, Suspense, useState, type ReactNode } from 'react';
 import { ChevronRight, Repeat, Crown, Lock } from 'lucide-react';
 import { useStore } from '@/game/store';
 import { selectedFollower } from '@/game/followers';
@@ -104,7 +104,10 @@ function ControlButton({ active, label, onClick, children, className = '' }: { a
   );
 }
 
-export function HomeScreen({ saveStatus, questAlerts, onOpen, onBattle, onInventory, notify, onLocked }: Props) {
+const Midnight = typeof import.meta.env === 'undefined' ? null : import.meta.env.VITE_MIDNIGHT_2027 === 'preview'
+  ? lazy(() => import('./midnight/Midnight')) : null;
+
+export function HomeScreen({ user, saveStatus, questAlerts, onOpen, onBattle, onInventory, notify, onLocked }: Props) {
   const state = useStore(useGame);
   const arena = useStore(useArena);
   const account = useStore(useAccount);
@@ -223,6 +226,7 @@ export function HomeScreen({ saveStatus, questAlerts, onOpen, onBattle, onInvent
         </div>
       </div>
 
+      {Midnight && <Suspense fallback={null}><Midnight key={user.id} owner={user.id}/></Suspense>}
       <div className="home-brand-plaque absolute left-1/2 z-10 -translate-x-1/2 pointer-events-none" role="img" aria-label="TERRITORY">
         <img
           className="home-brand-plaque__image"

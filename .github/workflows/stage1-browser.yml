@@ -6,6 +6,8 @@ on:
       - 'src/**'
       - 'index.html'
       - 'scripts/stage1/**'
+      - 'scripts/midnight/**'
+      - 'supabase/staged/midnight-2027/**'
       - 'scripts/*slots*'
       - 'scripts/*-browser.py'
       - 'scripts/fixtures/cold-recovery-evidence.mjs'
@@ -110,11 +112,21 @@ jobs:
         if: matrix.suite == 'daily-loop'
       - run: node scripts/build-comfort-preview.mjs && python scripts/check-comfort-browser.py
         if: matrix.suite == 'daily-loop'
+      - name: Midnight 2027 — isolated PG17 and mobile watch
+        if: matrix.suite == 'daily-loop'
+        run: |
+          node scripts/midnight/lab.mjs
+          node scripts/midnight/lab.mjs --serve &
+          lab=$!
+          trap 'kill "$lab" || true' EXIT
+          curl --retry 30 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:18927/ -o /dev/null
+          python scripts/midnight/browser.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: territory-mobile-review-${{ matrix.suite }}
           path: |
+            /tmp/midnight-proof
             /tmp/territory-stage1-ui
             /tmp/slots-screenshots
             /tmp/adventure-screenshots

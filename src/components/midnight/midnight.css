@@ -1,0 +1,71 @@
+/* Use the title slot only during the seasonal watch. Neither raid shortcut moves. */
+.home-game-scene .ice-entry + .ice-dialog + .home-brand-plaque { visibility: hidden; }
+.ice-entry ~ .home-chapter, .ice-entry ~ .winter-entry {--home-chapter-top:clamp(123px, 31vw, 135px)}
+.home-game-scene .ice-entry {
+  position:absolute; left:50%; transform:translateX(-50%); top:max(76px, calc(var(--home-chapter-top) - 47px));
+  z-index:12; display:flex; gap:5px; align-items:center; justify-content:center;
+  width:min(200px, calc(100% - 124px)); min-height:44px; padding:5px 9px;
+  background:linear-gradient(#08264770,#021024ba),var(--ice-plaque) center/100% 100%,#12273b;
+  border:1px solid #e5bf79; border-radius:14px 4px; box-shadow:0 2px 5px #091425, inset 0 0 12px #60dbff95;
+  color:#fff0bc; font:bold 15px Georgia,serif; text-shadow:0 2px 3px #140c08;
+}
+.ice-entry svg {color:#abf1ff; flex:none}
+dialog.ice-dialog {
+  position:fixed; inset:0; padding:0; margin:auto; width:min(405px,94vw); max-height:92dvh;
+  background:#0a1b2c; border:2px solid #edc889; border-radius:19px;
+  color:#f0f7ff; box-shadow:0 10px 54px #000c,inset 0 0 18px #32baff41;
+  font: 15px/1.36 system-ui,sans-serif; text-align:center; overflow:auto; overscroll-behavior:contain;
+}
+.ice-dialog::backdrop {background:#030915db}
+.ice-dialog header {
+  position:relative;display:grid;place-items:center;height:46px;color:#fff0b3;
+  background:linear-gradient(#290c00a8,#240d01a8),var(--ice-plaque) center/110% 178%;
+  border-bottom:1px solid #f3c071;font:bold 19px Georgia,serif;text-shadow:0 2px 3px #160600;
+}
+.ice-dialog header button {position:absolute;right:1px;width:44px;height:44px;display:grid;place-items:center}
+.ice-art {position:relative;isolation:isolate;background-position:center 65%;background-size:cover;overflow:hidden;border-bottom:1px solid #95d4f5}
+.ice-art h2 {padding:12px 0 7px;color:#e6faff;background:linear-gradient(#051120,transparent);font:bold clamp(19px,5.8vw,24px) Georgia,serif;text-shadow:0 2px 4px #021120,0 0 14px #64baff}
+.ice-scene {display:flex;align-items:end;padding:0 5% 8px;gap:7%;justify-content:center}
+.ice-actor {position:relative;width:46%;font-size:clamp(11px,3.3vw,12px);font-weight:650}
+.ice-actor div {background:#07192de0;border-radius:6px 6px 0 0;display:flex;justify-content:space-between;padding:4px 6px}
+.ice-actor meter {display:block;width:100%;height:6px;appearance:none;background:#061623;border:0}
+.ice-actor meter::-webkit-meter-bar {background:#07182b;border:0}
+.ice-actor meter::-webkit-meter-optimum-value {background:#55dce6}
+.ice-actor:last-child meter::-webkit-meter-optimum-value {background:#ff9472}
+.ice-actor img {width:100%;height:clamp(85px,20dvh,156px);object-fit:contain;object-position:center bottom;filter:drop-shadow(0 4px 4px #050b1f)}
+.ice-actor strong {position:absolute;right:2px;top:32%;font:bold 22px Georgia,serif;color:#ffdfa7;text-shadow:0 2px 3px #340603,0 0 6px #000}
+.ice-body {padding:12px 15px 14px}
+.ice-phase,.ice-goal,.ice-options button,.ice-body>button,.ice-body footer,.ice-seal {display:flex;align-items:center;gap:7px}
+.ice-phase,.ice-goal {font-size:14px;font-weight:700}
+.ice-phase {color:#ffe4a3;justify-content:space-between}
+.ice-phase time {font:600 13px monospace;color:#c4eaff}
+.ice-goal {margin-top:9px;border:1px solid #356785;background:#0b2b42;padding:8px 10px;border-radius:9px}
+.ice-goal b {margin-left:auto;color:#90edff}
+.ice-body p {margin:10px auto;font-size:14px;line-height:1.36;text-wrap:pretty;color:#d1e3f5}
+.ice-options button,.ice-body>button {width:100%;justify-content:center;min-height:45px;font-weight:800;border-radius:10px;background:linear-gradient(#ffe6a1,#eda44a);border:1px solid #fff0af;box-shadow:inset 0 -3px #aa6327;color:#402004}
+.ice-options button+button {background:#123653;border-color:#618aad;box-shadow:none;color:#dbf2ff;margin-top:7px;font-size:14px}
+.ice-body button:disabled {opacity:.65}
+.ice-body footer {justify-content:center;color:#a9e1ff;margin:10px auto 4px;font-size:13px}
+.ice-body small {display:block;color:#b0c6d8;font-size:11px}
+.ice-seal {justify-content:center;margin:15px auto;color:#ffda87;font:bold 18px/1.3 Georgia,serif}
+.ice-seal svg {flex:none}
+@media(prefers-reduced-motion:no-preference){
+  .ice-flakes {position:absolute;inset:-90px 0 0;pointer-events:none;z-index:-1;background:radial-gradient(circle,#fff 1px,transparent 2px) 0 0/58px 90px,radial-gradient(circle,#a7ecff 1px,transparent 2px) 12px 46px/85px 90px;animation:ice-snow 5s linear infinite}
+  .ice-seal {animation:ice-light .6s ease-out}
+  .ice-actor strong {animation:ice-impact .39s ease-out both}
+}
+@keyframes ice-snow {to{transform:translateY(90px)}}
+@keyframes ice-light {from{transform:scale(.8);opacity:.35}to{transform:scale(1);opacity:1}}
+@keyframes ice-impact {to{transform:translateY(-18px);opacity:.4}}
+.ice-trophy {position:relative;margin:8px auto 17px;width:140px;height:140px;filter:drop-shadow(0 5px 5px #000b)}
+.ice-trophy svg:first-child {width:100%;height:100%;stroke:#ffdb90;fill:#092f4ae8;stroke-width:1}
+.ice-trophy svg+svg {position:absolute;top:31px;left:43px;width:54px;height:54px;color:#bef2ff;filter:drop-shadow(0 0 6px #09ebff)}
+.ice-trophy b {position:absolute;inset:88px 0 auto;color:#ffda87;font:bold 18px Georgia,serif}
+@media(max-height:650px) {
+  .ice-body {padding:7px 10px}
+  .ice-goal {margin-top:5px;padding:5px}
+  .ice-body p {font-size:13px;margin:7px auto}
+  .ice-art h2 {padding:6px 0}
+  .ice-actor img {height:84px}
+  .ice-body footer {margin:6px auto 1px}
+}
