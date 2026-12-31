@@ -1,4 +1,3 @@
-import { ensurePlayerSession } from '@/game/auth';
 import { supabase } from '@/game/supabase';
 
 export type Action = 'status' | 'guard' | 'charge';
@@ -9,7 +8,8 @@ export type Snapshot = {
 };
 
 export async function requestPass(owner: string, action: Action): Promise<Snapshot | null> {
-  if (!await ensurePlayerSession(owner)) throw Error('no_session');
+  // Read the existing Supabase session (including its normal token refresh).
+  // Opening a city preview must never initiate Telegram sign-in or change accounts.
   const { data: { session } } = await supabase.auth.getSession();
   if (session?.user.id !== owner) throw Error('session_changed');
   const { data, error } = await supabase.functions.invoke('midnight-2027', {

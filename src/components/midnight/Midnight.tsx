@@ -5,6 +5,7 @@ import { requestPass, type Action, type Snapshot, type Hit } from './status';
 import './midnight.css';
 
 const art = import.meta.env.BASE_URL + 'assets/territory/';
+const plaque = { '--ice-plaque': 'url(' + art + 'ui/wooden-plaque.webp)' } as React.CSSProperties;
 const remaining = (ms: number) => {
   const seconds = Math.max(0, Math.ceil(ms / 1000));
   return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
@@ -99,10 +100,10 @@ export default function Midnight({ owner }: { owner: string }) {
   const closed = now >= data.closes || !data.active;
   const lost = !!hits && !playing && !done;
   return <>
-    <button type="button" className="ice-entry" onClick={() => { setOpen(true); void load(); }}>
+    <button type="button" className="ice-entry" style={plaque} onClick={() => { setOpen(true); void load(); }}>
       <Snowflake size={19}/>{title}{done && <Check size={16}/>}
     </button>
-    <dialog ref={dialog} className="ice-dialog" aria-label={title} onCancel={() => setOpen(false)}>
+    <dialog ref={dialog} className="ice-dialog" style={plaque} aria-label={title} onCancel={() => setOpen(false)}>
       {open && <>
         <header><span>{title}</span><button type="button" aria-label={en ? 'Close' : 'Закрыть'} onClick={() => setOpen(false)}><X/></button></header>
         <div className="ice-art" style={{backgroundImage: 'url(' + art + 'events/winter-citadel.webp)'}}>

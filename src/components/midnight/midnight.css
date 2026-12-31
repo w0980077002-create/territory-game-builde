@@ -5,7 +5,7 @@
   position:absolute; left:50%; transform:translateX(-50%); top:max(76px, calc(var(--home-chapter-top) - 47px));
   z-index:12; display:flex; gap:5px; align-items:center; justify-content:center;
   width:min(200px, calc(100% - 124px)); min-height:44px; padding:5px 9px;
-  background:linear-gradient(#08264770,#021024ba),url('/assets/territory/ui/wooden-plaque.webp') center/100% 100%,#12273b;
+  background:linear-gradient(#08264770,#021024ba),var(--ice-plaque) center/100% 100%,#12273b;
   border:1px solid #e5bf79; border-radius:14px 4px; box-shadow:0 2px 5px #091425, inset 0 0 12px #60dbff95;
   color:#fff0bc; font:bold 15px Georgia,serif; text-shadow:0 2px 3px #140c08;
 }
@@ -19,7 +19,7 @@ dialog.ice-dialog {
 .ice-dialog::backdrop {background:#030915db}
 .ice-dialog header {
   position:relative;display:grid;place-items:center;height:46px;color:#fff0b3;
-  background:linear-gradient(#290c00a8,#240d01a8),url('/assets/territory/ui/wooden-plaque.webp') center/110% 178%;
+  background:linear-gradient(#290c00a8,#240d01a8),var(--ice-plaque) center/110% 178%;
   border-bottom:1px solid #f3c071;font:bold 19px Georgia,serif;text-shadow:0 2px 3px #160600;
 }
 .ice-dialog header button {position:absolute;right:1px;width:44px;height:44px;display:grid;place-items:center}

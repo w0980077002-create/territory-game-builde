@@ -104,7 +104,7 @@ function ControlButton({ active, label, onClick, children, className = '' }: { a
   );
 }
 
-const Midnight = import.meta.env.VITE_MIDNIGHT_2027 === 'preview'
+const Midnight = typeof import.meta.env === 'undefined' ? null : import.meta.env.VITE_MIDNIGHT_2027 === 'preview'
   ? lazy(() => import('./midnight/Midnight')) : null;
 
 export function HomeScreen({ user, saveStatus, questAlerts, onOpen, onBattle, onInventory, notify, onLocked }: Props) {
