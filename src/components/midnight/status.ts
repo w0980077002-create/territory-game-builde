@@ -7,7 +7,7 @@ export type Snapshot = {
   now: number; opens: number; closes: number; hits?: Hit[];
 };
 
-export async function requestPass(owner: string, action: Action): Promise<Snapshot | null> {
+export async function requestPass(owner: string, action: Action): Promise<Snapshot | null | 'forbidden'> {
   // Read the existing Supabase session (including its normal token refresh).
   // Opening a city preview must never initiate Telegram sign-in or change accounts.
   const { data: { session } } = await supabase.auth.getSession();
@@ -15,6 +15,7 @@ export async function requestPass(owner: string, action: Action): Promise<Snapsh
   const { data, error } = await supabase.functions.invoke('midnight-2027', {
     body: { action }, headers: { Authorization: 'Bearer ' + session.access_token },
   });
+  if (error?.context?.status === 403) return 'forbidden';
   if (error) throw error;
   if (data?.visible === false) return null;
   if (data?.visible !== true || ![data.now, data.opens, data.closes, data.defenders].every(Number.isSafeInteger)

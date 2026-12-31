@@ -97,8 +97,44 @@ def check(browser, lang, index, width, height):
     print('PASS', lang, width, flush=True)
 
 
+def check_idle(browser, banned):
+    # The disabled flag is a one-shot response. The banned player goes through
+    # the actual handler and PG17. Count requests, including automatic retries.
+    pg = browser.new_page(viewport=dict(width=360, height=740), reduced_motion='reduce')
+    pg.set_default_timeout(15000)
+    pg.clock.install()
+    calls = []
+    endpoint = ROOT + 'functions/v1/midnight-2027'
+    pg.route('**/*', lambda route: route.continue_() if route.request.url.startswith(ROOT) else route.abort())
+    pg.on('request', lambda req: calls.append(req.post_data_json) if req.url == endpoint else None)
+    if not banned:
+        pg.route(endpoint, lambda route: route.fulfill(json={'visible': False}), times=1)
+    with pg.expect_response(endpoint) as response:
+        pg.goto(ROOT + '?fixture=' + ('15' if banned else '14'))
+    assert response.value.status == (403 if banned else 200)
+    pg.wait_for_timeout(250)
+    for _ in range(10):
+        pg.clock.fast_forward(60_000)
+    pg.evaluate("window.dispatchEvent(new Event('online'))")
+    pg.wait_for_timeout(250)
+    assert calls == [{'action': 'status'}], calls
+    expect(pg.locator('.ice-entry')).to_have_count(0)
+    expect(pg.locator('.home-brand-plaque')).to_be_visible()
+    pg.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    if banned:
+        pg.wait_for_timeout(250)
+        assert len(calls) == 1
+    else:
+        expect(pg.locator('.ice-entry')).to_be_visible()
+        assert len(calls) == 2
+    pg.close()
+    print('PASS 10 min without polling, online + return', '403' if banned else 'OFF', flush=True)
+
+
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(executable_path=os.getenv('CHROMIUM_PATH'))
+    check_idle(browser, banned=False)
+    check_idle(browser, banned=True)
     for offset, language in [(0, 'ru'), (4, 'en')]:
         for i, (w, h) in enumerate(SIZES, 1):
             check(browser, language, offset + i, w, h)

@@ -29,9 +29,19 @@ declare
  mine uuid;
  active boolean;
 begin
- select * into strict cfg from territory_private.midnight_2027 for share;
+ -- A view or a defeat reads committed state without competing with saves.
+ -- Only a winning claim must serialize against disabling the season or a ban.
+ if p_victory then
+  select * into strict cfg from territory_private.midnight_2027 for share;
+ else
+  select * into strict cfg from territory_private.midnight_2027;
+ end if;
  if not cfg.enabled then return jsonb_build_object('visible',false); end if;
- perform 1 from public.players where id=p_player and not coalesce(banned,false) for share;
+ if p_victory then
+  perform 1 from public.players where id=p_player and not coalesce(banned,false) for share;
+ else
+  perform 1 from public.players where id=p_player and not coalesce(banned,false);
+ end if;
  if not found then
   raise exception 'player_required' using errcode='42501';
  end if;

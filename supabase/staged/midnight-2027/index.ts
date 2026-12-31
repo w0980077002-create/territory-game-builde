@@ -33,6 +33,8 @@ Deno.serve(async req => {
     });
     return Response.json(result, { headers });
   } catch (error) {
+    if (error && typeof error === 'object' && 'code' in error && error.code === '42501'
+        && 'message' in error && error.message === 'player_required') return fail(403);
     return fail(error instanceof SyntaxError || (error instanceof Error && error.message === 'bad_command') ? 400 : 503);
   }
 });

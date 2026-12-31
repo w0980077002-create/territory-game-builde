@@ -41,16 +41,19 @@ export default function Midnight({ owner }: { owner: string }) {
   const clock = useRef(0);
   const dialog = useRef<HTMLDialogElement>(null);
   const running = useRef(false);
+  const access = useRef<'allowed' | 'off' | 'forbidden'>('allowed');
   const title = en ? 'Midnight 2027' : 'Полночь 2027';
   const load = useCallback(async (action: Action = 'status') => {
-    if (running.current) return;
+    if (running.current || access.current === 'forbidden') return;
     running.current = true;
     setBusy(true);
     let timeout: number | undefined;
     try {
-      const snapshot = await Promise.race([requestPass(owner, action), new Promise<never>((_,reject) => {
+      const result = await Promise.race([requestPass(owner, action), new Promise<never>((_,reject) => {
         timeout = window.setTimeout(() => reject(Error('timeout')), 12000);
       })]);
+      access.current = result === 'forbidden' ? 'forbidden' : result ? 'allowed' : 'off';
+      const snapshot = result === 'forbidden' ? null : result;
       setError(false);
       clock.current = performance.now();
       setNow(snapshot?.now ?? 0);
@@ -62,19 +65,21 @@ export default function Midnight({ owner }: { owner: string }) {
   }, [owner]);
   useEffect(() => {
     const refresh = () => { if (!document.hidden) void load(); };
+    const reconnect = () => { if (access.current !== 'off') refresh(); };
     refresh();
-    window.addEventListener('online',refresh);
+    window.addEventListener('online',reconnect);
     document.addEventListener('visibilitychange',refresh);
     return () => {
-      window.removeEventListener('online',refresh);
+      window.removeEventListener('online',reconnect);
       document.removeEventListener('visibilitychange',refresh);
     };
   }, [load]);
   useEffect(() => {
-    if (error || !data) {
+    if (error) {
       const retry = window.setInterval(() => { if (!document.hidden) void load(); }, 60000);
       return () => window.clearInterval(retry);
     }
+    if (!data) return;
     const boundary = data.now < data.opens ? data.opens : data.closes;
     if (data.now >= boundary) return;
     const timer = window.setTimeout(() => void load(), Math.min(2147483647, boundary - data.now - (performance.now() - clock.current) + 100));
